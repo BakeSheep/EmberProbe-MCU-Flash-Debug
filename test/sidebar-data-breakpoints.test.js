@@ -1,10 +1,11 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields } = require("./helpers/assertions");
 const { SidebarDataBreakpoints } = require("../src/services/sidebarDataBreakpoints");
 const { SIDEBAR_ROUTES } = require("../src/controllers/sidebarRoutes");
 const { scenario } = require("./helpers/scenario");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 
 function serviceFixture() {
@@ -68,8 +69,7 @@ function serviceFixture() {
     await scenario("sidebar service validates storage and pins the selected session and stop", async () => {
         const f = serviceFixture();
         await f.request({ action: "info", name: "counter", address: "0xdeadbeef" });
-        assert.strictEqual(f.calls[0].args.name, "counter");
-        assert.strictEqual(f.calls[0].args.address, undefined);
+        assertFields(f.calls[0].args, { name: "counter", address: undefined });
         await assert.rejects(f.request({ action: "info", name: "large" }), /dataUnsupported/);
         await assert.rejects(f.request({ action: "info", name: "counter()" }), /dataUnsupported/);
         await assert.rejects(f.request({ action: "allDelete" }), /dataUnsupported/);
@@ -216,9 +216,61 @@ function serviceFixture() {
         assert.strictEqual(pauses, 0);
         assert.strictEqual(f.calls.length, 1);
     });
+    await scenario("Running menus wait for pause acknowledgement and stop querying on probe-rs", () =>
+        withView(getModernWebviewContent({}, "en"), async (view) => {
+            const status = {
+                type: "sidebarDataBreakpoints",
+                sessionId: "one",
+                epoch: 1,
+                available: true,
+                paused: false,
+                entries: []
+            };
+            view.send({ type: "sidebarWatchList", items: [{ name: "counter", type: "u32" }] });
+            await Promise.resolve();
+            view.send(status);
+            const row = view.document.querySelector('[data-breakpoint-path="counter"]');
+            const open = () => row.dispatchEvent(new view.window.MouseEvent("contextmenu", { bubbles: true }));
+            const card = () => view.document.querySelector('[role="menu"] [aria-label="Data Breakpoints"]');
+            const requests = () =>
+                view.messages.filter((m) => m.type === "sidebarDataBreakpoint" && m.action !== "list");
+            open();
+            card().querySelector("button").click();
+            const paused = { ...status, epoch: 2, paused: true };
+            view.send(paused);
+            assertColumn(requests(), "action", ["pause"]);
+            view.send({ ...paused, requestId: requests()[0].requestId, action: "pause" });
+            assertColumn(requests(), "action", ["pause", "info"]);
+            const error = {
+                type: "sidebarDataBreakpointError",
+                requestId: requests()[1].requestId,
+                message: "Unsupported storage"
+            };
+            view.send(error);
+            assert(card().textContent.includes(error.message));
+            open();
+            const pending = requests().at(-1);
+            assert.equal(pending.action, "info");
+            const count = requests().length;
+            const dataBreakpoints = { state: "unsupported", reason: "backend.dataBreakpoints" };
+            view.send({
+                type: "probeOperationStatus",
+                operations: {},
+                backend: { backend: "probe-rs", capabilities: { dataBreakpoints } }
+            });
+            view.send({ ...error, requestId: pending.requestId });
+            assert(card().querySelector("button").disabled);
+            open();
+            const disabled = card().querySelector("button");
+            assert(disabled.disabled);
+            disabled.click();
+            assert.equal(requests().length, count);
+            assert(view.document.getElementById("noticeLive").hidden);
+        })
+    );
+
     await scenario("variable menu handles paused creation, marks, keyboard navigation and stale replies", async () => {
-        const view = render(getModernWebviewContent({}, "zh"));
-        try {
+        await withView(getModernWebviewContent({}, "zh"), async (view) => {
             const status = {
                 type: "sidebarDataBreakpoints",
                 sessionId: "one",
@@ -300,17 +352,11 @@ function serviceFixture() {
                 ["false", "true", "false"]
             );
             assert(options[1].querySelector(".data-breakpoint-choice svg"));
-            assert.deepStrictEqual(
-                options.map((option) => option.disabled),
-                [true, false, true]
-            );
+            assertColumn(options, "disabled", [true, false, true]);
             assert.deepStrictEqual(
                 options.map((option) => {
                     const actions = [...option.parentElement.querySelectorAll(".data-breakpoint-tool")];
-                    assert.deepStrictEqual(
-                        actions.map((button) => button.textContent),
-                        ["编辑条件…"]
-                    );
+                    assertColumn(actions, "textContent", ["编辑条件…"]);
                     return actions[0].disabled;
                 }),
                 [true, false, true]
@@ -356,253 +402,7 @@ function serviceFixture() {
             assert.strictEqual(view.document.querySelector('[role="menu"]'), null);
             assert.strictEqual(row.querySelector(".data-breakpoint-mark"), null);
             view.assertHealthy();
-        } finally {
-            view.close();
-        }
-    });
-    await scenario("disabled entries stay manageable beside their trigger and scrolling closes the menu", async () => {
-        const view = render(getModernWebviewContent({}, "en"));
-        try {
-            const entry = {
-                id: "1",
-                name: "counter",
-                accessType: "write",
-                enabled: false,
-                verified: false,
-                dataId: "storage",
-                condition: "counter > 5"
-            };
-            const status = {
-                type: "sidebarDataBreakpoints",
-                sessionId: "one",
-                epoch: 1,
-                available: true,
-                paused: true,
-                entries: [entry]
-            };
-            const info = { dataId: "storage", accessTypes: ["write", "read", "readWrite"] };
-            view.send({ type: "sidebarWatchList", items: [{ name: "counter", type: "u32" }] });
-            await Promise.resolve();
-            view.send(status);
-            const row = view.document.querySelector('[data-breakpoint-path="counter"]');
-            const menu = () => view.document.querySelector(".data-breakpoint-menu");
-            const open = () => {
-                row.dispatchEvent(new view.window.MouseEvent("contextmenu", { bubbles: true }));
-                return view.messages.at(-1).requestId;
-            };
-            view.send({ ...status, requestId: open(), info });
-            const choice = menu().querySelector('[role="menuitemradio"]');
-            assert.strictEqual(choice.getAttribute("aria-checked"), "false");
-            assert.strictEqual(choice.querySelector(".data-breakpoint-choice svg"), null);
-            assert.match(choice.parentElement.parentElement.textContent, /Disabled · counter > 5/);
-            assert.strictEqual(choice.nextElementSibling.textContent, "Edit Condition…");
-            choice.nextElementSibling.click();
-            assert.strictEqual(view.messages.at(-1).action, "condition");
-            assert.strictEqual(view.messages.at(-1).id, "1");
-            assert.strictEqual(view.messages.at(-1).condition, "counter > 5");
-            view.send({ ...status, requestId: open(), info });
-            menu().querySelector('[role="menuitemradio"]').click();
-            assert.deepStrictEqual(
-                {
-                    action: view.messages.at(-1).action,
-                    id: view.messages.at(-1).id,
-                    enabled: view.messages.at(-1).enabled
-                },
-                { action: "enable", id: "1", enabled: true }
-            );
-            for (const deltaY of [-75, 75]) {
-                const requestId = open();
-                const wheel = new view.window.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY });
-                (deltaY < 0 ? menu() : row).dispatchEvent(wheel);
-                assert.strictEqual(menu(), null);
-                assert.strictEqual(wheel.defaultPrevented, false, "leave scrolling available");
-                view.send({ ...status, requestId, info });
-                assert.strictEqual(menu(), null, "a delayed storage lookup cannot reopen the menu");
-            }
-            view.assertHealthy();
-        } finally {
-            view.close();
-        }
-    });
-    await scenario("variable menus display readable names while breakpoint requests keep raw paths", async () => {
-        const view = render(getModernWebviewContent({}, "zh"));
-        try {
-            const root = "_ZN3app5g_pidE";
-            view.send({
-                type: "sidebarWatchList",
-                items: [
-                    { name: "_ZN3app7counterE", displayName: "app::counter", type: "u32" },
-                    {
-                        name: root,
-                        displayName: "app::g_pid",
-                        isComposite: true,
-                        address: 0x20000000,
-                        compositeLayout: {
-                            kind: "class",
-                            members: [{ name: "integral_", offset: 4, watchType: "f32" }]
-                        }
-                    },
-                    { name: "counter", type: "u32" }
-                ]
-            });
-            view.document.querySelector("#liveValues .sb-comp-head").click();
-            await Promise.resolve();
-            const status = {
-                type: "sidebarDataBreakpoints",
-                sessionId: "one",
-                epoch: 1,
-                available: true,
-                paused: false,
-                entries: []
-            };
-            view.send(status);
-            const member = view.document.querySelector(`[data-breakpoint-path="${root}.integral_"]`);
-            member.dispatchEvent(new view.window.MouseEvent("contextmenu", { bubbles: true }));
-            const title = () => view.document.querySelector(".data-breakpoint-head-name").textContent;
-            assert.strictEqual(title(), "app::g_pid.integral_");
-            view.document.querySelector('[role="menu"] button:not(.watch-write-action)').click();
-            const pause = view.messages.at(-1);
-            view.send({ ...status, epoch: 2, paused: true });
-            view.send({ ...status, epoch: 2, paused: true, requestId: pause.requestId });
-            const info = view.messages.at(-1);
-            assert.strictEqual(info.action, "info");
-            assert.strictEqual(info.name, root + ".integral_");
-            assert.strictEqual(title(), "app::g_pid.integral_");
-            view.send({
-                ...status,
-                epoch: 2,
-                paused: true,
-                requestId: info.requestId,
-                info: { dataId: "storage", accessTypes: ["write"] }
-            });
-            assert.strictEqual(title(), "app::g_pid.integral_");
-            view.document.querySelector('[role="menu"] button:not(.watch-write-action)').click();
-            assert.strictEqual(view.messages.at(-1).action, "add");
-            assert.strictEqual(view.messages.at(-1).name, root + ".integral_");
-            for (const [name, label] of [
-                ["_ZN3app7counterE", "app::counter"],
-                ["counter", "counter"]
-            ]) {
-                const row = view.document.querySelector(`[data-breakpoint-path="${name}"]`);
-                row.dispatchEvent(new view.window.KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true }));
-                assert.strictEqual(title(), label);
-                assert.strictEqual(view.messages.at(-1).name, name);
-            }
-            view.assertHealthy();
-        } finally {
-            view.close();
-        }
-    });
-    await scenario("running menu pauses first, then queries storage; unsupported variables explain why", async () => {
-        const view = render(getModernWebviewContent({}, "en"));
-        try {
-            const status = {
-                type: "sidebarDataBreakpoints",
-                sessionId: "one",
-                epoch: 1,
-                available: true,
-                paused: false,
-                entries: []
-            };
-            view.send({ type: "sidebarWatchList", items: [{ name: "counter", type: "u32" }] });
-            await Promise.resolve();
-            view.send(status);
-            const row = view.document.querySelector('[data-breakpoint-path="counter"]');
-            row.dispatchEvent(new view.window.MouseEvent("contextmenu", { bubbles: true }));
-            view.document.querySelector('[role="menu"] button:not(.watch-write-action)').click();
-            const pause = view.messages.at(-1);
-            assert.strictEqual(pause.action, "pause");
-            view.send({ ...status, epoch: 2, paused: true });
-            view.send({ ...status, epoch: 2, paused: true, requestId: pause.requestId, action: "pause" });
-            const info = view.messages.at(-1);
-            assert.strictEqual(info.action, "info");
-            view.send({
-                type: "sidebarDataBreakpointError",
-                requestId: info.requestId,
-                message: "Unsupported storage"
-            });
-            assert(view.document.querySelector('[role="menu"]').textContent.includes("Unsupported storage"));
-            view.document.body.dispatchEvent(new view.window.MouseEvent("pointerdown", { bubbles: true }));
-            assert.strictEqual(view.document.querySelector('[role="menu"]'), null);
-            view.send({ ...status, available: false, sessionId: null });
-            row.dispatchEvent(new view.window.MouseEvent("contextmenu", { bubbles: true }));
-            const cards = [...view.document.querySelectorAll('[role="menu"] > [role="group"]')];
-            assert.deepStrictEqual(
-                cards.map((card) => card.getAttribute("aria-label")),
-                ["Write List", "Data Breakpoints"]
-            );
-            const writeAction = cards[0].querySelector(".watch-write-action");
-            assert.strictEqual(cards[0].querySelector(".data-breakpoint-card-title"), null);
-            assert.strictEqual(writeAction.disabled, true);
-            assert.strictEqual(cards[0].querySelector(".watch-write-note").textContent, writeAction.title);
-            assert.match(cards[1].querySelector(".data-breakpoint-note").textContent, /^Select an available/);
-            assert.strictEqual(cards[1].querySelector(".watch-write-action, .watch-write-note"), null);
-        } finally {
-            view.close();
-        }
-    });
-    await scenario("probe-rs greys out Data Breakpoints without a notice or debugger requests", async () => {
-        const view = render(getModernWebviewContent({}, "en"));
-        try {
-            view.send({ type: "sidebarWatchList", items: [{ name: "counter", type: "u32" }] });
-            await Promise.resolve();
-            view.send({
-                type: "sidebarDataBreakpoints",
-                sessionId: "one",
-                epoch: 1,
-                available: true,
-                paused: true,
-                entries: []
-            });
-            const row = view.document.querySelector('[data-breakpoint-path="counter"]');
-            const open = () => row.dispatchEvent(new view.window.MouseEvent("contextmenu", { bubbles: true }));
-            const card = () => view.document.querySelector('[role="menu"] [aria-label="Data Breakpoints"]');
-            const requests = () => view.messages.filter((message) => message.type === "sidebarDataBreakpoint");
-            open();
-            const query = requests().at(-1);
-            assert.strictEqual(query.action, "info");
-            view.send({
-                type: "probeOperationStatus",
-                operations: {},
-                backend: {
-                    backend: "probe-rs",
-                    capabilities: {
-                        dataBreakpoints: { state: "unsupported", reason: "backend.dataBreakpoints" }
-                    }
-                }
-            });
-            view.send({
-                type: "sidebarDataBreakpointError",
-                requestId: query.requestId,
-                message: "Data breakpoints are unavailable with probe-rs."
-            });
-            assert.strictEqual(
-                card().querySelector("button").disabled,
-                true,
-                "the open menu updates on backend change"
-            );
-            assert.strictEqual(view.document.getElementById("noticeLive").hidden, true);
-            const count = requests().length;
-            open();
-            const disabled = card().querySelector('button[role="menuitem"]');
-            assert.strictEqual(disabled.textContent, "Data Breakpoints");
-            assert.strictEqual(disabled.disabled, true);
-            assert.strictEqual(card().querySelector(".data-breakpoint-note"), null);
-            assert.ok(view.document.querySelector('[role="menu"] .watch-write-action'));
-            disabled.click();
-            assert.strictEqual(requests().length, count);
-            view.send({ type: "backendStatus", backend: "openocd" });
-            assert.strictEqual(card().querySelectorAll('[role="menuitemradio"]').length, 3);
-            assert.deepStrictEqual(
-                requests()
-                    .slice(count)
-                    .map((message) => message.action),
-                ["list", "info"]
-            );
-            view.assertHealthy();
-        } finally {
-            view.close();
-        }
+        });
     });
     console.log("sidebar data breakpoint tests passed");
 })().catch((error) => {

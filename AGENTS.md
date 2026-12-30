@@ -14,7 +14,7 @@ EmberProbe is an ES2022 CommonJS extension for VS Code 1.85+. Use Node.js 24 LTS
 - `clion/` contains the CLion 2026.3+ (Build 263+) migration: `clion/host/` (Node.js Sidecar with `vscode-shim.js`, atomic `state-store.js`, `theme-defaults.js`, local HTTP/WebSocket bridge in `http-bridge.js` with binary frames and disconnect buffering, `debug-bridge.js` DAP/CMake proxy, and `entry.js`) and `clion/plugin/` (Kotlin plugin using JCEF, XDebugger/DAP, theme sync, IDE UI bridge, and CMake build bridge). See `clion/README.md`.
 - `test/`: normal tests; `test/gdb/`: external-toolchain tests; `test/e2e/`: Extension Host tests; `test/hil/`: opt-in hardware tests.
 - `scripts/` contains build, test, and release utilities. `native/` contains the Windows driver helper and vendored libwdi. `native/openocd/` holds the build lock, patches, and corresponding source archive for bundled OpenOCD. `media/` and `resources/` contain icons and bundled tools.
-- `website/` contains the public product site and guided tutorials. `mockup/` runs browser previews of the extension UI with simulated data. See [website development](docs/development/website.md).
+- `website/` contains the public product site and install pages. See [website development](docs/development/website.md).
 
 Generated outputs such as `dist/`, `coverage/`, `test-results/`, `.vscode-test/`, `clion/plugin/.gradle/`, `clion/plugin/build/`, `clion/plugin/.idea/`, and `clion/plugin/.intellijPlatform/` must not be manually edited or committed.
 
@@ -31,7 +31,7 @@ Keep CLion host/plugin integration code inside `clion/`; do not leak CLion-speci
 ## Build, Test, and Development Commands
 
 - `npm ci`: install the locked dependency set used by CI.
-- `npm run check` syntax-checks JavaScript under `src/`, `scripts/`, and `mockup/` (excluding `mockup/dist/`), plus top-level JavaScript in `website/`. It then runs all normal tests.
+- `npm run check` syntax-checks JavaScript under `src/` and `scripts/`, plus top-level JavaScript in `website/`. It then runs all normal tests.
 - `npm run check:syntax` / `npm run test:unit`: run syntax checks or all normal tests separately.
 - `npm run test:fast` / `npm run test:integration`: run the groups defined in `scripts/test-groups.js`.
 - `npm run quality`: run ESLint, Prettier checks, JavaScript type-checking, and coverage gates.

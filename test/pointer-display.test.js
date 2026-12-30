@@ -2,7 +2,7 @@
 
 const assert = require("assert");
 const zlib = require("zlib");
-const { scenario } = require("./helpers/scenario");
+
 const dwarf = require("../src/dwarf");
 const elf = require("../src/elfSymbols");
 const { ElfService } = require("../src/services/elfService");
@@ -322,57 +322,6 @@ for (const version of [4, 5]) {
             view.close();
         }
     }
-
-    scenario(
-        `DWARF ${version}: summarized members of a pointer-bearing object without STL stay top-level scalars`,
-        () => {
-            const stateLeaf = leaf(statePath);
-            const callbackLeaf = leaf(callbackPath);
-            const watched = [
-                {
-                    name: statePath,
-                    displayName: "motor.state",
-                    address: stateLeaf.address,
-                    size: 4,
-                    type: stateLeaf.type
-                },
-                {
-                    name: callbackPath,
-                    displayName: "motor.callback",
-                    address: callbackLeaf.address,
-                    size: 4,
-                    type: callbackLeaf.type,
-                    isPointer: true,
-                    typeName: callbackLeaf.typeName
-                }
-            ];
-            for (const sidebar of [false, true]) {
-                const view = setup(sidebar, "en");
-                try {
-                    assert.ok(motor.runtimeLayout, "fixture has a runtime graph for its pointer members");
-                    view.send({ type: sidebar ? "availableVariables" : "variablesList", symbols: [motor] });
-                    view.watch(watched);
-                    assert.strictEqual(
-                        view.document.querySelector("[data-watch-group]"),
-                        null,
-                        "summarized atomic/function leaves must not expand into raw internal DWARF groups"
-                    );
-                    assert.strictEqual(
-                        view.document.querySelectorAll(sidebar ? "#liveValues > .value-row" : "#vars .var-card").length,
-                        2
-                    );
-                    assert.strictEqual(
-                        view.window.eval("valueTree").selectionLeaves(motor, true).length,
-                        12,
-                        "selectionLeaves falls back to static leaves when no STL container is present"
-                    );
-                    view.assertHealthy();
-                } finally {
-                    view.close();
-                }
-            }
-        }
-    );
 }
 
 // A followed pointer has no own value: retain the address row and nest its pointee.

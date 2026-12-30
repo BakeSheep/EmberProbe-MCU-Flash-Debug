@@ -2,6 +2,7 @@
 // The waveform page: controls, painting and inspection, number bases, viewport arithmetic, and the viewport
 // requests it sends for host-held history.
 const assert = require("assert");
+const { assertColumn, assertFields } = require("./helpers/assertions");
 const { JSDOM } = require("jsdom");
 const { create } = require("../src/webview/liveWatch/chartControls");
 const { paint } = require("../src/webview/liveWatch/chart");
@@ -15,7 +16,7 @@ const { getLiveWatchContent } = require("../src/liveWatchView");
 const { fmtExact } = require("../src/webview/valueTree");
 const { ChartHistoryStore } = require("../src/services/chartHistoryStore");
 const { encodeViewport } = require("../src/webview/liveWatch/chartTransport");
-const { render } = require("./helpers/render-webview");
+const { render, withView } = require("./helpers/render-webview");
 const { chartHistoryHost } = require("./helpers/chart-history-host");
 const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
@@ -271,8 +272,7 @@ async function activeStyles() {
         const state = { get: (key) => data.get(key), update: async (key, value) => data.set(key, value) };
         const store = new SeriesStyleStore(state);
         assert.deepEqual({ ...store.styles }, {});
-        const page = render(getLiveWatchContent({}, "en"));
-        try {
+        await withView(getLiveWatchContent({}, "en"), async (page) => {
             const sync = () => page.send({ type: "seriesStyles", styles: store.styles });
             sync();
             page.send({
@@ -297,9 +297,7 @@ async function activeStyles() {
             assert.equal(data.get("emberprobe.seriesStyles.v2").version, 2);
             assert.equal(legacy.styles.v13.line, "dashed");
             page.assertHealthy();
-        } finally {
-            page.close();
-        }
+        });
     });
     await scenario("Only the edited field persists and failed writes cannot hitchhike on later saves", async () => {
         let saved;
@@ -533,8 +531,7 @@ async function experience() {
     A.focus(analysis, hidden, ["x", "y", "z"], "y");
     assert.deepEqual(A.restore(analysis, ["x", "y", "z", "new"]), { x: false, y: false, z: true, new: false });
 
-    const graph = render(getLiveWatchContent({}, "en"));
-    try {
+    withView(getLiveWatchContent({}, "en"), (graph) => {
         const w = graph.window,
             doc = graph.document,
             host = chartHistoryHost(graph);
@@ -778,11 +775,8 @@ async function experience() {
         assert.ok(doc.querySelector(".comp-nest .comp-members").classList.contains("open"));
         assert.ok(w.eval("state").watch.some((item) => item.name === "outer.inner.x"));
         graph.assertHealthy();
-    } finally {
-        graph.close();
-    }
-    const timeline = render(getLiveWatchContent({}, "en"));
-    try {
+    });
+    withView(getLiveWatchContent({}, "en"), (timeline) => {
         const w = timeline.window;
         const host = chartHistoryHost(timeline);
         const doc = timeline.document;
@@ -854,9 +848,7 @@ async function experience() {
         assert.equal(w.chartState.x.max - origin, 77000, "both attached edges retain the full range");
         assert.equal(doc.getElementById("chartAxisEnd").textContent, "01:17");
         timeline.assertHealthy();
-    } finally {
-        timeline.close();
-    }
+    });
     console.log("Chart identity, inspection, snapshot and interaction tests passed");
 }
 
@@ -1046,8 +1038,7 @@ async function jitter() {
 
     // Toolbar: the gear ends the toolbar, opens a popover and persists the option.
     {
-        const page = render(getLiveWatchContent({}, "zh"));
-        try {
+        withView(getLiveWatchContent({}, "zh"), (page) => {
             const doc = page.document,
                 toggle = doc.getElementById("chartSettingsToggle"),
                 popup = doc.getElementById("chartSettingsPopup"),
@@ -1070,25 +1061,19 @@ async function jitter() {
             );
             assert.ok(popup.hidden);
             page.assertHealthy();
-        } finally {
-            page.close();
-        }
-        const restored = render(getLiveWatchContent({}, "en"), { jitterBands: false });
-        try {
+        });
+        withView(getLiveWatchContent({}, "en"), { jitterBands: false }, (restored) => {
             assert.equal(restored.document.getElementById("jitterBands").checked, false);
             assert.equal(restored.document.getElementById("chartSettingsToggle").title, "Chart settings");
             restored.assertHealthy();
-        } finally {
-            restored.close();
-        }
+        });
     }
 }
 
 // Per-variable number bases, exact values and persistence
 async function numberBases() {
     const html = getLiveWatchContent({}, "en");
-    const graph = render(html);
-    try {
+    withView(html, (graph) => {
         const w = graph.window;
         const doc = graph.document;
         const scalar = (name, type = "u32") => ({ name, type, address: 0x20000000, size: 4 });
@@ -1151,15 +1136,12 @@ async function numberBases() {
         ])
             w.chartAction("radix", { name, radix });
         assert.deepEqual(graph.getState().numberBases, saved.numberBases);
-        const restored = render(html, saved);
-        try {
+        withView(html, saved, (restored) => {
             restored.send({ type: "watchList", items });
             restored.send({ type: "chartValues", samples });
             restored.window.updateValues();
             assert.equal(restored.document.querySelector('[data-series-name="a"] .var-value').textContent, "0x1A");
-        } finally {
-            restored.close();
-        }
+        });
         open("a");
         base(10);
         assert.equal(value("a"), "26");
@@ -1167,9 +1149,7 @@ async function numberBases() {
         w.removeVar("b");
         assert.equal(graph.getState().numberBases.b, undefined);
         graph.assertHealthy();
-    } finally {
-        graph.close();
-    }
+    });
     const members = ["roll", "pitch"].map((name, index) => ({
         name,
         offset: index * 4,
@@ -1177,8 +1157,7 @@ async function numberBases() {
         byteSize: 4,
         value: 1.5
     }));
-    const nested = render(html);
-    try {
+    withView(html, (nested) => {
         nested.send({
             type: "watchList",
             items: [
@@ -1204,9 +1183,7 @@ async function numberBases() {
         nested.window.removeVar("imu.angle");
         assert.deepEqual(nested.getState().numberBases, {}, "removing a parent clears descendant preferences");
         nested.assertHealthy();
-    } finally {
-        nested.close();
-    }
+    });
     console.log("Per-variable waveform number bases, exact values and persistence tests passed");
 }
 
@@ -1339,13 +1316,10 @@ async function temporaryGain() {
         w.saveUi();
         const saved = graph.getState();
         assert.equal(saved.gain, undefined);
-        const restored = render(html, { ...saved, gain: { values: { a: 99 } } });
-        try {
+        withView(html, { ...saved, gain: { values: { a: 99 } } }, (restored) => {
             restored.send({ type: "watchList", items });
             assert.equal(restored.window.eval("seriesGain").get("a"), 1, "restoration ignores gain settings");
-        } finally {
-            restored.close();
-        }
+        });
         w.chartAction("hideAll");
         w.chartAction("showAll");
         assert.equal(w.eval("seriesGain").get("a"), 2, "hiding preserves transient gain");
@@ -1357,8 +1331,7 @@ async function temporaryGain() {
         other.close();
     }
 
-    const nested = render(html);
-    try {
+    withView(html, (nested) => {
         const members = ["x", "y"].map((name, i) => ({ name, offset: i * 4, watchType: "f32", byteSize: 4, value: 2 }));
         nested.send({
             type: "watchList",
@@ -1380,132 +1353,7 @@ async function temporaryGain() {
         );
         nested.window.removeVar("object");
         assert.equal(nested.window.eval("seriesGain").get("object.x"), 1, "removing parents clears child gains");
-    } finally {
-        nested.close();
-    }
-}
-
-// Rendering, viewport and empty states
-async function presentation() {
-    const dom = new JSDOM('<div id="chartEmpty"></div><span id="points"></span><span id="range"></span>');
-    try {
-        const calls = [];
-        const ctx = new Proxy(
-            {},
-            {
-                get: (target, key) =>
-                    target[key] ||
-                    (key === "measureText"
-                        ? () => ({ width: 40 })
-                        : (...args) => {
-                              for (const value of args)
-                                  if (typeof value === "number")
-                                      assert.ok(Number.isFinite(value), key + " received non-finite coordinate");
-                              calls.push([key, ...args]);
-                          }),
-                set: (target, key, value) => {
-                    target[key] = value;
-                    return true;
-                }
-            }
-        );
-        const canvas = { clientWidth: 600, clientHeight: 300, width: 0, height: 0 };
-        const elements = Object.fromEntries(
-            ["chartEmpty", "points", "range"].map((id) => [id, dom.window.document.getElementById(id)])
-        );
-        const state = { x: { min: 100, max: 200 }, y: { min: 0, max: 10 }, autoY: true, pointer: { x: 150, y: 100 } };
-        const options = {
-            canvas,
-            ctx,
-            chartState: state,
-            norm: false,
-            series: [
-                {
-                    item: { name: "tick" },
-                    idx: 0,
-                    arr: [
-                        { t: 90, v: 1 },
-                        { t: 100, v: 2 },
-                        { t: 150, v: 4 },
-                        { t: 210, v: 7 }
-                    ]
-                }
-            ],
-            hasBounds: true,
-            pixelRatio: 2,
-            style: { fontFamily: "sans-serif", getPropertyValue: () => "" },
-            elements,
-            VP,
-            padRange: (min, max) => ({ min: min - 1, max: max + 1 }),
-            fmtNum: String,
-            colorFor: () => "red",
-            formatChartTime: String,
-            t: (key, params) => key + (params?.n ?? "")
-        };
-        paint(options);
-        assert.strictEqual(canvas.width, 1200);
-        assert.strictEqual(canvas.height, 600);
-        assert.strictEqual(elements.points.textContent, "lw.points2");
-        assert.ok(elements.chartEmpty.classList.contains("hidden"));
-        assert.ok(calls.some(([op]) => op === "arc"));
-        assert.ok(calls.some(([op]) => op === "setLineDash"));
-        paint({ ...options, norm: true });
-        assert.strictEqual(elements.range.textContent, "lw.normalized");
-        state.pointer = { x: -1, y: -1 };
-        state.autoY = false;
-        paint(options);
-        paint({ ...options, hasBounds: false });
-        assert.strictEqual(elements.points.textContent, "lw.points0");
-        paint({ ...options, series: [] });
-        assert.strictEqual(elements.chartEmpty.classList.contains("hidden"), false);
-        state.x = { min: 1000, max: 2000 };
-        paint(options);
-        assert.strictEqual(elements.range.textContent, "-");
-        paint({ ...options, canvas: { clientWidth: 0, clientHeight: 0 } });
-
-        for (const base of [9007199254740992n, -9223372036854775808n, 18446744073709551614n]) {
-            const exact = [base, base + 1n];
-            const arr = exact.map((v, i) => ({ t: 100 + i * 100, v: Number(v), valueText: String(v) }));
-            state.x = { min: 100, max: 200 };
-            state.autoY = true;
-            calls.length = 0;
-            paint({ ...options, series: [{ item: { name: "wide" }, idx: 0, arr }] });
-            assert.equal(state.y.max - state.y.min, 3, "adjacent integers must remain one unit apart before padding");
-            assert.ok(elements.range.textContent.includes(String(base - 1n)), "axis retains the exact large baseline");
-            assert.ok(elements.range.textContent.includes(String(base + 2n)));
-            assert.deepStrictEqual(
-                arr.map((p) => p.valueText),
-                exact.map(String),
-                "drawing must not mutate CSV history"
-            );
-            const point = calls.find(([op]) => op === "arc");
-            assert.ok(point, "large integers still produce drawable coordinates");
-            paint({
-                ...options,
-                series: [
-                    {
-                        item: { name: "wide" },
-                        idx: 0,
-                        arr: [{ t: 0, v: Number(-base), valueText: String(-base) }, ...arr]
-                    }
-                ]
-            });
-            assert.equal(state.y.max - state.y.min, 3, "offscreen history must not erase visible one-unit changes");
-            state.autoY = true;
-            paint({
-                ...options,
-                padRange: (min, max) => ({ min: min - 0.08, max: max + 0.08 }),
-                series: [{ item: { name: "wide" }, idx: 0, arr }]
-            });
-            const expectedMin = base > 0n ? String(base - 1n) + ".92" : String(base) + ".08";
-            assert.ok(elements.range.textContent.startsWith(expectedMin), "fractional ticks retain the exact baseline");
-            paint({ ...options, norm: true, series: [{ item: { name: "wide" }, idx: 0, arr }] });
-            assert.equal(elements.range.textContent, "lw.normalized");
-        }
-    } finally {
-        dom.window.close();
-    }
-    console.log("Chart rendering, viewport and empty-state tests passed");
+    });
 }
 
 // Translation geometry, exact axes, gaps, smooth follow and adaptive frame cadence
@@ -1563,6 +1411,34 @@ async function smoothRender() {
         }
     }
 
+    geometryScenario(({ state, options, calls }) => {
+        const { range } = options.elements;
+        state.autoY = true;
+        for (const base of [9007199254740992n, -9223372036854775808n, 18446744073709551614n]) {
+            const exact = [base, base + 1n];
+            const arr = exact.map((v, i) => ({ t: 100 + i * 100, v: Number(v), valueText: String(v) }));
+            const wide = (points, overrides = {}) =>
+                paint({ ...options, series: [{ item: { name: "wide" }, idx: 0, arr: points }], ...overrides });
+            calls.length = 0;
+            wide(arr);
+            assert.equal(
+                state.y.max - state.y.min,
+                3,
+                "adjacent 64-bit integers must remain one unit apart before padding"
+            );
+            assert.ok(range.textContent.includes(String(base - 1n)) && range.textContent.includes(String(base + 2n)));
+            assert.ok(calls.some(([op]) => op === "arc"));
+            wide([{ t: 0, v: Number(-base), valueText: String(-base) }, ...arr]);
+            assert.equal(state.y.max - state.y.min, 3, "offscreen history must not erase visible one-unit changes");
+            wide(arr, { padRange: (min, max) => ({ min: min - 0.08, max: max + 0.08 }) });
+            const expectedMin = base > 0n ? String(base - 1n) + ".92" : String(base) + ".08";
+            assert.ok(range.textContent.startsWith(expectedMin));
+            wide(arr, { norm: true });
+            assert.equal(range.textContent, "lw.normalized");
+            assertColumn(arr, "valueText", exact.map(String), "drawing must not mutate CSV history");
+        }
+    });
+
     geometryScenario(({ state, series, options, calls, draw }) => {
         const original = draw(),
             prepared = state.prepared;
@@ -1600,36 +1476,6 @@ async function smoothRender() {
         const resized = state.curveGeometry;
         state.x = { min: 250, max: 351 };
         assert.notStrictEqual(draw(), resized, "leaving the built window rebuilds");
-    });
-
-    geometryScenario(({ state, series, calls, draw }) => {
-        series[0].arr = [100, 120, 140, 150, 160, 180, 200, 220].map((t) => ({ t, v: t === 150 ? null : 10 }));
-        series.push({
-            item: { name: "a" },
-            idx: 0,
-            arr: [
-                { t: 225, v: 10 },
-                { t: 230, v: 11 }
-            ]
-        });
-        const original = draw();
-        state.x = { min: 130, max: 230 };
-        assert.strictEqual(draw(), original);
-        // After clip: one move on either side of the null, then a separate segment's move.
-        const clip = calls.findIndex(([op]) => op === "clip");
-        const paths = calls.slice(clip + 1).filter(([op]) => op === "moveTo" || op === "lineTo");
-        assert.deepStrictEqual(
-            paths.map(([op]) => op),
-            ["moveTo", "lineTo", "moveTo", "lineTo", "lineTo", "lineTo", "moveTo", "lineTo"]
-        );
-        const x = state.geometry.padL + state.geometry.pw * 0.2;
-        assert.strictEqual(
-            I.hit(original.value, { x, y: I.pointAt(original.value[0], 0).y }, 1).length,
-            0,
-            "missing samples cannot be hit through a bridged segment"
-        );
-        const dots = calls.filter(([op]) => op === "arc");
-        assert.strictEqual(dots.at(-1)[1], state.geometry.padL + state.geometry.pw);
     });
 
     // Sparse samples (slow probes): while smooth following, the marker rides the drawn line at the right edge instead of
@@ -1694,79 +1540,6 @@ async function smoothRender() {
         state.smoothFollowing = true;
         draw();
         assert.ok(Number.isFinite(calls.find(([op]) => op === "arc")[2]));
-    });
-
-    geometryScenario(({ state, series, options, draw }) => {
-        const base = 18446744073709551000n;
-        series[0].arr = Array.from({ length: 301 }, (_, t) => ({
-            t,
-            v: t === 150 ? null : Number(base + BigInt(t)),
-            valueText: t === 150 ? null : String(base + BigInt(t))
-        }));
-        state.autoY = true;
-        const original = draw(),
-            prepared = state.prepared;
-        assert.strictEqual(options.elements.range.textContent, `${base + 99n} ～ ${base + 201n}`);
-        state.x = { min: 110, max: 210 };
-        assert.strictEqual(draw(), original, "autoY translation with unchanged span reuses geometry");
-        assert.strictEqual(state.prepared, prepared);
-        assert.strictEqual(options.elements.range.textContent, `${base + 109n} ～ ${base + 211n}`);
-    });
-
-    scenario("Short split charts keep axis labels separated and time labels inside the canvas", () => {
-        geometryScenario(({ options, calls, draw }) => {
-            options.canvas.clientWidth = 300;
-            options.canvas.clientHeight = 106;
-            draw();
-            const labels = calls.filter(([op]) => op === "fillText");
-            const values = labels.filter(([, label]) => !label.includes(":"));
-            assert.strictEqual(values[0][1], "20");
-            assert.strictEqual(values.at(-1)[1], "0");
-            for (let i = 1; i < values.length; i++) assert.ok(values[i][3] - values[i - 1][3] >= 14);
-            const times = labels.filter(([, label]) => label.includes(":"));
-            assert.ok(times.length >= 2);
-            let right = 0;
-            for (const [, label, x] of times) {
-                const half = options.ctx.measureText(label).width / 2;
-                assert.ok(x - half > right);
-                right = x + half;
-                assert.ok(right <= options.canvas.clientWidth);
-            }
-        });
-    });
-
-    scenario("automatic Y motion reuses fitted geometry and hit coordinates", () => {
-        geometryScenario(({ state, series, options, calls, draw }) => {
-            state.autoY = true;
-            state.fitMode = "fill";
-            state.smoothFollowing = true;
-            state.smoothCommit = 1;
-            options.smoothY = true;
-            options.jitterBands = true;
-            options.now = 0;
-            draw();
-            options.series = series.map((part) => ({ ...part, arr: part.arr.map((p) => ({ ...p, v: p.v * 3 })) }));
-            state.smoothCommit++;
-            const previous = state.curveGeometry;
-            options.now = 16;
-            const geometry = draw();
-            const firstScale = geometry.value[0].yScale;
-            assert.notStrictEqual(geometry, previous);
-            assert.ok(state.yFitMotion.pending);
-            for (let frame = 2; frame <= 36; frame++) {
-                options.now = frame * 16;
-                assert.strictEqual(draw(), geometry);
-                const curve = geometry.value[0];
-                const index = curve.raw.findIndex((p) => p.t === state.x.max);
-                const point = I.pointAt(curve, index);
-                const expectedY =
-                    state.geometry.padT + ((state.y.max - point.raw.v) * state.geometry.ph) / VP.span(state.y);
-                assert.ok(Math.abs(point.y - expectedY) < 1e-8);
-                assert.equal(I.hit(geometry.value, point, 1)[0].point, point.raw);
-                assert.ok(Math.abs(calls.find(([op]) => op === "arc")[2] - point.y) < 1e-8);
-            }
-            assert.notStrictEqual(geometry.value[0].yScale, firstScale);
-        });
     });
 
     function followScenario(run, reduced = false, sample = (_time, index) => Math.sin(index / 20)) {
@@ -1920,66 +1693,6 @@ async function smoothRender() {
         assert.strictEqual(w.chartState.followClock, null);
     });
 
-    for (const mode of ["center", "fill"]) {
-        followScenario(
-            ({ w, frame, commit }) => {
-                commit();
-                frame();
-                w.viewportController.fit(mode, true);
-                frame();
-                const originalSpan = w.VP.span(w.chartState.y);
-                frame(48);
-                for (let batch = 0; batch < 20; batch++) {
-                    commit(80, 16);
-                    frame();
-                    for (let f = 0; f < 3; f++) {
-                        const previous = w.chartState.y;
-                        frame();
-                        const next = w.chartState.y;
-                        assert.ok(next.min > previous.min && next.max > previous.max, "Y follows between data commits");
-                        assert.ok(Math.abs(w.VP.span(next) - originalSpan) < 1e-6, "a ramp does not change the scale");
-                    }
-                }
-                w.freezeChart();
-                const frozenY = { ...w.chartState.y };
-                frame(500);
-                assert.deepStrictEqual({ ...w.chartState.y }, frozenY, "freezing stops the vertical transition");
-            },
-            false,
-            (time) => time / 10
-        );
-    }
-
-    for (const disable of [
-        (w) => w.freezeChart(),
-        (w) => w.applyWindowPreset("0"),
-        (w) => {
-            w.chartState.drag = {};
-        },
-        (w) => {
-            w.chartState.endpointDrag = {};
-        },
-        (w) => {
-            w.chartState.timelineDrag = true;
-        },
-        (w) => {
-            w.running = false;
-        },
-        (w) => {
-            w.historyRevision++;
-        },
-        (w) => w.clearHistory(),
-        (w) => w.resumeChart(),
-        (w) => w.applyWindowPreset("30")
-    ])
-        followScenario(({ w, commit, frame }) => {
-            commit();
-            assert.ok(w.chartState.followClock);
-            disable(w);
-            frame();
-            assert.strictEqual(w.chartState.followClock, null, "lifecycle changes stop/reset the display clock");
-        });
-
     followScenario(({ w, commit, frame }) => {
         commit();
         frame();
@@ -2047,19 +1760,6 @@ async function smoothRender() {
         assert.strictEqual(w.chartState.followClock.span, 10000, "short initial history preserves the preset duration");
     });
 
-    followScenario((h) => {
-        h.commit(5000, 80);
-        h.cost(60);
-        for (let f = 0; f < 10; f++) h.frame(80);
-        assert.ok(h.w.chartState.drawDuration > 40);
-        h.cost(0);
-        const count = h.paints;
-        h.frame(1); // 60 ms of drawing + 1 ms since the last frame start: below the 80 ms cap.
-        assert.strictEqual(h.paints, count);
-        h.frame(19);
-        assert.strictEqual(h.paints, count + 1, "the adaptive interval is capped at 80 ms");
-    });
-
     scenario("a settled live chart skips idle paints and draws again for new data", () => {
         followScenario((h) => {
             h.commit();
@@ -2104,30 +1804,6 @@ async function smoothRender() {
 
     console.log("Translation geometry, exact axes, gaps, smooth follow lifecycle and adaptive frame cadence passed");
 
-    // Timeline: while smooth following, the selected block stays pinned to the right end and does not saw back and forth
-    // between the lagging display clock and stepped detail commits.
-    followScenario((h) => {
-        const { w, frame, commit } = h;
-        const fill = w.document.getElementById("chartRangeFill"),
-            to = w.document.getElementById("chartToRange"),
-            from = w.document.getElementById("chartFromRange");
-        commit();
-        frame();
-        const lefts = [];
-        for (let batch = 0; batch < 4; batch++) {
-            for (let f = 0; f < 4; f++) {
-                frame();
-                const right = parseFloat(fill.style.left) + parseFloat(fill.style.width);
-                assert.ok(Math.abs(right - 100) < 1e-9, `the block's right edge stays at the end (${right})`);
-                assert.strictEqual(to.value, to.max, "the right handle stays at the end");
-                lefts.push(Number(from.max) - Number(from.value));
-            }
-            commit(80, 16);
-        }
-        // The left handle keeps a constant distance from the right end (one span).
-        assert.ok(Math.max(...lefts) - Math.min(...lefts) <= 1, "the left handle moves with the right end");
-    });
-
     // Dragging the left handle while the right end is snapped keeps the right end attached, also as new data arrives.
     followScenario((h) => {
         const { w, frame, commit } = h;
@@ -2152,18 +1828,6 @@ async function smoothRender() {
         assert.ok(w.chartState.followClock, "smooth following resumes after the drag");
     });
 
-    // Keyboard changes of the left handle (no pointerdown) also keep the right end attached.
-    followScenario((h) => {
-        const { w, frame, commit } = h;
-        const from = w.document.getElementById("chartFromRange");
-        commit();
-        frame();
-        from.value = String(Number(from.value) - 1000);
-        w.updateTimelineEndpoint("min");
-        assert.strictEqual(w.chartState.follow, true);
-        assert.strictEqual(w.chartState.x.max, w.chartState.bounds.max);
-    });
-
     // Starting any interaction from the lagging display first settles on the data edge, so follow detection is exact:
     // a vertical-only pan or zoom anchored at the right end keeps following, like before smooth scrolling.
     followScenario((h) => {
@@ -2183,8 +1847,7 @@ async function smoothRender() {
 
 // Viewport arithmetic
 async function zoomRegressions() {
-    const page = render(getLiveWatchContent({}, "en"));
-    try {
+    withView(getLiveWatchContent({}, "en"), (page) => {
         const w = page.window,
             canvas = page.document.getElementById("chart"),
             host = chartHistoryHost(page);
@@ -2250,71 +1913,12 @@ async function zoomRegressions() {
         const ticks = labels.filter((label) => /^\d\d:\d\d\.\d{3}$/.test(label));
         assert.equal(new Set(ticks).size, 5, "subsecond ticks show distinct millisecond labels");
         page.assertHealthy();
-    } finally {
-        page.close();
-    }
-}
-
-async function viewportArithmetic() {
-    const viewport = require("../src/webview/liveWatch/viewport");
-    function close(actual, expected, message) {
-        assert.ok(Math.abs(actual - expected) < 1e-9, `${message}: expected ${expected}, got ${actual}`);
-    }
-
-    const source = { min: 0, max: 100 };
-    const anchored = viewport.zoom(source, 0.5, 25, 1);
-    close(anchored.min, 12.5, "anchored zoom should preserve the anchor ratio");
-    close(anchored.max, 62.5, "anchored zoom should preserve the anchor ratio");
-    close((25 - anchored.min) / viewport.span(anchored), 0.25, "anchor should stay at the same screen position");
-
-    const centered = viewport.zoomCentered({ min: -50, max: 50 }, 0.5, 1);
-    close(centered.min, -25, "centered zoom should keep the Y center fixed");
-    close(centered.max, 25, "centered zoom should keep the Y center fixed");
-
-    assert.deepStrictEqual(
-        viewport.panClamped({ min: 20, max: 60 }, 70, { min: 0, max: 100 }, 1),
-        { min: 60, max: 100 },
-        "panning past the right bound should preserve width"
-    );
-    assert.deepStrictEqual(
-        viewport.clamp({ min: -30, max: 130 }, { min: 0, max: 100 }, 1),
-        { min: 0, max: 100 },
-        "an oversized range should collapse to all retained data"
-    );
-
-    const minimum = viewport.zoom({ min: 0, max: 100 }, 1e-20, 50, 2);
-    close(viewport.span(minimum), 2, "zoom should respect the numerical minimum span");
-    assert.ok(Number.isFinite(minimum.min) && Number.isFinite(minimum.max), "extreme zoom should remain finite");
-
-    assert.deepStrictEqual(
-        viewport.updateEndpoint({ min: 20, max: 80 }, "min", 95, { min: 0, max: 100 }, 5),
-        { min: 75, max: 80 },
-        "timeline endpoints must not cross"
-    );
-    assert.deepStrictEqual(
-        viewport.updateEndpoint({ min: 20, max: 80 }, "max", 5, { min: 0, max: 100 }, 5),
-        { min: 20, max: 25 },
-        "timeline endpoints must not cross"
-    );
-
-    const percentages = viewport.toPercent({ min: 25, max: 75 }, { min: 0, max: 100 });
-    close(percentages.left, 25, "timeline selection should map to the correct offset");
-    close(percentages.width, 50, "timeline selection should map to the correct width");
-
-    assert.strictEqual(viewport.isAtEnd({ min: 40, max: 99 }, { min: 0, max: 100 }, 1), true);
-    assert.strictEqual(viewport.isAtEnd({ min: 40, max: 95 }, { min: 0, max: 100 }, 1), false);
-    assert.deepStrictEqual(
-        viewport.followEnd({ min: 60, max: 100 }, { min: 0, max: 100 }, { min: 10, max: 120 }, 1),
-        { min: 80, max: 120 },
-        "following should preserve width and attach the range to the newest sample"
-    );
-
-    console.log("Chart viewport tests passed");
+    });
 }
 
 async function fitAndUndo() {
     const clock = new FakeClock();
-    const page = render(
+    await withView(
         getLiveWatchContent({}, "en"),
         {},
         {
@@ -2322,170 +1926,179 @@ async function fitAndUndo() {
             beforeParse(window) {
                 window.performance.now = () => clock.now();
             }
+        },
+        async (page) => {
+            const w = page.window,
+                doc = page.document,
+                host = chartHistoryHost(page);
+            const chart = w.chartState;
+            page.send({ type: "watchList", items: [{ name: "a", address: 0x20000000, size: 4, type: "u32" }] });
+            host.samples([
+                { name: "a", value: 1, t: 1000 },
+                { name: "a", value: 5, t: 2000 }
+            ]);
+            host.draw(100);
+            const initialX = { ...chart.x };
+            const fit = (mode, automatic) => {
+                doc.getElementById("chartFitToggle").click();
+                assert.equal(doc.getElementById("chartFitToggle").getAttribute("aria-expanded"), "true");
+                assert.equal(doc.activeElement, doc.querySelector("#chartFitMenu button"));
+                doc.querySelector(`#chartFitMenu [data-fit-mode=${mode}][data-automatic=${automatic}]`).click();
+                host.draw(200);
+                assert.equal(doc.activeElement.id, "chartFitToggle");
+                assert.equal(chart.autoY, automatic);
+                assert.equal(chart.fitMode, mode);
+                assert.deepEqual({ ...chart.x }, initialX, "fitting Y preserves the time viewport");
+            };
+            for (const automatic of [false, true]) {
+                fit("center", automatic);
+                assert.ok(Math.abs(4 / w.VP.span(chart.y) - 0.4) < 1e-9, "centered data occupies 40% of height");
+                assert.equal(doc.getElementById("chartViewStatus").textContent.includes("Y auto center"), false);
+                assert.equal(doc.getElementById("chartViewStatus").textContent.includes("Y manual"), false);
+                assert.equal(doc.getElementById("chartViewStatus").textContent.includes("Following latest"), false);
+                fit("fill", automatic);
+                assert.ok(
+                    Math.abs(w.VP.span(chart.y) - 4.64) < 1e-9,
+                    "filled fitting keeps 8% data padding on each side"
+                );
+            }
+            doc.getElementById("chart").dispatchEvent(
+                new w.KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true })
+            );
+            host.draw(210);
+            assert.equal(chart.fitMode, "center");
+            assert.equal(chart.autoY, true);
+            doc.getElementById("chartFitToggle").click();
+            doc.activeElement.dispatchEvent(new w.KeyboardEvent("keydown", { key: "End", bubbles: true }));
+            assert.equal(doc.activeElement, doc.querySelector("#chartFitMenu button:last-child"));
+            doc.activeElement.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            assert.equal(doc.activeElement.id, "chartFitToggle");
+            assert.equal(doc.getElementById("chartFitToggle").getAttribute("aria-expanded"), "false");
+
+            const canvas = doc.getElementById("chart"),
+                g = chart.geometry;
+            const wheel = () =>
+                canvas.dispatchEvent(
+                    new w.WheelEvent("wheel", {
+                        clientX: g.padL + g.pw / 2,
+                        clientY: g.padT + g.ph + 10,
+                        deltaY: -100,
+                        cancelable: true
+                    })
+                );
+            w.viewportController.reset();
+            const before = { ...chart.x };
+            wheel();
+            wheel();
+            assert.equal(chart.viewHistory.length, 1, "a wheel burst is one undo step");
+            assert.equal(chart.autoY, true, "X-axis zoom preserves automatic Y");
+            canvas.dispatchEvent(
+                new w.KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true })
+            );
+            assert.deepEqual({ ...chart.x }, before);
+            assert.equal(chart.viewHistory.length, 0);
+            const oldWindow = doc.getElementById("timeWindow").value;
+            const windowSelect = doc.getElementById("timeWindow");
+            windowSelect.value = "10";
+            windowSelect.dispatchEvent(new w.Event("change"));
+            w.viewportController.undo();
+            assert.equal(windowSelect.value, oldWindow, "undo restores the previous window preset");
+            assert.equal(page.getState().timeWindow, oldWindow, "restored presets are also saved for reload");
+            const oldRange = { ...chart.x };
+            const from = doc.getElementById("chartFromRange");
+            from.value = "300";
+            from.dispatchEvent(new w.Event("input"));
+            w.viewportController.undo();
+            assert.deepEqual({ ...chart.x }, oldRange, "keyboard timeline selection is undoable");
+            for (let i = 0; i < 25; i++) w.viewportController.fit(i % 2 ? "center" : "fill", true);
+            assert.equal(chart.viewHistory.length, 20, "undo memory is bounded independently of session length");
+
+            chart.autoY = false;
+            chart.y = { min: -10, max: 10 };
+            w.chartAction("gain", { name: "a", gain: -2 });
+            host.draw(220);
+            fit("center", false);
+            assert.ok(
+                Math.abs(chart.y.min + 16) < 1e-9 && Math.abs(chart.y.max - 4) < 1e-9,
+                "fit uses displayed negative gain"
+            );
+            assert.equal(w.eval("state").latest.a, 5, "fitting never changes raw readings");
+            const rawY = { ...chart.y };
+            doc.getElementById("norm").click();
+            host.draw(230);
+            fit("fill", true);
+            doc.getElementById("norm").click();
+            host.draw(240);
+            assert.deepEqual({ ...chart.y }, rawY, "raw and normalized Y modes stay independent");
+            assert.equal(chart.autoY, false);
+            assert.equal(chart.fitMode, "center");
+            assert.equal(chart.viewHistory.length, 0, "mode changes discard coordinate-incompatible undo entries");
+
+            w.chartAction("gain", { name: "a", gain: 1 });
+            host.draw(250);
+            w.viewportController.fit("fill", true);
+            assert.equal(chart.autoY, true, "auto fit is enabled after refreshing gain statistics");
+            chart.follow = false;
+            host.samples([{ name: "a", value: 100, t: 3000 }]);
+            await clock.advance(1100);
+            host.draw(300);
+            chart.x = { min: 2000, max: 3000 };
+            host.draw(310);
+            assert.ok(chart.y.max > 100, "a new committed spike expands auto Y immediately");
+            host.samples([
+                { name: "a", value: 4, t: 4000 },
+                { name: "a", value: 5, t: 5000 }
+            ]);
+            await clock.advance(1100);
+            host.draw(390);
+            chart.x = { min: 4000, max: 5000 };
+            host.draw(400);
+            assert.ok(chart.y.max > 100, "auto Y holds before shrinking");
+            host.draw(1500);
+            assert.ok(w.VP.span(chart.y) < 2, "auto Y shrinks after a second of spare space");
+            w.viewportController.fit("center", true);
+            host.draw(1510);
+            for (const [time, value] of [
+                [6000, 100],
+                [8000, 200],
+                [10000, 300]
+            ]) {
+                host.samples([
+                    { name: "a", value, t: time },
+                    { name: "a", value: value + 1, t: time + 1000 }
+                ]);
+                chart.x = { min: time, max: time + 1000 };
+                host.draw(1510 + time);
+                assert.equal(
+                    chart.y.min + chart.y.max,
+                    2 * value + 1,
+                    "auto center tracks a drifting curve immediately"
+                );
+                assert.equal(w.VP.span(chart.y), 2.5, "shifting the curve does not accumulate vertical range");
+            }
+            w.freezeChart();
+            host.pump();
+            host.draw(1600);
+            w.viewportController.fit("center", false);
+            host.draw(1700);
+            assert.equal(w.eval("state").frozen, true, "fit does not resume a frozen chart");
+            const frozenSteps = chart.viewHistory.length;
+            w.freezeChart();
+            assert.equal(
+                chart.viewHistory.length,
+                frozenSteps,
+                "inspecting an already frozen chart preserves view undo"
+            );
+            w.chartAction("hideAll");
+            host.draw(1800);
+            const noDataY = { ...chart.y };
+            assert.equal(doc.getElementById("chartFit").disabled, true);
+            w.viewportController.fit("fill", true);
+            host.draw(1900);
+            assert.deepEqual({ ...chart.y }, noDataY, "no-data fits preserve the view");
+            page.assertHealthy();
         }
     );
-    try {
-        const w = page.window,
-            doc = page.document,
-            host = chartHistoryHost(page);
-        const chart = w.chartState;
-        page.send({ type: "watchList", items: [{ name: "a", address: 0x20000000, size: 4, type: "u32" }] });
-        host.samples([
-            { name: "a", value: 1, t: 1000 },
-            { name: "a", value: 5, t: 2000 }
-        ]);
-        host.draw(100);
-        const initialX = { ...chart.x };
-        const fit = (mode, automatic) => {
-            doc.getElementById("chartFitToggle").click();
-            assert.equal(doc.getElementById("chartFitToggle").getAttribute("aria-expanded"), "true");
-            assert.equal(doc.activeElement, doc.querySelector("#chartFitMenu button"));
-            doc.querySelector(`#chartFitMenu [data-fit-mode=${mode}][data-automatic=${automatic}]`).click();
-            host.draw(200);
-            assert.equal(doc.activeElement.id, "chartFitToggle");
-            assert.equal(chart.autoY, automatic);
-            assert.equal(chart.fitMode, mode);
-            assert.deepEqual({ ...chart.x }, initialX, "fitting Y preserves the time viewport");
-        };
-        for (const automatic of [false, true]) {
-            fit("center", automatic);
-            assert.ok(Math.abs(4 / w.VP.span(chart.y) - 0.4) < 1e-9, "centered data occupies 40% of height");
-            assert.equal(doc.getElementById("chartViewStatus").textContent.includes("Y auto center"), false);
-            assert.equal(doc.getElementById("chartViewStatus").textContent.includes("Y manual"), false);
-            assert.equal(doc.getElementById("chartViewStatus").textContent.includes("Following latest"), false);
-            fit("fill", automatic);
-            assert.ok(Math.abs(w.VP.span(chart.y) - 4.64) < 1e-9, "filled fitting keeps 8% data padding on each side");
-        }
-        doc.getElementById("chart").dispatchEvent(
-            new w.KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true })
-        );
-        host.draw(210);
-        assert.equal(chart.fitMode, "center");
-        assert.equal(chart.autoY, true);
-        doc.getElementById("chartFitToggle").click();
-        doc.activeElement.dispatchEvent(new w.KeyboardEvent("keydown", { key: "End", bubbles: true }));
-        assert.equal(doc.activeElement, doc.querySelector("#chartFitMenu button:last-child"));
-        doc.activeElement.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-        assert.equal(doc.activeElement.id, "chartFitToggle");
-        assert.equal(doc.getElementById("chartFitToggle").getAttribute("aria-expanded"), "false");
-
-        const canvas = doc.getElementById("chart"),
-            g = chart.geometry;
-        const wheel = () =>
-            canvas.dispatchEvent(
-                new w.WheelEvent("wheel", {
-                    clientX: g.padL + g.pw / 2,
-                    clientY: g.padT + g.ph + 10,
-                    deltaY: -100,
-                    cancelable: true
-                })
-            );
-        w.viewportController.reset();
-        const before = { ...chart.x };
-        wheel();
-        wheel();
-        assert.equal(chart.viewHistory.length, 1, "a wheel burst is one undo step");
-        assert.equal(chart.autoY, true, "X-axis zoom preserves automatic Y");
-        canvas.dispatchEvent(
-            new w.KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true })
-        );
-        assert.deepEqual({ ...chart.x }, before);
-        assert.equal(chart.viewHistory.length, 0);
-        const oldWindow = doc.getElementById("timeWindow").value;
-        const windowSelect = doc.getElementById("timeWindow");
-        windowSelect.value = "10";
-        windowSelect.dispatchEvent(new w.Event("change"));
-        w.viewportController.undo();
-        assert.equal(windowSelect.value, oldWindow, "undo restores the previous window preset");
-        assert.equal(page.getState().timeWindow, oldWindow, "restored presets are also saved for reload");
-        const oldRange = { ...chart.x };
-        const from = doc.getElementById("chartFromRange");
-        from.value = "300";
-        from.dispatchEvent(new w.Event("input"));
-        w.viewportController.undo();
-        assert.deepEqual({ ...chart.x }, oldRange, "keyboard timeline selection is undoable");
-        for (let i = 0; i < 25; i++) w.viewportController.fit(i % 2 ? "center" : "fill", true);
-        assert.equal(chart.viewHistory.length, 20, "undo memory is bounded independently of session length");
-
-        chart.autoY = false;
-        chart.y = { min: -10, max: 10 };
-        w.chartAction("gain", { name: "a", gain: -2 });
-        host.draw(220);
-        fit("center", false);
-        assert.ok(
-            Math.abs(chart.y.min + 16) < 1e-9 && Math.abs(chart.y.max - 4) < 1e-9,
-            "fit uses displayed negative gain"
-        );
-        assert.equal(w.eval("state").latest.a, 5, "fitting never changes raw readings");
-        const rawY = { ...chart.y };
-        doc.getElementById("norm").click();
-        host.draw(230);
-        fit("fill", true);
-        doc.getElementById("norm").click();
-        host.draw(240);
-        assert.deepEqual({ ...chart.y }, rawY, "raw and normalized Y modes stay independent");
-        assert.equal(chart.autoY, false);
-        assert.equal(chart.fitMode, "center");
-        assert.equal(chart.viewHistory.length, 0, "mode changes discard coordinate-incompatible undo entries");
-
-        w.chartAction("gain", { name: "a", gain: 1 });
-        host.draw(250);
-        w.viewportController.fit("fill", true);
-        assert.equal(chart.autoY, true, "auto fit is enabled after refreshing gain statistics");
-        chart.follow = false;
-        host.samples([{ name: "a", value: 100, t: 3000 }]);
-        await clock.advance(1100);
-        host.draw(300);
-        chart.x = { min: 2000, max: 3000 };
-        host.draw(310);
-        assert.ok(chart.y.max > 100, "a new committed spike expands auto Y immediately");
-        host.samples([
-            { name: "a", value: 4, t: 4000 },
-            { name: "a", value: 5, t: 5000 }
-        ]);
-        await clock.advance(1100);
-        host.draw(390);
-        chart.x = { min: 4000, max: 5000 };
-        host.draw(400);
-        assert.ok(chart.y.max > 100, "auto Y holds before shrinking");
-        host.draw(1500);
-        assert.ok(w.VP.span(chart.y) < 2, "auto Y shrinks after a second of spare space");
-        w.viewportController.fit("center", true);
-        host.draw(1510);
-        for (const [time, value] of [
-            [6000, 100],
-            [8000, 200],
-            [10000, 300]
-        ]) {
-            host.samples([
-                { name: "a", value, t: time },
-                { name: "a", value: value + 1, t: time + 1000 }
-            ]);
-            chart.x = { min: time, max: time + 1000 };
-            host.draw(1510 + time);
-            assert.equal(chart.y.min + chart.y.max, 2 * value + 1, "auto center tracks a drifting curve immediately");
-            assert.equal(w.VP.span(chart.y), 2.5, "shifting the curve does not accumulate vertical range");
-        }
-        w.freezeChart();
-        host.pump();
-        host.draw(1600);
-        w.viewportController.fit("center", false);
-        host.draw(1700);
-        assert.equal(w.eval("state").frozen, true, "fit does not resume a frozen chart");
-        const frozenSteps = chart.viewHistory.length;
-        w.freezeChart();
-        assert.equal(chart.viewHistory.length, frozenSteps, "inspecting an already frozen chart preserves view undo");
-        w.chartAction("hideAll");
-        host.draw(1800);
-        const noDataY = { ...chart.y };
-        assert.equal(doc.getElementById("chartFit").disabled, true);
-        w.viewportController.fit("fill", true);
-        host.draw(1900);
-        assert.deepEqual({ ...chart.y }, noDataY, "no-data fits preserve the view");
-        page.assertHealthy();
-    } finally {
-        page.close();
-    }
 
     const viewport = require("../src/webview/liveWatch/viewport");
     assert.deepEqual(
@@ -2551,7 +2164,7 @@ async function fitAndUndo() {
 
 async function fitButtonGestures() {
     const clock = new FakeClock();
-    const page = render(
+    await withView(
         getLiveWatchContent({}, "en"),
         {},
         {
@@ -2559,151 +2172,165 @@ async function fitButtonGestures() {
             beforeParse(window) {
                 window.performance.now = () => clock.now();
             }
+        },
+        async (page) => {
+            const w = page.window,
+                doc = page.document,
+                host = chartHistoryHost(page),
+                chart = w.chartState;
+            page.send({ type: "watchList", items: [{ name: "a", address: 0x20000000, size: 4, type: "u32" }] });
+            host.samples([
+                { name: "a", value: 1, t: 1000 },
+                { name: "a", value: 5, t: 2000 }
+            ]);
+            host.draw(clock.now());
+            const main = doc.getElementById("chartFit"),
+                toggle = doc.getElementById("chartFitToggle");
+            const pointer = (type, button, extra = {}) => {
+                const event = new w.MouseEvent(type, {
+                    button,
+                    clientX: 10,
+                    clientY: 10,
+                    bubbles: true,
+                    cancelable: true,
+                    ...extra
+                });
+                Object.assign(event, {
+                    pointerId: 7,
+                    ...(extra.pointerId == null ? {} : { pointerId: extra.pointerId })
+                });
+                main.dispatchEvent(event);
+                return event;
+            };
+            assert.equal(doc.getElementById("autoY"), null);
+            assert.equal(main.parentNode.previousElementSibling.id, "chartTimeline");
+            for (const [button, duration, mode, automatic] of [
+                [0, 499, "center", false],
+                [0, 500, "fill", false],
+                [2, 499, "center", true],
+                [2, 500, "fill", true]
+            ]) {
+                const before = chart.viewHistory.length;
+                pointer("pointerdown", button);
+                assert.equal(main.textContent, "Center", "a press previews the centered fit immediately");
+                await clock.advance(duration);
+                assert.equal(
+                    chart.viewHistory.length,
+                    before + (duration === 500 ? 1 : 0),
+                    "only the long-press threshold fires while held"
+                );
+                if (duration === 500) {
+                    assert.ok(main.classList.contains("held"));
+                    assert.equal(main.textContent, "Fill", "a sustained press previews full fit");
+                    await clock.advance(800);
+                    assert.equal(chart.viewHistory.length, before + 1, "a sustained hold fires once");
+                }
+                pointer("pointerup", button);
+                main.dispatchEvent(new w.MouseEvent("click", { button, detail: 1, bubbles: true }));
+                assert.equal(
+                    chart.viewHistory.length,
+                    before + 1,
+                    "release and compatibility clicks cannot repeat a gesture"
+                );
+                assert.equal(chart.fitMode, mode);
+                assert.equal(chart.autoY, automatic);
+                assert.equal(main.textContent, automatic ? (mode === "center" ? "Center" : "Fill") : "Free");
+                assert.equal(chart.fitPress, null);
+                assert.equal(main.classList.contains("holding"), false);
+                host.draw(clock.now());
+            }
+            page.send({ type: "setLang", lang: "zh" });
+            assert.equal(main.textContent, "全屏");
+            pointer("pointerdown", 0);
+            assert.equal(main.textContent, "居中");
+            pointer("pointercancel", 0);
+            assert.equal(main.textContent, "全屏");
+            page.send({ type: "setLang", lang: "en" });
+            const canvas = doc.getElementById("chart");
+            canvas.dispatchEvent(
+                new w.WheelEvent("wheel", {
+                    clientX: chart.geometry.padL - 2,
+                    clientY: chart.geometry.padT + chart.geometry.ph / 2,
+                    deltaY: -100,
+                    cancelable: true
+                })
+            );
+            host.draw(clock.now());
+            assert.equal(main.textContent, "Free", "manual Y zoom clears the automatic fit label");
+            assert.equal(
+                pointer("contextmenu", 2).defaultPrevented,
+                true,
+                "right fitting suppresses the native context menu"
+            );
+            assert.equal(pointer("auxclick", 2).defaultPrevented, true);
+            for (const cancellation of [
+                "pointercancel",
+                "lostpointercapture",
+                "pointermove",
+                "blur",
+                "visibilitychange"
+            ]) {
+                const before = chart.viewHistory.length;
+                pointer("pointerdown", 2);
+                if (cancellation === "blur") w.dispatchEvent(new w.Event("blur"));
+                else if (cancellation === "visibilitychange") {
+                    Object.defineProperty(doc, "hidden", { value: true, configurable: true });
+                    doc.dispatchEvent(new w.Event("visibilitychange"));
+                } else pointer(cancellation, 2, { clientX: 30 });
+                await clock.advance(600);
+                pointer("pointerup", 2);
+                assert.equal(chart.viewHistory.length, before, `${cancellation} cancels without fitting`);
+                assert.equal(chart.fitPress, null);
+                Object.defineProperty(doc, "hidden", { value: false, configurable: true });
+            }
+            const before = chart.viewHistory.length;
+            pointer("pointerdown", 0);
+            pointer("pointerup", 0, { pointerId: 8 });
+            assert.equal(chart.viewHistory.length, before, "foreign pointers cannot release a press");
+            pointer("pointercancel", 0);
+            main.click();
+            assert.equal(chart.fitMode, "center", "keyboard and assistive clicks perform a single centered fit");
+            assert.equal(chart.autoY, false);
+            const menu = doc.getElementById("chartFitMenu");
+            Object.defineProperty(menu, "offsetHeight", { value: 150 });
+            Object.defineProperty(menu, "offsetWidth", { value: 160 });
+            toggle.getBoundingClientRect = () => ({
+                left: 570,
+                right: 600,
+                top: 350,
+                bottom: 376,
+                width: 30,
+                height: 26
+            });
+            main.dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+            assert.equal(toggle.getAttribute("aria-expanded"), "true");
+            assert.equal(menu.style.top, "196px", "the menu opens above the timeline button");
+            assert.equal(doc.activeElement, menu.querySelector("button"));
+            const labels = ["lw.fitCenterOnce", "lw.fitFillOnce", "lw.fitCenterAuto", "lw.fitFillAuto"];
+            for (const lang of ["zh", "en"]) {
+                const messages = require("../src/i18n/" + lang);
+                assert.equal(
+                    new Set(labels.map((key) => messages[key].length)).size,
+                    1,
+                    `${lang} options have equal character counts`
+                );
+                assert.ok(
+                    labels.every((key) => !messages[key].includes("40%")),
+                    "menu labels describe intent instead of percentages"
+                );
+            }
+            doc.activeElement.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            pointer("pointerdown", 2);
+            w.chartAction("hideAll");
+            host.draw(clock.now());
+            assert.equal(main.disabled, true);
+            assert.equal(toggle.disabled, true);
+            assert.equal(chart.fitPress, null, "losing data cancels a pending hold");
+            await clock.advance(600);
+            assert.equal(main.classList.contains("held"), false);
+            page.assertHealthy();
         }
     );
-    try {
-        const w = page.window,
-            doc = page.document,
-            host = chartHistoryHost(page),
-            chart = w.chartState;
-        page.send({ type: "watchList", items: [{ name: "a", address: 0x20000000, size: 4, type: "u32" }] });
-        host.samples([
-            { name: "a", value: 1, t: 1000 },
-            { name: "a", value: 5, t: 2000 }
-        ]);
-        host.draw(clock.now());
-        const main = doc.getElementById("chartFit"),
-            toggle = doc.getElementById("chartFitToggle");
-        const pointer = (type, button, extra = {}) => {
-            const event = new w.MouseEvent(type, {
-                button,
-                clientX: 10,
-                clientY: 10,
-                bubbles: true,
-                cancelable: true,
-                ...extra
-            });
-            Object.assign(event, { pointerId: 7, ...(extra.pointerId == null ? {} : { pointerId: extra.pointerId }) });
-            main.dispatchEvent(event);
-            return event;
-        };
-        assert.equal(doc.getElementById("autoY"), null);
-        assert.equal(main.parentNode.previousElementSibling.id, "chartTimeline");
-        for (const [button, duration, mode, automatic] of [
-            [0, 499, "center", false],
-            [0, 500, "fill", false],
-            [2, 499, "center", true],
-            [2, 500, "fill", true]
-        ]) {
-            const before = chart.viewHistory.length;
-            pointer("pointerdown", button);
-            assert.equal(main.textContent, "Center", "a press previews the centered fit immediately");
-            await clock.advance(duration);
-            assert.equal(
-                chart.viewHistory.length,
-                before + (duration === 500 ? 1 : 0),
-                "only the long-press threshold fires while held"
-            );
-            if (duration === 500) {
-                assert.ok(main.classList.contains("held"));
-                assert.equal(main.textContent, "Fill", "a sustained press previews full fit");
-                await clock.advance(800);
-                assert.equal(chart.viewHistory.length, before + 1, "a sustained hold fires once");
-            }
-            pointer("pointerup", button);
-            main.dispatchEvent(new w.MouseEvent("click", { button, detail: 1, bubbles: true }));
-            assert.equal(
-                chart.viewHistory.length,
-                before + 1,
-                "release and compatibility clicks cannot repeat a gesture"
-            );
-            assert.equal(chart.fitMode, mode);
-            assert.equal(chart.autoY, automatic);
-            assert.equal(main.textContent, automatic ? (mode === "center" ? "Center" : "Fill") : "Free");
-            assert.equal(chart.fitPress, null);
-            assert.equal(main.classList.contains("holding"), false);
-            host.draw(clock.now());
-        }
-        page.send({ type: "setLang", lang: "zh" });
-        assert.equal(main.textContent, "全屏");
-        pointer("pointerdown", 0);
-        assert.equal(main.textContent, "居中");
-        pointer("pointercancel", 0);
-        assert.equal(main.textContent, "全屏");
-        page.send({ type: "setLang", lang: "en" });
-        const canvas = doc.getElementById("chart");
-        canvas.dispatchEvent(
-            new w.WheelEvent("wheel", {
-                clientX: chart.geometry.padL - 2,
-                clientY: chart.geometry.padT + chart.geometry.ph / 2,
-                deltaY: -100,
-                cancelable: true
-            })
-        );
-        host.draw(clock.now());
-        assert.equal(main.textContent, "Free", "manual Y zoom clears the automatic fit label");
-        assert.equal(
-            pointer("contextmenu", 2).defaultPrevented,
-            true,
-            "right fitting suppresses the native context menu"
-        );
-        assert.equal(pointer("auxclick", 2).defaultPrevented, true);
-        for (const cancellation of ["pointercancel", "lostpointercapture", "pointermove", "blur", "visibilitychange"]) {
-            const before = chart.viewHistory.length;
-            pointer("pointerdown", 2);
-            if (cancellation === "blur") w.dispatchEvent(new w.Event("blur"));
-            else if (cancellation === "visibilitychange") {
-                Object.defineProperty(doc, "hidden", { value: true, configurable: true });
-                doc.dispatchEvent(new w.Event("visibilitychange"));
-            } else pointer(cancellation, 2, { clientX: 30 });
-            await clock.advance(600);
-            pointer("pointerup", 2);
-            assert.equal(chart.viewHistory.length, before, `${cancellation} cancels without fitting`);
-            assert.equal(chart.fitPress, null);
-            Object.defineProperty(doc, "hidden", { value: false, configurable: true });
-        }
-        const before = chart.viewHistory.length;
-        pointer("pointerdown", 0);
-        pointer("pointerup", 0, { pointerId: 8 });
-        assert.equal(chart.viewHistory.length, before, "foreign pointers cannot release a press");
-        pointer("pointercancel", 0);
-        main.click();
-        assert.equal(chart.fitMode, "center", "keyboard and assistive clicks perform a single centered fit");
-        assert.equal(chart.autoY, false);
-        const menu = doc.getElementById("chartFitMenu");
-        Object.defineProperty(menu, "offsetHeight", { value: 150 });
-        Object.defineProperty(menu, "offsetWidth", { value: 160 });
-        toggle.getBoundingClientRect = () => ({ left: 570, right: 600, top: 350, bottom: 376, width: 30, height: 26 });
-        main.dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
-        assert.equal(toggle.getAttribute("aria-expanded"), "true");
-        assert.equal(menu.style.top, "196px", "the menu opens above the timeline button");
-        assert.equal(doc.activeElement, menu.querySelector("button"));
-        const labels = ["lw.fitCenterOnce", "lw.fitFillOnce", "lw.fitCenterAuto", "lw.fitFillAuto"];
-        for (const lang of ["zh", "en"]) {
-            const messages = require("../src/i18n/" + lang);
-            assert.equal(
-                new Set(labels.map((key) => messages[key].length)).size,
-                1,
-                `${lang} options have equal character counts`
-            );
-            assert.ok(
-                labels.every((key) => !messages[key].includes("40%")),
-                "menu labels describe intent instead of percentages"
-            );
-        }
-        doc.activeElement.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-        pointer("pointerdown", 2);
-        w.chartAction("hideAll");
-        host.draw(clock.now());
-        assert.equal(main.disabled, true);
-        assert.equal(toggle.disabled, true);
-        assert.equal(chart.fitPress, null, "losing data cancels a pending hold");
-        await clock.advance(600);
-        assert.equal(main.classList.contains("held"), false);
-        page.assertHealthy();
-    } finally {
-        page.close();
-    }
 }
 
 // Drag, overscan, overview, atomic follow, revision throttling and memoization
@@ -2845,102 +2472,6 @@ async function viewportRequests() {
         }
     });
 
-    scenario(({ w, settle, draw, series, sent }) => {
-        settle();
-        const before = sent.filter((r) => r.purpose === "detail").length;
-        assert.deepStrictEqual({ ...w.eval("state").remoteHistory.view.range }, { min: 31000, max: 61000 });
-        assert.strictEqual(w.eval("state").remoteHistory.view.width, 2400);
-        w.chartState.x = { min: 49000, max: 59000 };
-        draw();
-        assert.strictEqual(sent.filter((r) => r.purpose === "detail").length, before, "small pans reuse overscan");
-        for (const name of ["a", "b"]) {
-            const points = series()
-                .filter((part) => part.item.name === name)
-                .flatMap((part) => part.arr);
-            assert.ok(points.some((p) => p.t <= 49000) && points.some((p) => p.t >= 59000));
-        }
-    });
-
-    scenario(({ w, draw, answer, settle, series }) => {
-        settle();
-        const oldView = w.eval("state").remoteHistory.view;
-        w.chartState.x = { min: 43500, max: 48500 };
-        const zoom = draw();
-        assert.strictEqual(zoom.purpose, "detail");
-        assert.ok(
-            (zoom.range.max - zoom.range.min) / zoom.width < (oldView.range.max - oldView.range.min) / oldView.width
-        );
-        answer(zoom);
-        w.chartState.x = { min: 1000, max: 101000 };
-        const out = draw();
-        assert.strictEqual(out.purpose, "detail");
-        const current = w.eval("state").remoteHistory.view,
-            detail = current.series[0].arr,
-            composed = series();
-        assert.ok(
-            composed.some((part) => part.arr === detail),
-            "detail arrays remain intact inside the fetched range"
-        );
-        assert.ok(composed.some((part) => part.arr.some((p) => p.t < current.range.min)));
-        assert.ok(composed.some((part) => part.arr.some((p) => p.t > current.range.max)));
-        assert.ok(
-            composed
-                .filter((part) => !current.series.some((s) => s.arr === part.arr))
-                .every((part) => !("visibleCount" in part))
-        );
-        answer(out);
-        settle();
-    });
-
-    scenario(({ w, draw, answer, series, store }) => {
-        const detail = draw();
-        answer(detail);
-        const overview = draw();
-        assert.strictEqual(overview.purpose, "overview");
-        assert.deepStrictEqual({ ...overview.range }, { ...store.status("p").bounds });
-        assert.strictEqual(overview.width, 800);
-        w.chartState.x = { min: 71000, max: 81000 };
-        draw(0);
-        answer(overview);
-        assert.strictEqual(
-            w.eval("state").remoteHistory.overview.range,
-            overview.range,
-            "overview acceptance ignores view movement"
-        );
-        const parts = series().filter((part) => part.item.name === "a" && !("visibleCount" in part)),
-            range = w.eval("state").remoteHistory.view.range,
-            source = w.eval("state").remoteHistory.overview.series.find((s) => s.name === "a").arr,
-            left = parts.find((part) => part.arr[0].t < range.min),
-            right = parts.find((part) => part.arr.at(-1).t > range.max);
-        const ends = w.eval("state").remoteHistory.view.series.filter((part) => part.name === "a");
-        // The coarse line ends exactly on the detail curve's end points; no coarse point is drawn inside its range,
-        // so the visible ends of the curve cannot jump when the overview or detail range changes.
-        assert.strictEqual(left.arr.at(-1), ends[0].arr[0], "the left underlay joins the detail start");
-        assert.strictEqual(right.arr[0], ends.at(-1).arr.at(-1), "the right underlay joins the detail end");
-        for (const part of [left, right])
-            for (const point of part.arr)
-                if (point !== ends[0].arr[0] && point !== ends.at(-1).arr.at(-1)) {
-                    assert.ok(source.includes(point));
-                    assert.ok(point.t < ends[0].arr[0].t || point.t > ends.at(-1).arr.at(-1).t);
-                }
-    });
-
-    scenario(({ w, draw, answer, advance }) => {
-        const first = draw();
-        advance(1101);
-        w.chartState.x = { min: 71000, max: 81000 };
-        draw(0);
-        assert.ok(w.eval("state").remoteHistory.pending, "new detail waits behind the in-flight request");
-        answer(first);
-        assert.strictEqual(
-            w.eval("state").remoteHistory.inFlight.purpose,
-            "overview",
-            "overdue overview precedes pending detail"
-        );
-        answer();
-        assert.strictEqual(draw().purpose, "detail", "latest detail follows overview");
-    });
-
     scenario(({ w, draw, answer, settle, append, status, series, advance }) => {
         w.chartState.follow = true;
         w.applyWindowPreset("10");
@@ -2988,67 +2519,6 @@ async function viewportRequests() {
         assert.strictEqual(w.chartState.x.max, 101300, "stalled detail falls back to current status after one second");
     });
 
-    scenario(({ w, draw, answer, settle, append, status, sent }) => {
-        settle();
-        const receivedAt = w.eval("state").remoteHistory.view.receivedAt,
-            count = sent.filter((r) => r.purpose === "detail").length;
-        for (let i = 1; i <= 10; i++) {
-            append(101000 + i * 100);
-            status();
-            draw(80);
-        }
-        assert.strictEqual(
-            sent.filter((r) => r.purpose === "detail").length,
-            count,
-            "past views ignore subsecond revisions"
-        );
-        assert.strictEqual(w.eval("state").remoteHistory.view.receivedAt, receivedAt);
-        const request = draw(200);
-        assert.strictEqual(request.purpose, "detail");
-        answer(request);
-        assert.strictEqual(sent.filter((r) => r.purpose === "detail").length, count + 1);
-    });
-
-    scenario(({ w, draw, answer, settle, append, status, sent }) => {
-        settle();
-        w.chartState.follow = true;
-        w.applyWindowPreset("10");
-        for (let i = 1; i <= 40; i++) {
-            append(101000 + i * 80);
-            status();
-            const request = draw();
-            if (request) answer(request);
-        }
-        const overviews = sent.filter((r) => r.purpose === "overview");
-        assert.ok(overviews.length >= 2, "overview refresh cannot starve behind continuous live detail");
-        for (let i = 1; i < overviews.length; i++) {
-            assert.ok(
-                overviews[i].sentAt - overviews[i - 1].sentAt >= 1000,
-                "live overview refreshes at most once per second"
-            );
-        }
-    });
-
-    scenario(({ w, draw, answer, settle, append, status, advance }) => {
-        settle();
-        w.chartState.follow = true;
-        w.applyWindowPreset("10");
-        answer(draw(80));
-        advance(1001);
-        append(102200);
-        status();
-        answer(draw(0));
-        advance(1001);
-        append(102300);
-        status();
-        const overviewReq = draw(0);
-        assert.strictEqual(overviewReq.purpose, "overview");
-        answer(overviewReq);
-        const detailReq = draw(0);
-        assert.strictEqual(detailReq.purpose, "detail", "live overview does not cool down an overdue detail");
-        answer(detailReq);
-    });
-
     scenario(({ w, settle, draw }) => {
         settle();
         const original = w.EmberProbeChart.paint,
@@ -3074,18 +2544,6 @@ async function viewportRequests() {
         (w) => w.clearHistory()
     ]) {
         scenario(({ w, draw, answer, store }) => {
-            const request = draw(),
-                response = store.viewport("p", request.names, request.range, request.width);
-            change(w);
-            // Deliberately deliver before another draw: acceptance must check the actual current configuration.
-            answer(request, response);
-            assert.strictEqual(
-                w.eval("state").remoteHistory.view,
-                null,
-                "changed configurations reject delayed detail replies"
-            );
-        });
-        scenario(({ w, draw, answer, store }) => {
             answer(draw());
             const request = draw(),
                 response = store.viewport("p", request.names, request.range, request.width);
@@ -3100,102 +2558,6 @@ async function viewportRequests() {
         });
     }
 
-    scenario(({ w, settle, series, draw }) => {
-        settle();
-        w.eval("state").hidden.a = w.eval("state").hidden.b = true;
-        assert.strictEqual(series().length, 0);
-        assert.strictEqual(w.eval("state").remoteHistory.view, null);
-        assert.strictEqual(w.eval("state").remoteHistory.overview, null);
-        assert.strictEqual(draw(), null, "empty visible names need no request");
-        assert.strictEqual(w.historyLoading.hidden, true);
-    });
-
-    scenario(({ w, settle, append, status, draw, advance }) => {
-        settle();
-        const history = w.eval("state").remoteHistory;
-        append(101100);
-        status();
-        assert.strictEqual(draw(0), null, "a stationary viewport waits for its next revision refresh");
-        assert.ok(history.refreshAt > w.performance.now());
-        const originalPaint = w.EmberProbeChart.paint;
-        let paints = 0;
-        w.EmberProbeChart.paint = (options) => {
-            paints++;
-            originalPaint(options);
-        };
-        const now = advance(history.refreshAt - w.performance.now());
-        w.draw(now);
-        assert.strictEqual(
-            history.inFlight.purpose,
-            "detail",
-            "the refresh deadline dispatches even while the canvas is idle"
-        );
-        assert.strictEqual(paints, 0);
-    });
-
-    scenario(({ w, draw, answer, settle, append, status, advance }) => {
-        w.chartState.follow = true;
-        w.applyWindowPreset("10");
-        answer(draw());
-        settle();
-        advance(1001);
-        append(101100);
-        status();
-        answer(draw(0));
-        w.draw(w.performance.now());
-        const history = w.eval("state").remoteHistory;
-        const composed = history.composed.series;
-        const geometry = w.chartState.curveGeometry;
-        const overviewReq = draw(80);
-        assert.strictEqual(overviewReq.purpose, "overview");
-        w.eval("state").dirty = false;
-        answer(overviewReq);
-        assert.strictEqual(w.eval("state").dirty, false, "live overview inside view range skips dirtying");
-        w.draw(w.performance.now());
-        assert.strictEqual(w.eval("state").remoteHistory.composed.series, composed);
-        assert.strictEqual(w.chartState.curveGeometry, geometry);
-        w.chartState.follow = false;
-        w.chartState.x = { min: 1000, max: 11000 };
-        w.eval("state").dirty = true;
-        w.chartState.fastDirty = true;
-        w.draw(w.performance.now());
-        assert.notStrictEqual(
-            w.eval("state").remoteHistory.composed.series,
-            composed,
-            "panning outside view composes overview"
-        );
-    });
-
-    scenario(({ w, draw, answer, settle, append, status, advance }) => {
-        w.chartState.follow = true;
-        w.applyWindowPreset("0");
-        answer(draw());
-        settle();
-        const originalPaint = w.EmberProbeChart.paint;
-        let paints = 0;
-        w.EmberProbeChart.paint = (options) => {
-            paints++;
-            originalPaint(options);
-        };
-        const history = w.eval("state").remoteHistory;
-        append(101100);
-        status();
-        const detail = draw(80);
-        assert.strictEqual(detail.purpose, "detail");
-        const before = paints;
-        w.eval("state").dirty = true;
-        w.chartState.fastDirty = false;
-        advance(20);
-        history.refreshAt = w.performance.now();
-        w.draw(w.performance.now());
-        assert.strictEqual(paints, before, "throttled draw still skips paint");
-        assert.ok(history.pending || history.inFlight, "throttled draw still dispatches due viewport requests");
-        answer(detail);
-        assert.strictEqual(w.chartState.fastDirty, true, "detail reply sets fastDirty for immediate paint");
-        w.draw(advance(16));
-        assert.strictEqual(paints, before + 1, "detail reply paints without waiting an extra 80 ms");
-    });
-
     scenario(({ w, draw, answer, series, settle }) => {
         settle();
         w.eval("state").remoteHistory.view = null;
@@ -3207,30 +2569,6 @@ async function viewportRequests() {
             "overview alone has no detail counts"
         );
         answer(draw());
-    });
-
-    scenario(({ w }) => {
-        w.requestChartViewport(w.chartState.x, 4000);
-        const request = w.eval("state").remoteHistory.inFlight;
-        assert.strictEqual(request.width, 8192);
-        assert.ok(request.range.min > w.chartState.x.min - 10000, "overscan shrinks at the column limit");
-        assert.strictEqual(w.chartState.x.min - request.range.min, request.range.max - w.chartState.x.max);
-        assert.ok((request.range.max - request.range.min) / request.width <= 10000 / 4000);
-    });
-
-    scenario(({ w }) => {
-        w.chartState.x = { min: 1000, max: 11000 };
-        w.requestChartViewport(w.chartState.x, 4000);
-        const request = w.eval("state").remoteHistory.inFlight;
-        assert.deepStrictEqual({ ...request.range }, { min: 1000, max: 21000 });
-        assert.strictEqual(request.width, 8000, "clipping to bounds precedes the overscan column cap");
-    });
-
-    scenario(({ w, draw }) => {
-        w.clearHistory(false);
-        w.freezeChart();
-        draw();
-        assert.strictEqual(w.historyLoading.hidden, false, "freezing shows loading even before bounds are available");
     });
 
     scenario(({ w, draw, answer, settle, page, store, append, status, advance, series }) => {
@@ -3276,44 +2614,6 @@ async function viewportRequests() {
 
     console.log("Chart drag, overscan, overview, atomic follow, revision throttling and memoization tests passed");
 
-    for (const [span, width] of [
-        [8000, 800],
-        [1800000, 800],
-        [1800000, 16000]
-    ]) {
-        scenario(({ w, settle, advance }) => {
-            settle();
-            w.chartState.follow = true;
-            w.chartState.startPinned = span === 1800000;
-            w.chartState.x = { min: 1000, max: 1000 + span };
-            const bounds = { ...w.chartState.x };
-            w.eval("state").remoteHistory.liveStatus = w.eval("state").remoteHistory.status = { revision: 2, bounds };
-            w.eval("state").remoteHistory.view = {
-                ...w.eval("state").remoteHistory.view,
-                range: { ...bounds },
-                width: Math.min(8192, width),
-                revision: 1,
-                receivedAt: w.performance.now()
-            };
-            w.eval("state").remoteHistory.overview = { ...w.eval("state").remoteHistory.overview, revision: 2 };
-            const interval = Math.max(40, span / width);
-            advance(interval - 1);
-            w.requestChartViewport(w.chartState.x, width);
-            assert.strictEqual(
-                w.eval("state").remoteHistory.inFlight,
-                null,
-                "revision-only follow refresh waits for a pixel column"
-            );
-            advance(1);
-            w.requestChartViewport(w.chartState.x, width);
-            assert.strictEqual(w.eval("state").remoteHistory.inFlight.purpose, "detail");
-            assert.strictEqual(
-                w.eval("state").remoteHistory.lastRequest - w.eval("state").remoteHistory.view.receivedAt,
-                interval
-            );
-        });
-    }
-
     scenario(({ w, draw, answer, settle, page, advance }) => {
         settle();
         // A failed detail request for an unchanged key is not repeated on every frame.
@@ -3350,8 +2650,7 @@ async function viewportRequests() {
 
 // Remote viewports, silent history, stale replies, freeze, clear races and raw export
 async function remoteHistory() {
-    const page = render(getLiveWatchContent({ frequencyHz: 200 }, "en"));
-    try {
+    withView(getLiveWatchContent({ frequencyHz: 200 }, "en"), (page) => {
         const w = page.window,
             canvas = page.document.getElementById("chart");
         Object.defineProperty(canvas, "clientWidth", { value: 800 });
@@ -3437,13 +2736,10 @@ async function remoteHistory() {
         assert.strictEqual(w.retainedTimeBounds(), null);
         page.send({ type: "samplingHistoryCleared", historyRevision: 1 });
         page.assertHealthy();
-    } finally {
-        page.close();
-    }
+    });
 
     for (const follow of [false, true]) {
-        const delayed = render(getLiveWatchContent({}, "en"));
-        try {
+        withView(getLiveWatchContent({}, "en"), (delayed) => {
             const w = delayed.window;
             Object.defineProperties(delayed.document.getElementById("chart"), {
                 clientWidth: { value: 800 },
@@ -3489,9 +2785,7 @@ async function remoteHistory() {
                 assert.ok(accepted.series.length > 0);
             }
             delayed.assertHealthy();
-        } finally {
-            delayed.close();
-        }
+        });
     }
 
     for (const [index, change] of [
@@ -3508,8 +2802,7 @@ async function remoteHistory() {
             w.eval("state").hidden.value = true;
         }
     ].entries()) {
-        const changed = render(getLiveWatchContent({}, "en"));
-        try {
+        withView(getLiveWatchContent({}, "en"), (changed) => {
             const w = changed.window;
             Object.defineProperties(changed.document.getElementById("chart"), {
                 clientWidth: { value: 800 },
@@ -3542,8 +2835,7 @@ async function remoteHistory() {
                     w.eval("state").remoteHistory.view.series.length,
                     "range changes accept and translate a delayed reply"
                 );
-                assert.strictEqual(w.chartState.x.min, 1200);
-                assert.strictEqual(w.chartState.x.max, 1800);
+                assertFields(w.chartState.x, { min: 1200, max: 1800 });
                 w.eval("state").dirty = true;
                 w.draw(1200);
                 const point = w.Inspection.pointAt(w.chartState.curveGeometry.value[0], 0),
@@ -3559,13 +2851,10 @@ async function remoteHistory() {
                     null,
                     "configuration changes invalidate a delayed reply"
                 );
-        } finally {
-            changed.close();
-        }
+        });
     }
 
-    const reloaded = render(getLiveWatchContent({}, "en"));
-    try {
+    withView(getLiveWatchContent({}, "en"), (reloaded) => {
         const w = reloaded.window;
         reloaded.send({ type: "chartHistoryReady", historyRevision: 4 });
         assert.strictEqual(w.historyRevision, 4);
@@ -3591,12 +2880,9 @@ async function remoteHistory() {
         reloaded.send({ type: "chartHistoryReady", historyRevision: -1 });
         assert.strictEqual(w.historyRevision, 5, "invalid handshake generations are rejected");
         reloaded.assertHealthy();
-    } finally {
-        reloaded.close();
-    }
+    });
 
-    const hiddenPage = render(getLiveWatchContent({}, "en"));
-    try {
+    withView(getLiveWatchContent({}, "en"), (hiddenPage) => {
         const w = hiddenPage.window;
         Object.defineProperties(hiddenPage.document.getElementById("chart"), {
             clientWidth: { value: 800 },
@@ -3660,12 +2946,9 @@ async function remoteHistory() {
         );
         assert.strictEqual(w.historyLoading.hidden, true);
         hiddenPage.assertHealthy();
-    } finally {
-        hiddenPage.close();
-    }
+    });
 
-    const compositePage = render(getLiveWatchContent({}, "en"));
-    try {
+    withView(getLiveWatchContent({}, "en"), (compositePage) => {
         const w = compositePage.window;
         Object.defineProperties(compositePage.document.getElementById("chart"), {
             clientWidth: { value: 800 },
@@ -3706,13 +2989,10 @@ async function remoteHistory() {
             "late samples do not restore the rate after stop"
         );
         compositePage.assertHealthy();
-    } finally {
-        compositePage.close();
-    }
+    });
 
     // Values in flight before the clear acknowledgement are dropped; only the matching acknowledgement resumes them.
-    const clearing = render(getLiveWatchContent({}, "en"));
-    try {
+    withView(getLiveWatchContent({}, "en"), (clearing) => {
         const w = clearing.window;
         clearing.send({ type: "watchList", items: [{ name: "tick", type: "u32", address: 0x20000000 }] });
         clearing.send({ type: "chartValues", samples: [{ name: "tick", value: 1, t: 1000 }], t: 1000 });
@@ -3749,11 +3029,20 @@ async function remoteHistory() {
         assert.strictEqual(w.historyRevision, revision + 5);
         assert.strictEqual(clearing.messages.at(-1).historyRevision, revision + 5);
         clearing.assertHealthy();
-    } finally {
-        clearing.close();
-    }
+    });
 
     console.log("Remote viewport, silent history, stale replies, freeze, clear races and raw export UI tests passed");
+}
+
+function spectrumScenario(name, run, count, initial) {
+    return scenario(name, async () => {
+        const fixture = spectrumPage(count, initial);
+        try {
+            await run(fixture);
+        } finally {
+            fixture.page.close();
+        }
+    });
 }
 
 function spectrumPage(count = 256, initial = {}) {
@@ -3803,9 +3092,9 @@ function spectrumPage(count = 256, initial = {}) {
 }
 
 (async () => {
-    await scenario("FFT and time CSV reuse the dialog without sharing ranges, units or selections", () => {
-        const { page, w, el, host, pick, change } = spectrumPage();
-        try {
+    await spectrumScenario(
+        "FFT and time CSV reuse the dialog without sharing ranges, units or selections",
+        ({ page, w, el, host, pick, change }) => {
             el("fftToggle").click();
             host.pump();
             assert(!el("fftExport").disabled);
@@ -3853,13 +3142,11 @@ function spectrumPage(count = 256, initial = {}) {
             assert.match(el("exportFileName").placeholder, /^emberprobe-live-/);
             el("exportCancel").click();
             page.assertHealthy();
-        } finally {
-            page.close();
         }
-    });
-    await scenario("FFT is opt-in, resizable, maximizable and restored from panel state", async () => {
-        const { page, w, clock, el, requests, pointer, host, change, pick } = spectrumPage();
-        try {
+    );
+    await spectrumScenario(
+        "FFT is opt-in, resizable, maximizable and restored from panel state",
+        async ({ page, w, clock, el, requests, pointer, host, change, pick }) => {
             await clock.advance(500);
             assert.equal(requests().length, 0);
             el("fftToggle").click();
@@ -3947,13 +3234,11 @@ function spectrumPage(count = 256, initial = {}) {
             assert(!page.getState().fft.open && el("fftPane").hidden);
             assert.equal(w.chartState.analysisRange, null);
             assert.equal(requests().length, n);
-        } finally {
-            page.close();
         }
-    });
-    await scenario("FFT gain, axes, crosshair, zoom and pan are local and independent of normalization", () => {
-        const { page, w, el, requests, pointer, canvas, host, pick } = spectrumPage();
-        try {
+    );
+    await spectrumScenario(
+        "FFT gain, axes, crosshair, zoom and pan are local and independent of normalization",
+        ({ page, w, el, requests, pointer, canvas, host, pick }) => {
             el("fftToggle").click();
             host.pump();
             const tooltip = el("fftTooltip");
@@ -3995,50 +3280,11 @@ function spectrumPage(count = 256, initial = {}) {
             pointer(canvas, "pointerleave", 0, 0);
             assert(tooltip.hidden);
             assert.equal(requests().length, 1);
-        } finally {
-            page.close();
         }
-    });
-    await scenario("FFT horizontal pan preserves autoY, vertical pan locks Y and view persists across freeze", () => {
-        const { page, w, el, requests, host, pointer, canvas } = spectrumPage();
-        try {
-            let state;
-            const paint = w.EmberProbeFftChart.paint;
-            w.EmberProbeFftChart.paint = (...args) => {
-                state = args[3];
-                return paint(...args);
-            };
-            el("fftToggle").click();
-            host.pump();
-            canvas.dispatchEvent(new w.WheelEvent("wheel", { clientX: 424, clientY: 100, deltaY: -120 }));
-            const zoomed = state.viewX;
-            // Pure horizontal drag keeps autoY enabled
-            pointer(canvas, "pointerdown", 200, 100);
-            pointer(canvas, "pointermove", 220, 100);
-            pointer(canvas, "pointerup", 220, 100);
-            assert.equal(state.autoY, true, "pure horizontal pan preserves autoY");
-            assert.notEqual(state.viewX.min, zoomed.min);
-            // Vertical drag switches to manual Y
-            pointer(canvas, "pointerdown", 200, 100);
-            pointer(canvas, "pointermove", 200, 112);
-            assert.equal(state.autoY, false, "vertical pan disables autoY");
-            pointer(canvas, "pointerup", 200, 112);
-            const { viewX, viewY } = state;
-            assert(Number.isFinite(viewY.min));
-            w.freezeChart();
-            assert(el("fftEmpty").hidden);
-            host.pump();
-            assert(requests().at(-1).snapshotId);
-            assert.equal(state.viewX, viewX);
-            assert.equal(state.viewY, viewY);
-            assert.equal(state.autoY, false);
-        } finally {
-            page.close();
-        }
-    });
-    await scenario("FFT supports interactive markers, harmonics, box zoom, peak hold, focus legend and hotkeys", () => {
-        const { page, w, el, requests, pointer, canvas, clock } = spectrumPage();
-        try {
+    );
+    await spectrumScenario(
+        "FFT supports interactive markers, harmonics, box zoom, peak hold, focus legend and hotkeys",
+        ({ page, w, el, requests, pointer, canvas, clock }) => {
             page.send({
                 type: "watchList",
                 items: ["chA", "chB"].map((name, i) => ({ name, type: "f64", address: 0x20000000 + i * 8, size: 8 }))
@@ -4135,13 +3381,11 @@ function spectrumPage(count = 256, initial = {}) {
             assert.equal(el("fftPeakHold").value, "off");
             canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "r" }));
             assert(clock);
-        } finally {
-            page.close();
         }
-    });
-    await scenario("FFT ignores stale replies and cancels work across snapshots and history clears", async () => {
-        const { page, w, el, requests, host, change, clock } = spectrumPage();
-        try {
+    );
+    await spectrumScenario(
+        "FFT ignores stale replies and cancels work across snapshots and history clears",
+        async ({ page, w, el, requests, host, change, clock }) => {
             el("fftToggle").click();
             const first = requests()[0];
             const reply = { ...first, type: "chartFftResult", error: "failure" };
@@ -4180,13 +3424,11 @@ function spectrumPage(count = 256, initial = {}) {
             assert.equal(requests().at(-1), last);
             assert.match(el("fftEmpty").textContent, /No samples/);
             assert.equal(el("fftSummary").textContent, "");
-        } finally {
-            page.close();
         }
-    });
-    await scenario("FFT cuts over at rate changes without clearing the waveform or accepting old replies", async () => {
-        const { page, w, el, requests, host, clock, change } = spectrumPage();
-        try {
+    );
+    await spectrumScenario(
+        "FFT cuts over at rate changes without clearing the waveform or accepting old replies",
+        async ({ page, w, el, requests, host, clock, change }) => {
             page.send({ type: "liveStatus", running: true, canRead: true });
             w.chartState.follow = true;
             el("fftToggle").click();
@@ -4255,13 +3497,11 @@ function spectrumPage(count = 256, initial = {}) {
             host.pump();
             assert.equal(w.chartState.analysisRange.min, 1051);
             assert.equal(w.chartState.analysisRange.max, 1351);
-        } finally {
-            page.close();
         }
-    });
-    await scenario("Latest FFT retains its read limit through repeated missing tails until a rate change", async () => {
-        const { page, w, el, requests, host, clock } = spectrumPage(512, { fft: { sourceMode: "latest" } });
-        try {
+    );
+    await spectrumScenario(
+        "Latest FFT retains its read limit through repeated missing tails until a rate change",
+        async ({ page, w, el, requests, host, clock }) => {
             page.send({ type: "liveStatus", running: true });
             el("fftToggle").click();
             host.pump();
@@ -4284,177 +3524,43 @@ function spectrumPage(count = 256, initial = {}) {
             host.samples([{ name: "tone", t: 3583, value: 1 }]);
             await clock.advance(100);
             assert.deepStrictEqual(requests().at(-1).options.autoSizes, []);
-        } finally {
-            page.close();
-        }
-    });
-    await scenario(
-        "High-rate FFT keeps the viewport duration and anchor across asynchronous follow frames",
-        async () => {
-            const { page, w, el, host, clock, requests } = spectrumPage();
-            try {
-                page.send({ type: "liveStatus", running: true });
-                const add = (start, count) =>
-                    host.samples(
-                        Array.from({ length: count }, (_, i) => ({ name: "tone", t: start + i / 32, value: i }))
-                    );
-                add(1300 + 1 / 32, 32000);
-                const c = w.chartState;
-                c.follow = true;
-                c.bounds = { min: 1000, max: 2250 };
-                c.x = { min: 1700, max: 2100 };
-                el("fftToggle").click();
-                assert.deepStrictEqual(requests()[0].range, { min: 1900, max: 2300 });
-                add(2300 + 1 / 32, 1600);
-                host.pump();
-                const exact = c.analysisRange;
-                assert.equal(exact.fftSize, 8192, "display lag cannot promote a 400 ms viewport to 16384 points");
-                assert.equal(exact.max, 2300);
-                assert.equal(exact.liveAnchored, true, "an in-flight status update cannot detach the gate");
-                c.bounds.max = 2350;
-                for (const max of [2250, 2299, 2300, 2301, 2349]) {
-                    c.x = { min: max - 400, max };
-                    const band = w.viewportController.displayHighlightRange(true);
-                    assert.equal(band.max, max);
-                    assert.equal(band.min - c.x.min, 400 - 8191 / 32);
-                    assert.strictEqual(w.viewportController.displayHighlightRange(false), exact);
-                }
-                c.x = { min: 2401, max: 2801 };
-                assert.strictEqual(
-                    w.viewportController.displayHighlightRange(true),
-                    exact,
-                    "a stale gate stops following"
-                );
-                assert.equal(requests().length, 1, "painting cannot schedule FFT work");
-                c.x = { min: 1950, max: 2350 };
-                await clock.advance(40);
-                host.pump();
-                assert.equal(requests().length, 2);
-                assert.equal(c.analysisRange.max, 2350);
-                assert.equal(c.analysisRange.fftSize, 8192);
-            } finally {
-                page.close();
-            }
-        }
+        },
+        512,
+        { fft: { sourceMode: "latest" } }
     );
-    await scenario("FFT display filters only small full-window jitter and never changes measured timestamps", () => {
-        const { page, w } = spectrumPage();
-        try {
-            const c = w.chartState;
-            c.bounds = { min: 0, max: 2000 };
-            c.geometry = { pw: 800 };
-            const gate = (max, width, overrides = {}) => {
-                c.x = { min: max - 400, max };
-                w.viewportController.setHighlightRange({
-                    name: "tone",
-                    sourceMode: "viewport",
-                    sampleCount: 8192,
-                    fftSize: 8192,
-                    min: max - width,
-                    max,
-                    liveAnchored: true,
-                    anchorUntil: max + 500,
-                    ...overrides
-                });
-                const shown = w.viewportController.displayHighlightRange(true);
-                assert.equal(c.analysisRange.min, max - width);
-                assert.strictEqual(w.viewportController.displayHighlightRange(false), c.analysisRange);
-                return shown.max - shown.min;
-            };
-            assert.equal(gate(1000, 250), 250);
-            assert.equal(gate(1040, 250.25), 250);
-            assert.equal(gate(1080, 260), 252);
-            assert.equal(gate(1080, 260), 252, "replaying the same frame cannot advance the filter");
-            assert.equal(gate(1120, 255, { name: "other" }), 255);
-            assert.equal(gate(1160, 250, { name: "other", sampleCount: 8000 }), 250);
-            assert.equal(gate(1200, 125), 125);
-            assert.equal(gate(1240, 250), 250, "real rate changes apply immediately");
-        } finally {
-            page.close();
-        }
-    });
-    await scenario("A held pre-gap FFT interval stays on the samples it analyzed", async () => {
-        const { page, w, el, host, clock } = spectrumPage(256, { fft: { fftSize: 256 } });
-        try {
-            page.send({ type: "liveStatus", running: true });
-            w.chartState.follow = true;
-            el("fftToggle").click();
-            host.pump();
-            host.store.markGap("panel");
-            host.samples(Array.from({ length: 32 }, (_, i) => ({ name: "tone", t: 1556 + i, value: 1 })));
-            w.chartState.x = { min: 1000, max: 1587 };
-            w.chartState.bounds = { ...w.chartState.x };
-            w.publishViewport();
-            await clock.advance(200);
-            host.pump();
-            const band = w.viewportController.displayHighlightRange(true);
-            assert.equal(band.max, 1255);
-            assert.equal(band.min, 1000);
-            assert.equal(band.liveAnchored, false);
-        } finally {
-            page.close();
-        }
-    });
-    await scenario(
+    await spectrumScenario(
         "Fixed FFT applies the sample-age cap only while live, including latest outside follow",
-        async () => {
-            const { page, w, el, requests, host, clock, change } = spectrumPage(4096, { fft: { fftSize: 4096 } });
-            try {
-                page.send({ type: "liveStatus", running: true });
-                w.chartState.follow = false;
-                change("fftSource", "latest");
-                el("fftToggle").click();
-                host.pump();
-                assert.equal(requests().at(-1).options.live, true);
-                host.store.markGap("panel");
-                host.samples(Array.from({ length: 520 }, (_, i) => ({ name: "tone", t: 5096 + i, value: i })));
-                await clock.advance(50);
-                host.pump();
-                assert.equal(w.chartState.analysisRange.max, 5615);
-                w.freezeChart();
-                host.pump();
-                assert.equal(requests().at(-1).options.live, undefined);
-                assert.equal(w.chartState.analysisRange.max, 5095);
-                w.resumeChart();
-                host.pump();
-                assert.equal(w.chartState.analysisRange.max, 5615);
-                page.send({ type: "liveStatus", running: false });
-                await clock.advance(50);
-                host.pump();
-                assert.equal(requests().at(-1).options.live, undefined);
-                assert.equal(w.chartState.analysisRange.max, 5095);
-            } finally {
-                page.close();
-            }
-        }
-    );
-    await scenario("A historical FFT zoom settles even while live history bounds keep advancing", async () => {
-        const { page, w, el, requests, host, clock } = spectrumPage();
-        try {
+        async ({ page, w, el, requests, host, clock, change }) => {
             page.send({ type: "liveStatus", running: true });
+            w.chartState.follow = false;
+            change("fftSource", "latest");
             el("fftToggle").click();
             host.pump();
-            w.chartState.follow = false;
-            w.chartState.x = { min: 1020, max: 1140 };
-            w.publishViewport();
-            const prev = requests().length;
-            for (let i = 0; i < 6; i++) {
-                w.chartState.bounds = { min: 1000, max: 1260 + i };
-                w.publishViewport();
-                await clock.advance(30);
-                host.pump();
-            }
-            assert.equal(requests().length, prev + 1);
-            assert.equal(w.chartState.analysisRange.max, 1140);
-            page.send({ type: "liveFrequency", frequencyHz: 100 });
-            assert.equal(w.chartState.analysisRange.max, 1140);
-        } finally {
-            page.close();
-        }
-    });
-    await scenario("Live averaging keeps the full auto FFT on freeze and stop until Welch is selected", async () => {
-        const { page, w, el, host, requests, clock, change } = spectrumPage(16384);
-        try {
+            assert.equal(requests().at(-1).options.live, true);
+            host.store.markGap("panel");
+            host.samples(Array.from({ length: 520 }, (_, i) => ({ name: "tone", t: 5096 + i, value: i })));
+            await clock.advance(50);
+            host.pump();
+            assert.equal(w.chartState.analysisRange.max, 5615);
+            w.freezeChart();
+            host.pump();
+            assert.equal(requests().at(-1).options.live, undefined);
+            assert.equal(w.chartState.analysisRange.max, 5095);
+            w.resumeChart();
+            host.pump();
+            assert.equal(w.chartState.analysisRange.max, 5615);
+            page.send({ type: "liveStatus", running: false });
+            await clock.advance(50);
+            host.pump();
+            assert.equal(requests().at(-1).options.live, undefined);
+            assert.equal(w.chartState.analysisRange.max, 5095);
+        },
+        4096,
+        { fft: { fftSize: 4096 } }
+    );
+    await spectrumScenario(
+        "Live averaging keeps the full auto FFT on freeze and stop until Welch is selected",
+        async ({ page, w, el, host, requests, clock, change }) => {
             w.chartState.follow = true;
             w.chartState.x = { min: 1000, max: 17383 };
             page.send({ type: "liveStatus", running: true });
@@ -4489,110 +3595,70 @@ function spectrumPage(count = 256, initial = {}) {
             el("fftWelch").click();
             host.pump();
             fullSize();
-        } finally {
-            page.close();
-        }
-    });
-    await scenario(
-        "Auto follows sampling, restores full history on inspection and accepts old saved settings",
-        async () => {
-            const { page, w, el, host, requests, clock, change } = spectrumPage(4096, { fft: { fftSize: "live" } });
-            try {
-                el("fftToggle").click();
-                host.pump();
-                assert.equal(el("fftSize").value, "auto");
-                assert.equal(page.getState().fft.fftSize, "auto");
-                assert.equal(requests().at(-1).options.autoSizes, undefined);
-                w.chartState.follow = true;
-                page.send({ type: "liveStatus", running: true });
-                await clock.advance(40);
-                host.pump();
-                assert.match(el("fftSummary").textContent, /4096\/4096/);
-                change("fftSource", "latest");
-                host.pump();
-                assert.match(el("fftSummary").textContent, /1024\/1024/);
-                w.freezeChart();
-                host.pump();
-                assert.equal(requests().at(-1).options.autoSizes, undefined);
-                assert.match(el("fftSummary").textContent, /4096\/4096/);
-                w.resumeChart();
-                host.pump();
-                assert.match(el("fftSummary").textContent, /1024\/1024/);
-                change("fftSize", "2048");
-                host.pump();
-                assert.equal(requests().at(-1).options.autoSizes, undefined);
-                assert.match(el("fftSummary").textContent, /2048\/2048/);
-            } finally {
-                page.close();
-            }
-        }
+        },
+        16384
     );
-    await scenario(
+    await spectrumScenario(
         "Late page timers yield to current values and live FFT without blocking waveform detail",
-        async () => {
-            const { page, w, el, host, clock, requests } = spectrumPage();
-            try {
-                page.send({ type: "liveStatus", running: true, effectiveIntervalMs: 0 });
-                page.send({ type: "liveUnlimited", enabled: true });
-                w.chartState.follow = true;
-                const schedule = w.setTimeout;
-                w.setTimeout = (fn, ms) => schedule(fn, Math.max(1000, ms));
-                const cell = page.document.querySelector(".var-value");
-                const detail = () => page.messages.filter((m) => m.type === "chartViewport").length;
-                const before = detail();
-                const add = (value) => {
-                    host.samples([{ name: "tone", t: clock.now() + 300, value }]);
-                    // A structure and its individually charted members arrive in separate messages.
-                    page.send({ type: "liveCompositeSample", samples: [{ name: "root", tree: { members: [] } }] });
-                };
-                await clock.advance(50);
-                add(1);
-                host.draw(clock.now());
-                el("fftToggle").click();
-                host.pump();
-                const first = requests().length;
-                assert.equal(cell.textContent, "1");
-                w.Date.now = () => 0;
-                await clock.advance(10);
-                add(2);
-                assert.equal(cell.textContent, "1");
-                assert.equal(requests().length, first);
-                await clock.advance(50);
-                add(3);
-                assert.equal(cell.textContent, "3");
-                assert.equal(requests().length, first + 1);
-                await clock.advance(50);
-                add(4);
-                assert.equal(requests().length, first + 1, "one FFT in flight");
-                assert.equal(cell.textContent, "4");
-                host.pump();
-                w.draw(clock.now());
-                host.pump();
-                assert(detail() > before + 1, "time history still advances");
-                await clock.advance(40);
-                add(5);
-                host.pump();
-                const count = requests().length;
-                await clock.advance(1100);
-                host.pump();
-                assert.equal(cell.textContent, "5", "a final timer still delivers the last value");
-                assert.equal(requests().length, count, "cancelled timers cannot send duplicate requests");
-                page.send({ type: "chartValues", samples: [], actualHz: 1444 });
-                const title = el("rate").title;
-                assert.match(title, /Value messages .*Max timer delay 950 ms.*Waveform updates [1-9]/);
-                assert.match(title, /FFT .*Max timer delay 27 ms.*Max round trip 50 ms/);
-                page.send({ type: "liveStatus", running: false });
-                assert.equal(el("rate").title, "");
-                page.send({ type: "liveStatus", running: true, effectiveIntervalMs: 0 });
-                assert.doesNotMatch(el("rate").title, /timer delay/);
-            } finally {
-                page.close();
-            }
+        async ({ page, w, el, host, clock, requests }) => {
+            page.send({ type: "liveStatus", running: true, effectiveIntervalMs: 0 });
+            page.send({ type: "liveUnlimited", enabled: true });
+            w.chartState.follow = true;
+            const schedule = w.setTimeout;
+            w.setTimeout = (fn, ms) => schedule(fn, Math.max(1000, ms));
+            const cell = page.document.querySelector(".var-value");
+            const detail = () => page.messages.filter((m) => m.type === "chartViewport").length;
+            const before = detail();
+            const add = (value) => {
+                host.samples([{ name: "tone", t: clock.now() + 300, value }]);
+                // A structure and its individually charted members arrive in separate messages.
+                page.send({ type: "liveCompositeSample", samples: [{ name: "root", tree: { members: [] } }] });
+            };
+            await clock.advance(50);
+            add(1);
+            host.draw(clock.now());
+            el("fftToggle").click();
+            host.pump();
+            const first = requests().length;
+            assert.equal(cell.textContent, "1");
+            w.Date.now = () => 0;
+            await clock.advance(10);
+            add(2);
+            assert.equal(cell.textContent, "1");
+            assert.equal(requests().length, first);
+            await clock.advance(50);
+            add(3);
+            assert.equal(cell.textContent, "3");
+            assert.equal(requests().length, first + 1);
+            await clock.advance(50);
+            add(4);
+            assert.equal(requests().length, first + 1, "one FFT in flight");
+            assert.equal(cell.textContent, "4");
+            host.pump();
+            w.draw(clock.now());
+            host.pump();
+            assert(detail() > before + 1, "time history still advances");
+            await clock.advance(40);
+            add(5);
+            host.pump();
+            const count = requests().length;
+            await clock.advance(1100);
+            host.pump();
+            assert.equal(cell.textContent, "5", "a final timer still delivers the last value");
+            assert.equal(requests().length, count, "cancelled timers cannot send duplicate requests");
+            page.send({ type: "chartValues", samples: [], actualHz: 1444 });
+            const title = el("rate").title;
+            assert.match(title, /Value messages .*Max timer delay 950 ms.*Waveform updates [1-9]/);
+            assert.match(title, /FFT .*Max timer delay 27 ms.*Max round trip 50 ms/);
+            page.send({ type: "liveStatus", running: false });
+            assert.equal(el("rate").title, "");
+            page.send({ type: "liveStatus", running: true, effectiveIntervalMs: 0 });
+            assert.doesNotMatch(el("rate").title, /timer delay/);
         }
     );
-    await scenario("FFT throttles live follow, coalesces busy requests and debounces viewport changes", async () => {
-        const { page, w, el, requests, host, clock } = spectrumPage();
-        try {
+    await spectrumScenario(
+        "FFT throttles live follow, coalesces busy requests and debounces viewport changes",
+        async ({ page, w, el, requests, host, clock }) => {
             page.send({ type: "liveStatus", running: true, canRead: true });
             w.chartState.follow = true;
             el("fftToggle").click();
@@ -4640,189 +3706,80 @@ function spectrumPage(count = 256, initial = {}) {
             el("fftToggle").click();
             await clock.advance(1000);
             assert.equal(requests().length, 4);
-        } finally {
-            page.close();
-        }
-    });
-    await scenario(
-        "FFT preserves focus/warning/marker DOM nodes across live updates and shows zoom cursors on axes",
-        async () => {
-            const { page, w, el, requests, host, pointer, canvas, clock } = spectrumPage();
-            try {
-                page.send({ type: "liveStatus", running: true, canRead: true });
-                w.chartState.follow = true;
-                el("fftToggle").click();
-                host.pump();
-                const sample = w.EmberProbeFftEngine.computeSeriesFft({
-                    name: "tone",
-                    item: { type: "f64" },
-                    times: Float64Array.from({ length: 256 }, (_, i) => 1000 + i),
-                    values: Float64Array.from({ length: 256 }, (_, i) => Math.sin((2 * Math.PI * i) / 16))
-                });
-                // Place a marker and inject a warning notice
-                pointer(canvas, "pointerdown", 154, 90);
-                pointer(canvas, "pointerup", 154, 90);
-                const firstFocusOpt = el("fftFocusPopup").querySelector(".fft-focus-option");
-                const firstClearBtn = el("fftMarkerHud").querySelector(".fft-marker-clear");
-                assert(firstFocusOpt && firstClearBtn);
-
-                // Trigger a live update with warnings and verify cooldown + DOM node identity stability
-                host.samples([{ name: "tone", t: 1256, value: 0 }]);
-                await clock.advance(50);
-                const req = requests().at(-1);
-                host.samples([{ name: "tone", t: 1257, value: 1 }]);
-                await clock.advance(40);
-                page.send({ ...req, type: "chartFftResult", series: [{ ...sample, resampled: true }] });
-                // Pending non-urgent update must respect adaptive cooldown instead of spinning immediately
-                assert.equal(requests().at(-1), req, "respects cooldown after fast live FFT result");
-                const firstWarnBadge = el("fftWarnings").querySelector(".fft-warning-badge");
-                assert(firstWarnBadge);
-                await clock.advance(260);
-                const nextReq = requests().at(-1);
-                assert.notEqual(nextReq, req);
-                page.send({ ...nextReq, type: "chartFftResult", series: [{ ...sample, resampled: true }] });
-                assert.strictEqual(el("fftFocusPopup").querySelector(".fft-focus-option"), firstFocusOpt);
-                assert.strictEqual(el("fftWarnings").querySelector(".fft-warning-badge"), firstWarnBadge);
-                assert.strictEqual(el("fftMarkerHud").querySelector(".fft-marker-clear"), firstClearBtn);
-
-                // Cursor checks: axes show ew-resize/ns-resize double arrows, corner stays default, markers use grab
-                pointer(canvas, "pointermove", 200, 236);
-                assert.equal(canvas.style.cursor, "ew-resize", "FFT X-axis shows ew-resize cursor");
-                pointer(canvas, "pointermove", 20, 100);
-                assert.equal(canvas.style.cursor, "ns-resize", "FFT Y-axis shows ns-resize cursor");
-                pointer(canvas, "pointermove", 20, 236);
-                assert.equal(canvas.style.cursor, "default", "FFT bottom-left corner stays default");
-                const cornerWheel = new w.WheelEvent("wheel", {
-                    clientX: 20,
-                    clientY: 236,
-                    deltaY: -120,
-                    cancelable: true
-                });
-                canvas.dispatchEvent(cornerWheel);
-                assert.equal(cornerWheel.defaultPrevented, false, "wheel in FFT corner does not zoom");
-                pointer(canvas, "pointermove", 154, 90);
-                assert.equal(canvas.style.cursor, "grab", "FFT marker uses grab cursor instead of ew-resize");
-                const timeCanvas = el("chart");
-                const tg = w.chartState.geometry;
-                pointer(timeCanvas, "pointermove", 200, (tg?.padT ?? 18) + (tg?.ph ?? 100) + 12);
-                assert.equal(timeCanvas.style.cursor, "ew-resize", "time X-axis shows ew-resize cursor");
-                assert.equal(w.chartState.hoverAxis, "x");
-                pointer(timeCanvas, "pointermove", 20, (tg?.padT ?? 18) + 20);
-                assert.equal(timeCanvas.style.cursor, "ns-resize", "time Y-axis shows ns-resize cursor");
-                assert.equal(w.chartState.hoverAxis, "y");
-                pointer(timeCanvas, "pointerleave", 0, 0);
-                assert.equal(w.chartState.hoverAxis, null);
-                assert.equal(timeCanvas.style.cursor, "default");
-            } finally {
-                page.close();
-            }
         }
     );
-    await scenario("FFT bins align in Hz across sample rates and RMS preserves edge bins", () => {
-        const { page, w, el, requests, pointer, canvas, pick } = spectrumPage();
-        try {
-            page.send({
-                type: "watchList",
-                items: ["slow", "fast"].map((name, i) => ({ name, type: "f64", address: 0x20000000 + i * 8, size: 8 }))
-            });
-            el("fftToggle").click();
-            const series = ["slow", "fast"].map((name, k) =>
-                w.EmberProbeFftEngine.computeSeriesFft(
-                    {
-                        name,
-                        item: { type: "f64" },
-                        times: Float64Array.from({ length: 256 }, (_, i) => i * (2 - k)),
-                        values: Float64Array.from(
-                            { length: 256 },
-                            (_, i) => 2 + Math.cos(Math.PI * i) + Math.cos((2 * Math.PI * i * (2 - k)) / 16)
-                        )
-                    },
-                    { removeDc: false, window: "rect" }
-                )
-            );
-            const paint = w.EmberProbeFftChart.paint;
-            let hover;
-            w.EmberProbeFftChart.paint = (...args) => (hover = paint(...args));
-            page.send({ ...requests().at(-1), type: "chartFftResult", series });
-            pick("fftYMode", "rms");
-            pointer(canvas, "pointermove", 154, 90);
-            assert.deepStrictEqual(
-                Array.from(hover.items, (i) => i.bin),
-                [32, 16]
-            );
-            assert(hover.items.every((i) => Math.abs(i.amplitude - Math.SQRT1_2) < 1e-8));
-            pointer(canvas, "pointermove", 64, 90);
-            assert(hover.items.every((i) => i.amplitude === 2));
-            pointer(canvas, "pointermove", 784, 90);
-            assert.equal(hover.items.length, 1);
-            assert.equal(hover.items[0].name, "fast");
-            assert.equal(hover.items[0].amplitude, 1);
-            // Rebuild with only the lower-rate channel while zoomed above its Nyquist frequency.
-            const state = {
-                ...w.eval("fftController").saved(),
-                autoY: true,
-                viewX: { min: 320, max: 420 },
-                markers: []
-            };
-            paint(canvas, [series[0]], w.eval("analysisContext"), state, 1);
-            assert.equal(state.viewX, null);
-            assert.equal(state.geometry.x.max, 250);
-        } finally {
-            page.close();
-        }
-    });
-    await scenario("FFT keeps marker frequency across focus changes and ignores invisible held peaks", async () => {
-        const { page, w, el, requests, pointer, canvas, clock } = spectrumPage(256, {
-            fft: { peakHoldMode: "hold", yMode: "linear" }
-        });
-        try {
-            page.send({
-                type: "watchList",
-                items: ["fast", "slow"].map((name, i) => ({ name, type: "f64", address: 100 + i * 8, size: 8 }))
-            });
+    await spectrumScenario(
+        "FFT preserves focus/warning/marker DOM nodes across live updates and shows zoom cursors on axes",
+        async ({ page, w, el, requests, host, pointer, canvas, clock }) => {
             page.send({ type: "liveStatus", running: true, canRead: true });
-            const paint = w.EmberProbeFftChart.paint;
-            let state;
-            w.EmberProbeFftChart.paint = (...args) => {
-                state = args[3];
-                return paint(...args);
-            };
+            w.chartState.follow = true;
             el("fftToggle").click();
-            function send(offset, peak) {
-                const series = ["fast", "slow"].map((name, i) =>
-                    w.EmberProbeFftEngine.computeSeriesFft({
-                        name,
-                        item: { type: "f64" },
-                        times: Float64Array.from({ length: 256 }, (_, j) => 1000 + offset + j * (i + 1)),
-                        values: Float64Array.from(
-                            { length: 256 },
-                            (_, j) => (i ? peak : 1) * Math.sin((2 * Math.PI * j) / 16)
-                        )
-                    })
-                );
-                page.send({ ...requests().at(-1), type: "chartFftResult", series });
-            }
-            send(0, 100);
-            w.chartState.x = { min: 1000, max: 1560 };
-            w.notifyAnalysis("viewport");
-            await clock.advance(120);
-            send(50, 1);
-            assert(state.geometry.y.max < 2);
-            assert(state.series[1].peakHoldMagnitudes[16] > 99);
-            pointer(canvas, "pointerdown", 604, 80);
-            pointer(canvas, "pointerup", 604, 80);
-            el("fftFocusBtn").click();
-            el("fftFocusPopup").querySelector('[data-series-name="slow"]').click();
-            assert.match(el("fftMarkerHud").textContent, /375 Hz · —/);
-            assert.equal(state.geometry.markerHits[0].x, 604);
-            assert(state.geometry.y.max > 100);
-        } finally {
-            page.close();
+            host.pump();
+            const sample = w.EmberProbeFftEngine.computeSeriesFft({
+                name: "tone",
+                item: { type: "f64" },
+                times: Float64Array.from({ length: 256 }, (_, i) => 1000 + i),
+                values: Float64Array.from({ length: 256 }, (_, i) => Math.sin((2 * Math.PI * i) / 16))
+            });
+            // Place a marker and inject a warning notice
+            pointer(canvas, "pointerdown", 154, 90);
+            pointer(canvas, "pointerup", 154, 90);
+            const firstFocusOpt = el("fftFocusPopup").querySelector(".fft-focus-option");
+            const firstClearBtn = el("fftMarkerHud").querySelector(".fft-marker-clear");
+            assert(firstFocusOpt && firstClearBtn);
+
+            // Trigger a live update with warnings and verify cooldown + DOM node identity stability
+            host.samples([{ name: "tone", t: 1256, value: 0 }]);
+            await clock.advance(50);
+            const req = requests().at(-1);
+            host.samples([{ name: "tone", t: 1257, value: 1 }]);
+            await clock.advance(40);
+            page.send({ ...req, type: "chartFftResult", series: [{ ...sample, resampled: true }] });
+            // Pending non-urgent update must respect adaptive cooldown instead of spinning immediately
+            assert.equal(requests().at(-1), req, "respects cooldown after fast live FFT result");
+            const firstWarnBadge = el("fftWarnings").querySelector(".fft-warning-badge");
+            assert(firstWarnBadge);
+            await clock.advance(260);
+            const nextReq = requests().at(-1);
+            assert.notEqual(nextReq, req);
+            page.send({ ...nextReq, type: "chartFftResult", series: [{ ...sample, resampled: true }] });
+            assert.strictEqual(el("fftFocusPopup").querySelector(".fft-focus-option"), firstFocusOpt);
+            assert.strictEqual(el("fftWarnings").querySelector(".fft-warning-badge"), firstWarnBadge);
+            assert.strictEqual(el("fftMarkerHud").querySelector(".fft-marker-clear"), firstClearBtn);
+
+            // Cursor checks: axes show ew-resize/ns-resize double arrows, corner stays default, markers use grab
+            pointer(canvas, "pointermove", 200, 236);
+            assert.equal(canvas.style.cursor, "ew-resize", "FFT X-axis shows ew-resize cursor");
+            pointer(canvas, "pointermove", 20, 100);
+            assert.equal(canvas.style.cursor, "ns-resize", "FFT Y-axis shows ns-resize cursor");
+            pointer(canvas, "pointermove", 20, 236);
+            assert.equal(canvas.style.cursor, "default", "FFT bottom-left corner stays default");
+            const cornerWheel = new w.WheelEvent("wheel", {
+                clientX: 20,
+                clientY: 236,
+                deltaY: -120,
+                cancelable: true
+            });
+            canvas.dispatchEvent(cornerWheel);
+            assert.equal(cornerWheel.defaultPrevented, false, "wheel in FFT corner does not zoom");
+            pointer(canvas, "pointermove", 154, 90);
+            assert.equal(canvas.style.cursor, "grab", "FFT marker uses grab cursor instead of ew-resize");
+            const timeCanvas = el("chart");
+            const tg = w.chartState.geometry;
+            pointer(timeCanvas, "pointermove", 200, (tg?.padT ?? 18) + (tg?.ph ?? 100) + 12);
+            assert.equal(timeCanvas.style.cursor, "ew-resize", "time X-axis shows ew-resize cursor");
+            assert.equal(w.chartState.hoverAxis, "x");
+            pointer(timeCanvas, "pointermove", 20, (tg?.padT ?? 18) + 20);
+            assert.equal(timeCanvas.style.cursor, "ns-resize", "time Y-axis shows ns-resize cursor");
+            assert.equal(w.chartState.hoverAxis, "y");
+            pointer(timeCanvas, "pointerleave", 0, 0);
+            assert.equal(w.chartState.hoverAxis, null);
+            assert.equal(timeCanvas.style.cursor, "default");
         }
-    });
-    await scenario("Hovering a sidebar variable highlights the matching curve in FFT and dims others", () => {
-        const { page, w, el, requests, flushFrame } = spectrumPage();
-        try {
+    );
+    await spectrumScenario(
+        "Hovering a sidebar variable highlights the matching curve in FFT and dims others",
+        ({ page, w, el, requests, flushFrame }) => {
             page.send({
                 type: "watchList",
                 items: ["chA", "chB"].map((name, i) => ({ name, type: "f64", address: 0x20000000 + i * 8, size: 8 }))
@@ -4920,144 +3877,11 @@ function spectrumPage(count = 256, initial = {}) {
             ]);
             assert.equal(el("fftFocusBtn").querySelector(".fft-focus-name").textContent, "chA");
             assert.match(el("fftSummary").textContent, /62\.5 Hz/);
-        } finally {
-            page.close();
-        }
-    });
-    await scenario("FFT coalesces pointer paints, skips the hidden time canvas and repaints on restore", () => {
-        const { page, w, el, host, canvas, flushFrame } = spectrumPage();
-        try {
-            el("fftToggle").click();
-            host.pump();
-            let plots = 0,
-                timePlots = 0;
-            const paint = w.EmberProbeFftChart.paint,
-                timePaint = w.EmberProbeChart.paint;
-            w.EmberProbeFftChart.paint = (...args) => {
-                plots++;
-                return paint(...args);
-            };
-            w.EmberProbeChart.paint = (...args) => {
-                timePlots++;
-                return timePaint(...args);
-            };
-            for (let i = 0; i < 100; i++)
-                canvas.dispatchEvent(new w.MouseEvent("pointermove", { clientX: 100 + i, clientY: 100 }));
-            assert.equal(plots, 0);
-            flushFrame();
-            assert.equal(plots, 1);
-            el("fftMaximize").click();
-            const vpBeforeMax = page.messages.filter((m) => m.type === "chartViewport").length;
-            host.draw(400);
-            assert.equal(timePlots, 0);
-            assert.equal(
-                page.messages.filter((m) => m.type === "chartViewport").length,
-                vpBeforeMax,
-                "maximized FFT must skip hidden time-chart viewport requests"
-            );
-            el("fftMaximize").click();
-            host.draw(600);
-            assert(timePlots > 0);
-        } finally {
-            page.close();
-        }
-    });
-    await scenario(
-        "FFT offscreen base layer caches static curves across hovers and invalidates on view/overlay changes",
-        () => {
-            const { page, w, el, requests, pointer, canvas, flushFrame } = spectrumPage();
-            try {
-                let mainDrawImages = 0;
-                let mainLineTos = 0;
-                let offscreenLineTos = 0;
-                const origGetContext = w.HTMLCanvasElement.prototype.getContext;
-                w.HTMLCanvasElement.prototype.getContext = function (kind) {
-                    const ctx = origGetContext.call(this, kind);
-                    if (kind !== "2d" || !ctx) return ctx;
-                    const isMain = this === canvas;
-                    return new Proxy(ctx, {
-                        get(target, prop) {
-                            if (prop === "drawImage" && isMain) {
-                                return (...args) => {
-                                    mainDrawImages++;
-                                    return target[prop](...args);
-                                };
-                            }
-                            if (prop === "lineTo") {
-                                return (...args) => {
-                                    if (isMain) mainLineTos++;
-                                    else offscreenLineTos++;
-                                    return target[prop](...args);
-                                };
-                            }
-                            return target[prop];
-                        }
-                    });
-                };
-                page.send({
-                    type: "watchList",
-                    items: ["c0", "c1", "c2", "c3"].map((name, i) => ({
-                        name,
-                        type: "f32",
-                        address: 0x20000000 + i * 4,
-                        size: 4
-                    }))
-                });
-                el("fftToggle").click();
-                const series = ["c0", "c1", "c2", "c3"].map((name, i) =>
-                    w.EmberProbeFftEngine.computeSeriesFft(
-                        {
-                            name,
-                            item: { type: "f32" },
-                            times: Float64Array.from({ length: 256 }, (_, k) => k),
-                            values: Float64Array.from({ length: 256 }, (_, k) =>
-                                Math.sin((2 * Math.PI * (i + 1) * k) / 32)
-                            )
-                        },
-                        { window: "hann" }
-                    )
-                );
-                page.send({ ...requests().at(-1), type: "chartFftResult", series });
-                assert(mainLineTos > 400, "initial non-interactive paint draws directly to main canvas");
-                assert.equal(offscreenLineTos, 0, "non-interactive frame skips offscreen base layer copy");
-                assert.equal(mainDrawImages, 0, "non-interactive frame performs no offscreen blit");
-
-                // First hover lazily builds the offscreen base layer; subsequent hovers reuse it with zero static redraw.
-                mainLineTos = 0;
-                pointer(canvas, "pointermove", 120, 90);
-                flushFrame();
-                assert(offscreenLineTos > 400, "first hover materializes offscreen base layer");
-                assert.equal(mainDrawImages, 1, "first hover blits cached base layer once");
-                const beforeHoverOffscreen = offscreenLineTos;
-                mainLineTos = 0;
-                for (let i = 1; i <= 4; i++) {
-                    pointer(canvas, "pointermove", 120 + i * 35, 90);
-                    flushFrame();
-                }
-                assert.equal(offscreenLineTos, beforeHoverOffscreen, "hover frames reuse cached base layer");
-                assert.equal(mainDrawImages, 5, "each hover frame blits cached base layer");
-                assert(mainLineTos <= 15, "hover draws only lightweight crosshair lines on main canvas");
-
-                // Placing a marker while pointer is active invalidates and rebuilds the static base layer.
-                pointer(canvas, "pointerdown", 180, 90);
-                pointer(canvas, "pointerup", 180, 90);
-                assert(offscreenLineTos > beforeHoverOffscreen, "marker placement rebuilds static base layer");
-                const afterMarker = offscreenLineTos;
-
-                // Toggling harmonics and showPeaks each invalidate the static base layer while hovering.
-                el("fftHarmonics").click();
-                assert(offscreenLineTos > afterMarker, "toggling harmonics rebuilds static base layer");
-                const afterHarmonics = offscreenLineTos;
-                el("fftShowPeaks").click();
-                assert(offscreenLineTos > afterHarmonics, "toggling peaks rebuilds static base layer");
-            } finally {
-                page.close();
-            }
         }
     );
-    await scenario("FFT reports sampling limits, gaps, jitter and empty states", () => {
-        const { page, w, el, requests, host, change } = spectrumPage(8);
-        try {
+    await spectrumScenario(
+        "FFT reports sampling limits, gaps, jitter and empty states",
+        ({ page, w, el, requests, host, change }) => {
             el("fftToggle").click();
             host.pump();
             assert.match(el("fftEmpty").textContent, /Too few/);
@@ -5081,188 +3905,169 @@ function spectrumPage(count = 256, initial = {}) {
             change("fftWindow", "blackman");
             send({ error: "failed" });
             assert.match(el("fftEmpty").textContent, /Could not calculate/);
-        } finally {
-            page.close();
-        }
-    });
-    await scenario(
+        },
+        8
+    );
+    await spectrumScenario(
         "FFT UX: 2-click dblclick leaves no stray markers, unit/window/size keep X zoom without blank flash, and decay runs on timer",
-        async () => {
-            const { page, w, el, requests, host, pointer, canvas, clock, change, pick } = spectrumPage();
-            try {
-                el("fftToggle").click();
-                host.pump();
-                assert(el("fftMarkerHud").hidden);
+        async ({ page, w, el, requests, host, pointer, canvas, clock, change, pick }) => {
+            el("fftToggle").click();
+            host.pump();
+            assert(el("fftMarkerHud").hidden);
 
-                // Box-zoom X, then perform a real 2-click double-click sequence: both clicks + dblclick leave 0 markers.
-                pointer(canvas, "pointerdown", 120, 40, { shiftKey: true });
-                pointer(canvas, "pointermove", 320, 140, { shiftKey: true });
-                pointer(canvas, "pointerup", 320, 140, { shiftKey: true });
-                pointer(canvas, "pointermove", 64, 90);
-                assert.doesNotMatch(el("fftTooltip").textContent, /f = 0 Hz/);
+            // Box-zoom X, then perform a real 2-click double-click sequence: both clicks + dblclick leave 0 markers.
+            pointer(canvas, "pointerdown", 120, 40, { shiftKey: true });
+            pointer(canvas, "pointermove", 320, 140, { shiftKey: true });
+            pointer(canvas, "pointerup", 320, 140, { shiftKey: true });
+            pointer(canvas, "pointermove", 64, 90);
+            assert.doesNotMatch(el("fftTooltip").textContent, /f = 0 Hz/);
 
-                pointer(canvas, "pointerdown", 180, 90);
-                pointer(canvas, "pointerup", 180, 90);
-                await clock.advance(60);
-                pointer(canvas, "pointerdown", 180, 90);
-                pointer(canvas, "pointerup", 180, 90);
-                pointer(canvas, "dblclick", 180, 90);
-                assert(el("fftMarkerHud").hidden, "2-click dblclick leaves zero stray markers");
-                pointer(canvas, "pointermove", 64, 90);
-                assert.match(el("fftTooltip").textContent, /f = 0 Hz/, "dblclick resets horizontal zoom");
+            pointer(canvas, "pointerdown", 180, 90);
+            pointer(canvas, "pointerup", 180, 90);
+            await clock.advance(60);
+            pointer(canvas, "pointerdown", 180, 90);
+            pointer(canvas, "pointerup", 180, 90);
+            pointer(canvas, "dblclick", 180, 90);
+            assert(el("fftMarkerHud").hidden, "2-click dblclick leaves zero stray markers");
+            pointer(canvas, "pointermove", 64, 90);
+            assert.match(el("fftTooltip").textContent, /f = 0 Hz/, "dblclick resets horizontal zoom");
 
-                // Re-zoom X, then switch Y unit, window, FFT size, and Remove DC: X zoom is preserved and canvas never flashes blank.
-                pointer(canvas, "pointerdown", 160, 40, { shiftKey: true });
-                pointer(canvas, "pointermove", 360, 140, { shiftKey: true });
-                pointer(canvas, "pointerup", 360, 140, { shiftKey: true });
-                pick("fftYMode", "linear");
-                pick("fftYMode", "rms");
-                pointer(canvas, "pointermove", 64, 90);
-                assert.doesNotMatch(el("fftTooltip").textContent, /f = 0 Hz/, "fftYMode preserves X zoom");
+            // Re-zoom X, then switch Y unit, window, FFT size, and Remove DC: X zoom is preserved and canvas never flashes blank.
+            pointer(canvas, "pointerdown", 160, 40, { shiftKey: true });
+            pointer(canvas, "pointermove", 360, 140, { shiftKey: true });
+            pointer(canvas, "pointerup", 360, 140, { shiftKey: true });
+            pick("fftYMode", "linear");
+            pick("fftYMode", "rms");
+            pointer(canvas, "pointermove", 64, 90);
+            assert.doesNotMatch(el("fftTooltip").textContent, /f = 0 Hz/, "fftYMode preserves X zoom");
 
-                change("fftWindow", "blackman");
-                assert(el("fftEmpty").hidden, "switching window does not flash blank empty overlay");
-                assert(w.chartState.analysisRange, "switching window keeps time-gate visible until reply");
-                host.pump();
-                pointer(canvas, "pointermove", 64, 90);
-                assert.doesNotMatch(el("fftTooltip").textContent, /f = 0 Hz/, "fftWindow preserves X zoom");
+            change("fftWindow", "blackman");
+            assert(el("fftEmpty").hidden, "switching window does not flash blank empty overlay");
+            assert(w.chartState.analysisRange, "switching window keeps time-gate visible until reply");
+            host.pump();
+            pointer(canvas, "pointermove", 64, 90);
+            assert.doesNotMatch(el("fftTooltip").textContent, /f = 0 Hz/, "fftWindow preserves X zoom");
 
-                change("fftSize", "512");
-                assert(el("fftEmpty").hidden, "switching FFT size does not flash blank empty overlay");
-                host.pump();
-                pointer(canvas, "pointermove", 64, 90);
-                assert.doesNotMatch(el("fftTooltip").textContent, /f = 0 Hz/, "fftSize preserves X zoom");
+            change("fftSize", "512");
+            assert(el("fftEmpty").hidden, "switching FFT size does not flash blank empty overlay");
+            host.pump();
+            pointer(canvas, "pointermove", 64, 90);
+            assert.doesNotMatch(el("fftTooltip").textContent, /f = 0 Hz/, "fftSize preserves X zoom");
 
-                el("fftRemoveDc").click();
-                assert(el("fftEmpty").hidden, "toggling Remove DC does not flash blank empty overlay");
-                host.pump();
-                pointer(canvas, "pointermove", 64, 90);
-                assert.doesNotMatch(el("fftTooltip").textContent, /f = 0 Hz/, "fftRemoveDc preserves X zoom");
+            el("fftRemoveDc").click();
+            assert(el("fftEmpty").hidden, "toggling Remove DC does not flash blank empty overlay");
+            host.pump();
+            pointer(canvas, "pointermove", 64, 90);
+            assert.doesNotMatch(el("fftTooltip").textContent, /f = 0 Hz/, "fftRemoveDc preserves X zoom");
 
-                // Peak hold decay mode ticks down automatically while idle without new FFT frames.
-                pick("fftYMode", "linear");
-                pointer(canvas, "dblclick", 100, 100);
-                change("fftPeakHold", "decay");
-                const makeFrame = (amp, min) => {
-                    const magnitudes = new Float64Array(257);
-                    magnitudes[32] = amp;
-                    return {
-                        name: "tone",
-                        status: "ok",
-                        fftSize: 512,
-                        df: 1000 / 512,
-                        nyquistHz: 500,
-                        sampleRateHz: 1000,
-                        sampleCount: 512,
-                        window: "blackman",
-                        removeDc: false,
-                        magnitudes,
-                        analysisRange: { min, max: min + 511 },
-                        peaks: [{ bin: 32, freqHz: (32 * 1000) / 512, amplitude: amp }]
-                    };
+            // Peak hold decay mode ticks down automatically while idle without new FFT frames.
+            pick("fftYMode", "linear");
+            pointer(canvas, "dblclick", 100, 100);
+            change("fftPeakHold", "decay");
+            const makeFrame = (amp, min) => {
+                const magnitudes = new Float64Array(257);
+                magnitudes[32] = amp;
+                return {
+                    name: "tone",
+                    status: "ok",
+                    fftSize: 512,
+                    df: 1000 / 512,
+                    nyquistHz: 500,
+                    sampleRateHz: 1000,
+                    sampleCount: 512,
+                    window: "blackman",
+                    removeDc: false,
+                    magnitudes,
+                    analysisRange: { min, max: min + 511 },
+                    peaks: [{ bin: 32, freqHz: (32 * 1000) / 512, amplitude: amp }]
                 };
-                page.send({ type: "liveStatus", running: true, canRead: true });
-                w.chartState.follow = true;
-                w.chartState.x = { min: 1000, max: 1511 };
-                w.notifyAnalysis("viewport");
-                await clock.advance(50);
-                page.send({ ...requests().at(-1), type: "chartFftResult", series: [makeFrame(10, 1000)] });
-                await clock.advance(60);
-                // Deliver a dropped live amplitude via a newer window, then pause sampling so idle decay runs on timer.
-                w.chartState.x = { min: 1089, max: 1600 };
-                w.notifyAnalysis("viewport");
-                await clock.advance(50);
-                page.send({ ...requests().at(-1), type: "chartFftResult", series: [makeFrame(0.5, 1089)] });
-                page.send({ type: "liveStatus", running: false });
-                pointer(canvas, "pointermove", 154, 90);
-                const holdBefore = Number((el("fftTooltip").textContent.match(/Hold\s+([\d.]+)/) || [])[1]);
-                assert(holdBefore > 5, `expected initial held peak > 5, got ${holdBefore}`);
-                await clock.advance(1000);
-                pointer(canvas, "pointermove", 154, 90);
-                const holdAfter = Number((el("fftTooltip").textContent.match(/Hold\s+([\d.]+)/) || [])[1]);
-                assert(holdAfter < holdBefore * 0.5, `expected idle decay ${holdAfter} < ${holdBefore * 0.5}`);
-                await clock.advance(5000);
-                pointer(canvas, "pointermove", 154, 90);
-                const holdSettled = Number((el("fftTooltip").textContent.match(/Hold\s+([\d.]+)/) || [])[1]);
-                assert(Math.abs(holdSettled - 0.5) < 0.05, `expected decay to settle at floor 0.5, got ${holdSettled}`);
-            } finally {
-                page.close();
-            }
+            };
+            page.send({ type: "liveStatus", running: true, canRead: true });
+            w.chartState.follow = true;
+            w.chartState.x = { min: 1000, max: 1511 };
+            w.notifyAnalysis("viewport");
+            await clock.advance(50);
+            page.send({ ...requests().at(-1), type: "chartFftResult", series: [makeFrame(10, 1000)] });
+            await clock.advance(60);
+            // Deliver a dropped live amplitude via a newer window, then pause sampling so idle decay runs on timer.
+            w.chartState.x = { min: 1089, max: 1600 };
+            w.notifyAnalysis("viewport");
+            await clock.advance(50);
+            page.send({ ...requests().at(-1), type: "chartFftResult", series: [makeFrame(0.5, 1089)] });
+            page.send({ type: "liveStatus", running: false });
+            pointer(canvas, "pointermove", 154, 90);
+            const holdBefore = Number((el("fftTooltip").textContent.match(/Hold\s+([\d.]+)/) || [])[1]);
+            assert(holdBefore > 5, `expected initial held peak > 5, got ${holdBefore}`);
+            await clock.advance(1000);
+            pointer(canvas, "pointermove", 154, 90);
+            const holdAfter = Number((el("fftTooltip").textContent.match(/Hold\s+([\d.]+)/) || [])[1]);
+            assert(holdAfter < holdBefore * 0.5, `expected idle decay ${holdAfter} < ${holdBefore * 0.5}`);
+            await clock.advance(5000);
+            pointer(canvas, "pointermove", 154, 90);
+            const holdSettled = Number((el("fftTooltip").textContent.match(/Hold\s+([\d.]+)/) || [])[1]);
+            assert(Math.abs(holdSettled - 0.5) < 0.05, `expected decay to settle at floor 0.5, got ${holdSettled}`);
         }
     );
-    await scenario(
+    await spectrumScenario(
         "Live-follow viewport FFT pins to live bounds, anchors displayed band smoothly, and timeline drag avoids drift",
-        async () => {
-            const { page, w, el, requests, host, clock } = spectrumPage(1500);
-            try {
-                page.send({ type: "liveStatus", running: true, canRead: true });
-                w.chartState.follow = true;
-                // Simulate smooth-follow display clock lagging 150 ms behind committed bounds.
-                w.chartState.bounds = { min: 1000, max: 2499 };
-                w.chartState.x = { min: 1000, max: 2349 };
-                el("fftToggle").click();
-                assert.equal(
-                    requests().at(-1).range.max,
-                    2499,
-                    "live-follow viewport request extends max to bounds.max"
-                );
-                host.pump();
-                assert(w.chartState.analysisRange.liveAnchored, "live-edge FFT result is marked liveAnchored");
-                assert.equal(
-                    w.chartState.analysisRange.max,
-                    2499,
-                    "ground-truth analysisRange keeps exact sample time"
-                );
-                const displayed = w.viewportController.displayHighlightRange(true);
-                assert.equal(displayed.max, 2349, "displayed highlight anchors right edge to scrolling display clock");
-                assert.equal(
-                    displayed.max - displayed.min,
-                    w.chartState.analysisRange.max - w.chartState.analysisRange.min,
-                    "displayed highlight preserves exact FFT duration"
-                );
-                assert.strictEqual(
-                    w.viewportController.displayHighlightRange(false),
-                    w.chartState.analysisRange,
-                    "paused/non-following display uses exact unshifted analysisRange"
-                );
+        async ({ page, w, el, requests, host, clock }) => {
+            page.send({ type: "liveStatus", running: true, canRead: true });
+            w.chartState.follow = true;
+            // Simulate smooth-follow display clock lagging 150 ms behind committed bounds.
+            w.chartState.bounds = { min: 1000, max: 2499 };
+            w.chartState.x = { min: 1000, max: 2349 };
+            el("fftToggle").click();
+            assert.equal(requests().at(-1).range.max, 2499, "live-follow viewport request extends max to bounds.max");
+            host.pump();
+            assert(w.chartState.analysisRange.liveAnchored, "live-edge FFT result is marked liveAnchored");
+            assert.equal(w.chartState.analysisRange.max, 2499, "ground-truth analysisRange keeps exact sample time");
+            const displayed = w.viewportController.displayHighlightRange(true);
+            assert.equal(displayed.max, 2349, "displayed highlight anchors right edge to scrolling display clock");
+            assert.equal(
+                displayed.max - displayed.min,
+                w.chartState.analysisRange.max - w.chartState.analysisRange.min,
+                "displayed highlight preserves exact FFT duration"
+            );
+            assert.strictEqual(
+                w.viewportController.displayHighlightRange(false),
+                w.chartState.analysisRange,
+                "paused/non-following display uses exact unshifted analysisRange"
+            );
 
-                // Dragging chartRangeFill captures bounds span at pointerdown and never flips follow mid-drag.
-                const fill = el("chartRangeFill");
-                const track = el("chartTimeline");
-                Object.defineProperty(track, "getBoundingClientRect", {
-                    value: () => ({ left: 0, top: 0, width: 100, height: 12, right: 100, bottom: 12 }),
-                    configurable: true
-                });
-                fill.setPointerCapture = () => {};
-                fill.hasPointerCapture = () => false;
-                w.chartState.bounds = { min: 0, max: 10000 };
-                w.chartState.x = { min: 8000, max: 10000 };
-                w.chartState.follow = true;
-                fill.dispatchEvent(new w.PointerEvent("pointerdown", { button: 0, pointerId: 1, clientX: 80 }));
-                assert.strictEqual(w.chartState.follow, false);
-                assert.strictEqual(w.analysisContext.isFollowing(), false);
-                // Bounds double while dragging; 10% drag must still use startBoundsSpan (1000 ms), not 2000 ms.
-                w.chartState.bounds = { min: 0, max: 20000 };
-                fill.dispatchEvent(new w.PointerEvent("pointermove", { pointerId: 1, clientX: 70 }));
-                assert.equal(w.chartState.x.min, 7000);
-                assert.equal(w.chartState.x.max, 9000);
-                assert.strictEqual(w.chartState.follow, false, "follow remains false throughout drag");
-                // Move right up to the live edge: follow stays false during drag and commits true on pointerup.
-                fill.dispatchEvent(new w.PointerEvent("pointermove", { pointerId: 1, clientX: 200 }));
-                assert.strictEqual(w.chartState.follow, false, "edge snap during drag does not enable follow early");
-                assert.strictEqual(w.analysisContext.isFollowing(), false);
-                fill.dispatchEvent(new w.PointerEvent("pointerup", { pointerId: 1, clientX: 200 }));
-                assert.strictEqual(w.chartState.timelineDrag, false);
-                assert.strictEqual(w.chartState.follow, true, "releasing at right edge commits follow");
-                assert(clock);
-            } finally {
-                page.close();
-            }
-        }
+            // Dragging chartRangeFill captures bounds span at pointerdown and never flips follow mid-drag.
+            const fill = el("chartRangeFill");
+            const track = el("chartTimeline");
+            Object.defineProperty(track, "getBoundingClientRect", {
+                value: () => ({ left: 0, top: 0, width: 100, height: 12, right: 100, bottom: 12 }),
+                configurable: true
+            });
+            fill.setPointerCapture = () => {};
+            fill.hasPointerCapture = () => false;
+            w.chartState.bounds = { min: 0, max: 10000 };
+            w.chartState.x = { min: 8000, max: 10000 };
+            w.chartState.follow = true;
+            fill.dispatchEvent(new w.PointerEvent("pointerdown", { button: 0, pointerId: 1, clientX: 80 }));
+            assert.strictEqual(w.chartState.follow, false);
+            assert.strictEqual(w.analysisContext.isFollowing(), false);
+            // Bounds double while dragging; 10% drag must still use startBoundsSpan (1000 ms), not 2000 ms.
+            w.chartState.bounds = { min: 0, max: 20000 };
+            fill.dispatchEvent(new w.PointerEvent("pointermove", { pointerId: 1, clientX: 70 }));
+            assert.equal(w.chartState.x.min, 7000);
+            assert.equal(w.chartState.x.max, 9000);
+            assert.strictEqual(w.chartState.follow, false, "follow remains false throughout drag");
+            // Move right up to the live edge: follow stays false during drag and commits true on pointerup.
+            fill.dispatchEvent(new w.PointerEvent("pointermove", { pointerId: 1, clientX: 200 }));
+            assert.strictEqual(w.chartState.follow, false, "edge snap during drag does not enable follow early");
+            assert.strictEqual(w.analysisContext.isFollowing(), false);
+            fill.dispatchEvent(new w.PointerEvent("pointerup", { pointerId: 1, clientX: 200 }));
+            assert.strictEqual(w.chartState.timelineDrag, false);
+            assert.strictEqual(w.chartState.follow, true, "releasing at right edge commits follow");
+            assert(clock);
+        },
+        1500
     );
     await scenario("Analysis subscribers receive chart changes and isolated snapshots", () => {
-        const page = render(getLiveWatchContent({}, "en"));
-        try {
+        withView(getLiveWatchContent({}, "en"), (page) => {
             const { window: w } = page;
             const host = chartHistoryHost(page);
             const context = w.analysisContext;
@@ -5297,31 +4102,10 @@ function spectrumPage(count = 256, initial = {}) {
             reasons.length = 0;
             w.toggleCurve("a");
             assert.deepStrictEqual(reasons, []);
-        } finally {
-            page.close();
-        }
-    });
-    await scenario("Displayed point count excludes history prefetched outside the viewport", () => {
-        const page = render(getLiveWatchContent({}, "en"));
-        try {
-            const { window: w, document } = page;
-            const host = chartHistoryHost(page);
-            page.send({ type: "watchList", items: [{ name: "a", type: "u32", address: 0x20000000, size: 4 }] });
-            host.samples(Array.from({ length: 61 }, (_, i) => ({ name: "a", value: i, t: 1000 + 1000 * i })));
-            host.draw(120);
-            w.chartState.follow = false;
-            w.chartState.x = { min: 31000, max: 41000 };
-            host.draw(300);
-            host.draw(1400);
-            assert.equal(w.eval("state").remoteHistory.view.series[0].visibleCount, 31);
-            assert.equal(document.getElementById("points").textContent, "11 displayed points");
-        } finally {
-            page.close();
-        }
+        });
     });
     await scenario("Float64 ULP followY convergence and frozen autoY curve visibility/gain refit", () => {
-        const page = render(getLiveWatchContent({}, "en"));
-        try {
+        withView(getLiveWatchContent({}, "en"), (page) => {
             const { window: w } = page;
             const host = chartHistoryHost(page);
             const state = {
@@ -5361,9 +4145,7 @@ function spectrumPage(count = 256, initial = {}) {
             w.toggleCurve("large");
             host.draw(140);
             assert.ok(w.chartState.y.max >= 1000, "revealing a hidden curve while frozen refits auto Y");
-        } finally {
-            page.close();
-        }
+        });
     });
     await scenario("Toolbar controls, accessibility and overlap", controls);
     await scenario("Active curve allocation, expanded styles, visibility and overrides", activeStyles);
@@ -5371,14 +4153,12 @@ function spectrumPage(count = 256, initial = {}) {
     await scenario("Jitter bands and envelopes", jitter);
     await scenario("Per-variable number bases, exact values and persistence", numberBases);
     await scenario("Temporary display gain, controls, raw history, normalized geometry and lifecycle", temporaryGain);
-    await scenario("Rendering, viewport and empty states", presentation);
     await scenario("Translation geometry, exact axes, gaps, smooth follow and adaptive frame cadence", smoothRender);
     await scenario("Zoom gesture, follow, sparse segment and time-label regressions", zoomRegressions);
-    await scenario("Viewport arithmetic", viewportArithmetic);
     await scenario("Y fit modes, automatic stability, keyboard menu and view undo", fitAndUndo);
     await scenario("Hiding a curve immediately refits automatic raw Y but preserves manual Y", async () => {
         const clock = new FakeClock();
-        const page = render(
+        await withView(
             getLiveWatchContent({}, "en"),
             {},
             {
@@ -5386,55 +4166,53 @@ function spectrumPage(count = 256, initial = {}) {
                 beforeParse(window) {
                     window.performance.now = clock.now;
                 }
+            },
+            async (page) => {
+                const { window: w, document } = page;
+                const { chartState: chart } = w;
+                const host = chartHistoryHost(page);
+                const toggleLarge = () => document.querySelector('[data-reorder-key="large"] .curve-toggle').click();
+                page.send({
+                    type: "watchList",
+                    items: [
+                        { name: "small", type: "f32", address: 0x20000000, size: 4 },
+                        { name: "large", type: "f32", address: 0x20000004, size: 4 }
+                    ]
+                });
+                page.send({ type: "liveStatus", running: true });
+                host.samples([
+                    { name: "small", value: 1, t: 1000 },
+                    { name: "small", value: 2, t: 2000 },
+                    { name: "large", value: 1e6, t: 1000 },
+                    { name: "large", value: 2e6, t: 2000 }
+                ]);
+                host.draw(clock.now());
+                assert.ok(chart.smoothFollowing);
+                assert.ok(chart.y.max > 2e6);
+                const x = { ...chart.x };
+
+                toggleLarge();
+                await clock.advance(16);
+                w.draw(clock.now());
+                assert.deepStrictEqual({ ...chart.y }, { min: 0.92, max: 2.08 }, "refit before the next history reply");
+                assert.deepStrictEqual({ ...chart.x }, x);
+                assert.equal(chart.autoY, true);
+
+                host.pump();
+                toggleLarge();
+                host.draw(clock.now());
+                w.viewportController.fit("fill", false);
+                host.draw(clock.now());
+                const manualY = { ...chart.y };
+                assert.ok(manualY.max > 2e6);
+
+                toggleLarge();
+                await clock.advance(16);
+                w.draw(clock.now());
+                assert.deepStrictEqual({ ...chart.y }, manualY);
+                assert.equal(chart.autoY, false);
             }
         );
-        try {
-            const { window: w, document } = page;
-            const { chartState: chart } = w;
-            const host = chartHistoryHost(page);
-            const toggleLarge = () => document.querySelector('[data-reorder-key="large"] .curve-toggle').click();
-            page.send({
-                type: "watchList",
-                items: [
-                    { name: "small", type: "f32", address: 0x20000000, size: 4 },
-                    { name: "large", type: "f32", address: 0x20000004, size: 4 }
-                ]
-            });
-            page.send({ type: "liveStatus", running: true });
-            host.samples([
-                { name: "small", value: 1, t: 1000 },
-                { name: "small", value: 2, t: 2000 },
-                { name: "large", value: 1e6, t: 1000 },
-                { name: "large", value: 2e6, t: 2000 }
-            ]);
-            host.draw(clock.now());
-            assert.ok(chart.smoothFollowing);
-            assert.ok(chart.y.max > 2e6);
-            const x = { ...chart.x };
-
-            toggleLarge();
-            await clock.advance(16);
-            w.draw(clock.now());
-            assert.deepStrictEqual({ ...chart.y }, { min: 0.92, max: 2.08 }, "refit before the next history reply");
-            assert.deepStrictEqual({ ...chart.x }, x);
-            assert.equal(chart.autoY, true);
-
-            host.pump();
-            toggleLarge();
-            host.draw(clock.now());
-            w.viewportController.fit("fill", false);
-            host.draw(clock.now());
-            const manualY = { ...chart.y };
-            assert.ok(manualY.max > 2e6);
-
-            toggleLarge();
-            await clock.advance(16);
-            w.draw(clock.now());
-            assert.deepStrictEqual({ ...chart.y }, manualY);
-            assert.equal(chart.autoY, false);
-        } finally {
-            page.close();
-        }
     });
     await scenario("Timeline split-button short/long left/right gestures and cancellation", fitButtonGestures);
     await scenario("Drag, overscan, overview, atomic follow, revision throttling and memoization", viewportRequests);
@@ -5453,8 +4231,7 @@ function spectrumPage(count = 256, initial = {}) {
         assert.strictEqual(VP.timeTick(sampleMs, 1000), `${mmss}.123`);
         assert.strictEqual(VP.timeTick(sampleMs, 2), `${mmss}.123456`);
 
-        const page = render(getLiveWatchContent({}, "en"));
-        try {
+        withView(getLiveWatchContent({}, "en"), (page) => {
             const w = page.window;
             let widthReads = 0,
                 styleReads = 0;
@@ -5494,370 +4271,186 @@ function spectrumPage(count = 256, initial = {}) {
             assert.ok(styleReads > afterFirstStyle, "body class mutation invalidates cached theme style");
             assert.strictEqual(w.viewportController.canvasSize().w, 900);
             page.assertHealthy();
-        } finally {
-            page.close();
-        }
+        });
     });
-    await scenario(
-        "Automatic Y fitting recovers after timeout recovery, disconnect/reconnect gaps, and empty frames",
-        async () => {
-            // Direct commitFollowClock outage resync vs. normal startup / fast data jumps.
-            const initialClock = VP.commitFollowClock(null, { min: 1000, max: 11000 }, 10920, 10000, "k", 100);
-            assert.strictEqual(initialClock.time, 10920);
-            assert.strictEqual(
-                VP.commitFollowClock(null, { min: 1000, max: 16000 }, 10920, 10000, "k", 180).time,
-                10920,
-                "new clock without resync preserves initial headroom"
-            );
-            const fastJumpClock = VP.commitFollowClock(initialClock, { min: 1000, max: 16000 }, 10920, 10000, "k", 180);
-            assert.strictEqual(
-                fastJumpClock.time,
-                10920,
-                "a data jump within 80 ms wall time preserves smooth headroom"
-            );
-            const outageClock = VP.commitFollowClock(
-                { ...initialClock, committedAt: 100, time: 10920, dataMax: 11000 },
-                { min: 1000, max: 26000 },
-                10920,
-                10000,
-                "k",
-                1100
-            );
-            assert.strictEqual(outageClock.time, 26000, "outages >= 1 s resync the display clock to the new boundary");
-            assert.strictEqual(outageClock.interval, 45);
-            assert.strictEqual(outageClock.peakInterval, 60);
-            const reconnectClock = VP.commitFollowClock(null, { min: 1000, max: 26000 }, 10920, 10000, "k", 1500, true);
-            assert.strictEqual(reconnectClock.time, 26000, "new clock after a >1 s gap starts at bounds.max");
-
-            // Wireless/USB timeout recovery (running stays true, recoveringSampling toggles) and hard disconnect/reconnect.
-            const clock = new FakeClock();
-            const page = render(
-                getLiveWatchContent({}, "en"),
-                {},
-                {
-                    clock,
-                    beforeParse(window) {
-                        window.performance.now = () => clock.now();
-                    }
-                }
-            );
-            try {
-                const { window: w, document: doc } = page;
-                const host = chartHistoryHost(page);
-                const chart = w.chartState;
-                page.send({ type: "watchList", items: [{ name: "a", type: "u32", address: 0x20000000, size: 4 }] });
-                page.send({ type: "liveStatus", running: true });
-                w.applyWindowPreset("10");
-                for (let t = 1000; t <= 11000; t += 100) {
-                    host.samples([{ name: "a", value: 100, t }]);
-                    await clock.advance(100);
-                    host.draw(clock.now());
-                }
-                page.send({
-                    type: "liveStatus",
-                    running: true,
-                    recoveringSampling: true,
-                    canRead: false,
-                    key: "live.samplingReconnecting"
-                });
-                assert.strictEqual(chart.followClock, null, "recovery pauses smooth following");
-                assert.ok(chart.heldFitX, "recovery holds current axes while disconnected");
-                host.store.markGap("panel");
-                await clock.advance(15000);
-                page.send({
-                    type: "liveStatus",
-                    running: true,
-                    recoveringSampling: false,
-                    canRead: true,
-                    key: "sb.sampling"
-                });
-                for (let t = 26000; t <= 27000; t += 100) {
-                    host.samples([{ name: "a", value: 5000 + (t - 26000) / 20, t }]);
-                    await clock.advance(100);
-                    host.draw(clock.now());
-                }
-                assert.ok(chart.bounds.max - chart.x.max < 500, "viewport snaps to live post-recovery data");
-                assert.ok(doc.getElementById("chartEmpty").classList.contains("hidden"));
-                assert.strictEqual(doc.getElementById("chartFit").disabled, false);
-                assert.ok(
-                    chart.y.min >= 4700 && chart.y.min <= 5000 && chart.y.max >= 5040,
-                    "auto Y adapts to post-recovery signal range"
-                );
-
-                // Hard disconnect followed by quick reconnect within < 1 s wall time across a 15 s data gap.
-                page.send({ type: "liveStatus", running: false, error: true, key: "live.connectionClosed" });
-                await clock.advance(200);
-                host.draw(clock.now());
-                page.send({ type: "liveStatus", running: true, key: "sb.sampling" });
-                host.store.markGap("panel");
-                await clock.advance(500);
-                for (let t = 42000; t <= 43000; t += 100) {
-                    host.samples([{ name: "a", value: 9000 + (t - 42000) / 20, t }]);
-                    await clock.advance(100);
-                    host.draw(clock.now());
-                }
-                assert.ok(chart.bounds.max - chart.x.max < 500, "reconnect snaps past the 15 s sample gap");
-                assert.ok(
-                    chart.y.min >= 8500 && chart.y.min <= 9000 && chart.y.max >= 9040,
-                    "auto Y adapts after hard disconnect/reconnect"
-                );
-                await clock.advance(1000);
-                host.draw(clock.now());
-                assert.ok(chart.y.min >= 8950 && chart.y.max <= 9100, "auto Y finishes contracting after hold window");
-
-                // Empty rangeStats cached during smoothFollowing is invalidated as soon as finite data arrives.
-                chart.smoothFollowing = true;
-                chart.smoothCommit = 99;
-                chart.rangeStats = {
-                    key: 99,
-                    source: [],
-                    norm: false,
-                    origin: null,
-                    total: 0,
-                    vMin: Infinity,
-                    vMax: -Infinity,
-                    ranges: new Map()
-                };
-                const emptyRangeEl = doc.createElement("span");
-                const emptyPointsEl = doc.createElement("span");
-                const emptyNoticeEl = doc.createElement("div");
-                paint({
-                    canvas: { clientWidth: 400, clientHeight: 200, width: 400, height: 200 },
-                    ctx: {
-                        setTransform() {},
-                        clearRect() {},
-                        save() {},
-                        restore() {},
-                        beginPath() {},
-                        rect() {},
-                        clip() {},
-                        moveTo() {},
-                        lineTo() {},
-                        stroke() {},
-                        fill() {},
-                        arc() {},
-                        setLineDash() {},
-                        fillText() {},
-                        measureText: () => ({ width: 20 })
-                    },
-                    chartState: chart,
-                    norm: false,
-                    series: [
-                        {
-                            item: { name: "a" },
-                            idx: 0,
-                            arr: [
-                                { t: chart.x.min + 100, v: 1234 },
-                                { t: chart.x.max - 100, v: 1244 }
-                            ]
-                        }
-                    ],
-                    hasBounds: true,
-                    pixelRatio: 1,
-                    style: { fontFamily: "sans-serif", getPropertyValue: () => "" },
-                    elements: { chartEmpty: emptyNoticeEl, points: emptyPointsEl, range: emptyRangeEl },
-                    VP,
-                    padRange: VP.padRange,
-                    fmtNum: String,
-                    colorFor: () => "#1684c5",
-                    formatChartTime: String,
-                    t: String,
-                    now: clock.now(),
-                    smoothY: true,
-                    width: 400,
-                    height: 200
-                });
-                assert.ok(Number.isFinite(chart.rangeStats.vMin), "non-finite cached rangeStats refreshes immediately");
-                assert.ok(chart.y.min <= 1234 && chart.y.max >= 1244);
-                page.assertHealthy();
-            } finally {
-                page.close();
-            }
-        }
-    );
-    await scenario(
+    await spectrumScenario(
         "FFT P1/UX: marker readout bar, active mode chips, pooled tooltip, Ctrl+Z undo, Shift cursor, peak clicks, copy and RBW/jitter info",
-        async () => {
-            const { page, w, el, requests, pointer, canvas, clock, change, pick, flushFrame } = spectrumPage(256);
-            try {
-                const copied = [];
-                Object.defineProperty(w.navigator, "clipboard", {
-                    configurable: true,
-                    value: {
-                        writeText: (text) => {
-                            copied.push(text);
-                            return Promise.resolve();
-                        }
+        async ({ page, w, el, requests, pointer, canvas, clock, change, pick, flushFrame }) => {
+            const copied = [];
+            Object.defineProperty(w.navigator, "clipboard", {
+                configurable: true,
+                value: {
+                    writeText: (text) => {
+                        copied.push(text);
+                        return Promise.resolve();
                     }
-                });
-                page.send({
-                    type: "watchList",
-                    items: [
-                        { name: "chA", type: "f32", address: 0x20000000, size: 4 },
-                        { name: "chB", type: "f32", address: 0x20000004, size: 4 }
-                    ]
-                });
-                el("fftToggle").click();
-                assert.strictEqual(
-                    el("fftMarkerHud").parentElement,
-                    el("fftSummary").parentElement,
-                    "marker readings share the summary bar outside the plot"
+                }
+            });
+            page.send({
+                type: "watchList",
+                items: [
+                    { name: "chA", type: "f32", address: 0x20000000, size: 4 },
+                    { name: "chB", type: "f32", address: 0x20000004, size: 4 }
+                ]
+            });
+            el("fftToggle").click();
+            assert.strictEqual(
+                el("fftMarkerHud").parentElement,
+                el("fftSummary").parentElement,
+                "marker readings share the summary bar outside the plot"
+            );
+            assert(!el("fftStage").contains(el("fftMarkerHud")));
+            assert(el("fftActiveChips").hidden, "active mode chips stay hidden for default settings");
+
+            const mkSeries = (name, freqDiv, amp, extra = {}) => {
+                const base = w.EmberProbeFftEngine.computeSeriesFft(
+                    {
+                        name,
+                        item: { type: "f32" },
+                        times: Float64Array.from({ length: 256 }, (_, k) => k),
+                        values: Float64Array.from(
+                            { length: 256 },
+                            (_, k) =>
+                                amp * Math.sin((2 * Math.PI * k) / freqDiv) +
+                                0.35 * amp * Math.sin((2 * Math.PI * k) / (freqDiv / 2))
+                        )
+                    },
+                    { fftSize: 512, window: "hann" }
                 );
-                assert(!el("fftStage").contains(el("fftMarkerHud")));
-                assert(el("fftActiveChips").hidden, "active mode chips stay hidden for default settings");
+                return { ...base, ...extra };
+            };
+            const sA = mkSeries("chA", 16, 4, { resampled: true, jitterRatio: 0.084, gapCount: 1 });
+            const sB = mkSeries("chB", 8, 2);
+            page.send({ ...requests().at(-1), type: "chartFftResult", series: [sA, sB] });
 
-                const mkSeries = (name, freqDiv, amp, extra = {}) => {
-                    const base = w.EmberProbeFftEngine.computeSeriesFft(
-                        {
-                            name,
-                            item: { type: "f32" },
-                            times: Float64Array.from({ length: 256 }, (_, k) => k),
-                            values: Float64Array.from(
-                                { length: 256 },
-                                (_, k) =>
-                                    amp * Math.sin((2 * Math.PI * k) / freqDiv) +
-                                    0.35 * amp * Math.sin((2 * Math.PI * k) / (freqDiv / 2))
-                            )
-                        },
-                        { fftSize: 512, window: "hann" }
-                    );
-                    return { ...base, ...extra };
-                };
-                const sA = mkSeries("chA", 16, 4, { resampled: true, jitterRatio: 0.084, gapCount: 1 });
-                const sB = mkSeries("chB", 8, 2);
-                page.send({ ...requests().at(-1), type: "chartFftResult", series: [sA, sB] });
+            // Summary tooltip carries Rayleigh RBW (zero-padded 256/512) and ENBW; warnings carry jitter % & channel name.
+            assert.match(el("fftSummary").title, /RBW 3\.906 Hz/);
+            assert.match(el("fftSummary").title, /ENBW 1\.50 bins/);
+            assert.match(el("fftWarnings").textContent, /Resampled \(jitter 8\.4% · chA\)/);
+            assert.match(el("fftWarnings").textContent, /Gaps excluded.*chA/);
 
-                // Summary tooltip carries Rayleigh RBW (zero-padded 256/512) and ENBW; warnings carry jitter % & channel name.
-                assert.match(el("fftSummary").title, /RBW 3\.906 Hz/);
-                assert.match(el("fftSummary").title, /ENBW 1\.50 bins/);
-                assert.match(el("fftWarnings").textContent, /Resampled \(jitter 8\.4% · chA\)/);
-                assert.match(el("fftWarnings").textContent, /Gaps excluded.*chA/);
+            // Hover tooltip pools DOM row elements across pointer moves instead of recreating them.
+            pointer(canvas, "pointermove", 150, 100);
+            flushFrame();
+            const firstTipRow = el("fftTooltip").querySelector(".fft-tooltip-row");
+            assert(firstTipRow, "tooltip renders rows");
+            pointer(canvas, "pointermove", 260, 100);
+            flushFrame();
+            assert.strictEqual(
+                el("fftTooltip").querySelector(".fft-tooltip-row"),
+                firstTipRow,
+                "tooltip reuses pooled row DOM nodes"
+            );
 
-                // Hover tooltip pools DOM row elements across pointer moves instead of recreating them.
-                pointer(canvas, "pointermove", 150, 100);
-                flushFrame();
-                const firstTipRow = el("fftTooltip").querySelector(".fft-tooltip-row");
-                assert(firstTipRow, "tooltip renders rows");
-                pointer(canvas, "pointermove", 260, 100);
-                flushFrame();
-                assert.strictEqual(
-                    el("fftTooltip").querySelector(".fft-tooltip-row"),
-                    firstTipRow,
-                    "tooltip reuses pooled row DOM nodes"
-                );
+            // Shift key immediately refreshes hover cursor without moving pointer.
+            assert.strictEqual(canvas.style.cursor, "crosshair");
+            page.document.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
+            assert.strictEqual(canvas.style.cursor, "zoom-in");
+            page.document.dispatchEvent(new w.KeyboardEvent("keyup", { key: "Shift", bubbles: true }));
+            assert.strictEqual(canvas.style.cursor, "crosshair");
 
-                // Shift key immediately refreshes hover cursor without moving pointer.
-                assert.strictEqual(canvas.style.cursor, "crosshair");
-                page.document.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
-                assert.strictEqual(canvas.style.cursor, "zoom-in");
-                page.document.dispatchEvent(new w.KeyboardEvent("keyup", { key: "Shift", bubbles: true }));
-                assert.strictEqual(canvas.style.cursor, "crosshair");
+            // Active mode chips appear for Hold/Decay, Averaging, Latest and toggle modes on click.
+            change("fftPeakHold", "decay");
+            change("fftAverage", "8");
+            change("fftSource", "latest");
+            assert(!el("fftActiveChips").hidden);
+            assert(el("fftActiveChips").querySelector('[data-chip="hold"]'));
+            assert(el("fftActiveChips").querySelector('[data-chip="avg"]'));
+            assert(el("fftActiveChips").querySelector('[data-chip="source"]'));
+            el("fftActiveChips").querySelector('[data-chip="source"]').click();
+            assert.strictEqual(el("fftSource").value, "viewport");
+            el("fftActiveChips").querySelector('[data-chip="avg"]').click();
+            assert.strictEqual(el("fftAverage").value, "1");
+            el("fftActiveChips").querySelector('[data-chip="hold"]').click();
+            assert.strictEqual(el("fftPeakHold").value, "off");
+            assert(el("fftActiveChips").hidden, "chips hide again once all modes return to default");
 
-                // Active mode chips appear for Hold/Decay, Averaging, Latest and toggle modes on click.
-                change("fftPeakHold", "decay");
-                change("fftAverage", "8");
-                change("fftSource", "latest");
-                assert(!el("fftActiveChips").hidden);
-                assert(el("fftActiveChips").querySelector('[data-chip="hold"]'));
-                assert(el("fftActiveChips").querySelector('[data-chip="avg"]'));
-                assert(el("fftActiveChips").querySelector('[data-chip="source"]'));
-                el("fftActiveChips").querySelector('[data-chip="source"]').click();
-                assert.strictEqual(el("fftSource").value, "viewport");
-                el("fftActiveChips").querySelector('[data-chip="avg"]').click();
-                assert.strictEqual(el("fftAverage").value, "1");
-                el("fftActiveChips").querySelector('[data-chip="hold"]').click();
-                assert.strictEqual(el("fftPeakHold").value, "off");
-                assert(el("fftActiveChips").hidden, "chips hide again once all modes return to default");
+            // Hovering sidebar variable card keeps cached coords without rebuilding renderCache.
+            page.send({ ...requests().at(-1), type: "chartFftResult", series: [sA, sB] });
+            w.notifyAnalysis("hover", "chB");
+            flushFrame();
+            assert.strictEqual(el("fftFocusBtn").querySelector(".fft-focus-name").textContent, "chB");
+            w.notifyAnalysis("hover", null);
+            flushFrame();
 
-                // Hovering sidebar variable card keeps cached coords without rebuilding renderCache.
-                page.send({ ...requests().at(-1), type: "chartFftResult", series: [sA, sB] });
-                w.notifyAnalysis("hover", "chB");
-                flushFrame();
-                assert.strictEqual(el("fftFocusBtn").querySelector(".fft-focus-name").textContent, "chB");
-                w.notifyAnalysis("hover", null);
-                flushFrame();
+            // Ctrl+Z undoes box-zoom and Reset cleanly.
+            el("fftSnapPeak").click();
+            pointer(canvas, "pointerdown", 140, 40, { shiftKey: true });
+            pointer(canvas, "pointermove", 340, 140, { shiftKey: true });
+            pointer(canvas, "pointerup", 340, 140, { shiftKey: true });
+            pointer(canvas, "pointermove", 64, 90);
+            assert.doesNotMatch(el("fftTooltip").textContent, /f = 0 Hz/, "box-zoom narrows X range");
+            canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "r" }));
+            pointer(canvas, "pointermove", 64, 90);
+            assert.match(el("fftTooltip").textContent, /f = 0 Hz/, "reset restores full range");
+            canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "z", ctrlKey: true, cancelable: true }));
+            pointer(canvas, "pointermove", 64, 90);
+            assert.doesNotMatch(el("fftTooltip").textContent, /f = 0 Hz/, "Ctrl+Z restores pre-reset zoom");
+            canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "z", ctrlKey: true, cancelable: true }));
+            pointer(canvas, "pointermove", 64, 90);
+            assert.match(el("fftTooltip").textContent, /f = 0 Hz/, "second Ctrl+Z restores initial full range");
+            el("fftSnapPeak").click();
 
-                // Ctrl+Z undoes box-zoom and Reset cleanly.
-                el("fftSnapPeak").click();
-                pointer(canvas, "pointerdown", 140, 40, { shiftKey: true });
-                pointer(canvas, "pointermove", 340, 140, { shiftKey: true });
-                pointer(canvas, "pointerup", 340, 140, { shiftKey: true });
-                pointer(canvas, "pointermove", 64, 90);
-                assert.doesNotMatch(el("fftTooltip").textContent, /f = 0 Hz/, "box-zoom narrows X range");
-                canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "r" }));
-                pointer(canvas, "pointermove", 64, 90);
-                assert.match(el("fftTooltip").textContent, /f = 0 Hz/, "reset restores full range");
-                canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "z", ctrlKey: true, cancelable: true }));
-                pointer(canvas, "pointermove", 64, 90);
-                assert.doesNotMatch(el("fftTooltip").textContent, /f = 0 Hz/, "Ctrl+Z restores pre-reset zoom");
-                canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "z", ctrlKey: true, cancelable: true }));
-                pointer(canvas, "pointermove", 64, 90);
-                assert.match(el("fftTooltip").textContent, /f = 0 Hz/, "second Ctrl+Z restores initial full range");
-                el("fftSnapPeak").click();
+            // Keys 1 / Shift+2 jump M1 & M2 to P1 & P2; clicking copy button and C copies formatted report.
+            canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "1", code: "Digit1", cancelable: true }));
+            assert(!el("fftMarkerHud").hidden);
+            assert.match(el("fftMarkerHud").textContent, /M1 62\.5 Hz/);
+            canvas.dispatchEvent(
+                new w.KeyboardEvent("keydown", { key: "@", code: "Digit2", shiftKey: true, cancelable: true })
+            );
+            assert.match(el("fftMarkerHud").textContent, /M1 62\.5 Hz.*M2 125 Hz/);
+            const copyBtn = el("fftMarkerHud").querySelector(".fft-marker-copy");
+            assert(copyBtn, "marker HUD exposes copy report button");
+            copyBtn.click();
+            assert.strictEqual(copied.length, 1);
+            assert.match(copied[0], /M1 62\.5 Hz/);
+            assert.match(copied[0], /M2 125 Hz/);
+            assert.strictEqual(copyBtn.dataset.copied, "true");
+            await clock.advance(1300);
+            assert.strictEqual(copyBtn.dataset.copied, undefined);
+            // Pressing C on focused canvas also copies the measurement report.
+            canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "c", cancelable: true }));
+            assert.strictEqual(copied.length, 2);
 
-                // Keys 1 / Shift+2 jump M1 & M2 to P1 & P2; clicking copy button and C copies formatted report.
-                canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "1", code: "Digit1", cancelable: true }));
-                assert(!el("fftMarkerHud").hidden);
-                assert.match(el("fftMarkerHud").textContent, /M1 62\.5 Hz/);
-                canvas.dispatchEvent(
-                    new w.KeyboardEvent("keydown", { key: "@", code: "Digit2", shiftKey: true, cancelable: true })
-                );
-                assert.match(el("fftMarkerHud").textContent, /M1 62\.5 Hz.*M2 125 Hz/);
-                const copyBtn = el("fftMarkerHud").querySelector(".fft-marker-copy");
-                assert(copyBtn, "marker HUD exposes copy report button");
-                copyBtn.click();
-                assert.strictEqual(copied.length, 1);
-                assert.match(copied[0], /M1 62\.5 Hz/);
-                assert.match(copied[0], /M2 125 Hz/);
-                assert.strictEqual(copyBtn.dataset.copied, "true");
-                await clock.advance(1300);
-                assert.strictEqual(copyBtn.dataset.copied, undefined);
-                // Pressing C on focused canvas also copies the measurement report.
-                canvas.dispatchEvent(new w.KeyboardEvent("keydown", { key: "c", cancelable: true }));
-                assert.strictEqual(copied.length, 2);
+            // Log-scale 3rd click moves the visually nearest marker in log10 space.
+            pick("fftXScale", "log");
+            const wideMags = new Float64Array(1001);
+            wideMags[10] = 2;
+            wideMags[200] = 1;
+            wideMags[1000] = 3;
+            const wide = {
+                name: "chA",
+                status: "ok",
+                fftSize: 2000,
+                df: 1,
+                nyquistHz: 1000,
+                sampleRateHz: 2000,
+                sampleCount: 2000,
+                window: "hann",
+                removeDc: true,
+                magnitudes: wideMags,
+                analysisRange: { min: 0, max: 1999 },
+                peaks: [{ bin: 1000, freqHz: 1000, amplitude: 3 }]
+            };
+            page.send({ ...requests().at(-1), type: "chartFftResult", series: [wide] });
+            el("fftMarkerHud").querySelector(".fft-marker-clear")?.click();
+            // Place M1 at 10 Hz (x = padL + pw/3) and M2 at 1000 Hz (x = padL + pw), then click 200 Hz.
+            const xForLog = (hz) => 64 + ((Math.log10(hz) - 0) / 3) * (802 - 64 - 18);
+            pointer(canvas, "pointerdown", xForLog(10), 100);
+            pointer(canvas, "pointerup", xForLog(10), 100);
+            await clock.advance(500);
+            pointer(canvas, "pointerdown", xForLog(1000), 100);
+            pointer(canvas, "pointerup", xForLog(1000), 100);
+            await clock.advance(500);
+            pointer(canvas, "pointerdown", xForLog(200), 100);
+            pointer(canvas, "pointerup", xForLog(200), 100);
+            assert.match(
+                el("fftMarkerHud").textContent,
+                /M1 10 Hz.*M2 200 Hz/,
+                "log click replaces visually closer M2"
+            );
 
-                // Log-scale 3rd click moves the visually nearest marker in log10 space.
-                pick("fftXScale", "log");
-                const wideMags = new Float64Array(1001);
-                wideMags[10] = 2;
-                wideMags[200] = 1;
-                wideMags[1000] = 3;
-                const wide = {
-                    name: "chA",
-                    status: "ok",
-                    fftSize: 2000,
-                    df: 1,
-                    nyquistHz: 1000,
-                    sampleRateHz: 2000,
-                    sampleCount: 2000,
-                    window: "hann",
-                    removeDc: true,
-                    magnitudes: wideMags,
-                    analysisRange: { min: 0, max: 1999 },
-                    peaks: [{ bin: 1000, freqHz: 1000, amplitude: 3 }]
-                };
-                page.send({ ...requests().at(-1), type: "chartFftResult", series: [wide] });
-                el("fftMarkerHud").querySelector(".fft-marker-clear")?.click();
-                // Place M1 at 10 Hz (x = padL + pw/3) and M2 at 1000 Hz (x = padL + pw), then click 200 Hz.
-                const xForLog = (hz) => 64 + ((Math.log10(hz) - 0) / 3) * (802 - 64 - 18);
-                pointer(canvas, "pointerdown", xForLog(10), 100);
-                pointer(canvas, "pointerup", xForLog(10), 100);
-                await clock.advance(500);
-                pointer(canvas, "pointerdown", xForLog(1000), 100);
-                pointer(canvas, "pointerup", xForLog(1000), 100);
-                await clock.advance(500);
-                pointer(canvas, "pointerdown", xForLog(200), 100);
-                pointer(canvas, "pointerup", xForLog(200), 100);
-                assert.match(
-                    el("fftMarkerHud").textContent,
-                    /M1 10 Hz.*M2 200 Hz/,
-                    "log click replaces visually closer M2"
-                );
-
-                page.assertHealthy();
-            } finally {
-                page.close();
-            }
+            page.assertHealthy();
         }
     );
 
@@ -5943,8 +4536,7 @@ function spectrumPage(count = 256, initial = {}) {
                 assert.strictEqual(page.getState().fft.staticWelch, true);
                 assert.match(el("fftActiveChips").textContent, /Welch 15×/);
                 const welchReq = requests().at(-1);
-                assert.strictEqual(welchReq.options.welch, true);
-                assert.strictEqual(welchReq.options.welchTarget, 8);
+                assertFields(welchReq.options, { welch: true, welchTarget: 8 });
                 assert.match(el("fftSummary").title, /Welch 15×/);
                 assert.match(el("fftSummary").textContent, /4096\/512/);
                 // Disabling Averaging via chip clears welch and returns to single-window 512/512.

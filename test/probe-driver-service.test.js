@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields, rejectsCode } = require("./helpers/assertions");
 const { ProbeDriverService, classifyJlinkDriver, JLINK_PIDS } = require("../src/services/probeDriverService");
 const { prepareProbeConnection } = require("../src/hardware/probePreflight");
 
@@ -142,8 +143,7 @@ async function main() {
     assert.strictEqual(calls, 1, "concurrent first connections share one driver installation");
     assert.strictEqual(readinessChecks, 1, "the switch verifies interface readiness before completing");
     assert(service.lastTimings, "ensure records lastTimings");
-    assert.strictEqual(service.lastTimings.action, "install");
-    assert.strictEqual(service.lastTimings.instanceId, id);
+    assertFields(service.lastTimings, { action: "install", instanceId: id });
     assert.strictEqual(typeof service.lastTimings.helperMs, "number");
     assert.strictEqual(typeof service.lastTimings.pollMs, "number");
     assert.strictEqual(typeof service.lastTimings.readyMs, "number");
@@ -177,7 +177,7 @@ async function main() {
     service.invoke = async () => {
         throw Object.assign(new Error("helper missing"), { code: "PROBE_DRIVER_HELPER_MISSING" });
     };
-    await assert.rejects(service.reconcileInventory(before.inventory), { code: "PROBE_DRIVER_HELPER_MISSING" });
+    await rejectsCode(service.reconcileInventory(before.inventory), "PROBE_DRIVER_HELPER_MISSING");
     service.invoke = originalInvoke;
     assert.strictEqual((await service.ensure(ready)).inventory, ready.inventory);
     let polls = 0;
@@ -190,7 +190,7 @@ async function main() {
     service.invoke = async () => {
         throw Object.assign(new Error("UAC cancelled"), { code: "PROBE_DRIVER_AUTH_CANCELLED" });
     };
-    await assert.rejects(service.ensure(before), { code: "PROBE_DRIVER_AUTH_CANCELLED" });
+    await rejectsCode(service.ensure(before), "PROBE_DRIVER_AUTH_CANCELLED");
     assert.strictEqual(service.inFlight.size, 0);
     const actions = [];
     let restored = false;
@@ -202,8 +202,7 @@ async function main() {
     };
     service.inventory = async () => before.inventory;
     await assert.rejects(service.ensure(before), { message: "install failed", details: { rollback: "restored" } });
-    assert.strictEqual(service.lastTimings.failed, true);
-    assert.strictEqual(service.lastTimings.action, "install");
+    assertFields(service.lastTimings, { failed: true, action: "install" });
     assert.deepStrictEqual(actions, ["install", "status", "restore", "status"]);
     assert.strictEqual(service.inFlight.size, 0);
     actions.length = 0;
@@ -222,7 +221,7 @@ async function main() {
         if (action === "status") return "WinUSB oem64.inf";
         throw new Error(`${action} rejected`);
     };
-    await assert.rejects(service.ensure(before), { code: "PROBE_DRIVER_ROLLBACK_FAILED" });
+    await rejectsCode(service.ensure(before), "PROBE_DRIVER_ROLLBACK_FAILED");
     assert.strictEqual(service.inFlight.size, 0);
     service.invoke = async (action) => {
         if (action === "status") return "jlink oem59.inf";
@@ -230,16 +229,14 @@ async function main() {
     };
     const restoredInventory = await service.restore(ready);
     assert(service.lastTimings, "restore records lastTimings");
-    assert.strictEqual(service.lastTimings.action, "restore");
-    assert.strictEqual(service.lastTimings.instanceId, id);
+    assertFields(service.lastTimings, { action: "restore", instanceId: id });
     assert.strictEqual(typeof service.lastTimings.helperMs, "number");
     assert.strictEqual(typeof service.lastTimings.pollMs, "number");
     assert.strictEqual(service.lastTimings.readyMs, 0);
     assert.strictEqual(typeof service.lastTimings.totalMs, "number");
     assert(logsRecorded.some((msg) => msg.includes("J-Link driver switch timings (restore)")));
     assert(statusesRecorded.some((st) => st.state === "restored" && st.timings));
-    assert.strictEqual(restoredInventory.devices[0].interfaces[0].service, "jlink");
-    assert.strictEqual(restoredInventory.devices[0].interfaces[0].driverInf, "oem59.inf");
+    assertFields(restoredInventory.devices[0].interfaces[0], { service: "jlink", driverInf: "oem59.inf" });
     assert.strictEqual(
         (await service.reconcileInventory(ready.inventory)).devices[0].interfaces[0].service,
         "jlink",
@@ -298,7 +295,7 @@ async function main() {
         }
         if (action === "status") return "jlink oem59.inf";
     };
-    await assert.rejects(failedPoll.ensure(before), { code: "PROBE_DRIVER_HELPER_MISSING" });
+    await rejectsCode(failedPoll.ensure(before), "PROBE_DRIVER_HELPER_MISSING");
     assert.deepStrictEqual(
         {
             helperMs: failedPoll.lastTimings.helperMs,
@@ -317,9 +314,7 @@ async function main() {
         throw new Error("restore failed");
     };
     await assert.rejects(failedRestore.restore(ready), { message: "restore failed" });
-    assert.strictEqual(failedRestore.lastTimings.helperMs, 7);
-    assert.strictEqual(failedRestore.lastTimings.pollMs, 0);
-    assert.strictEqual(failedRestore.lastTimings.totalMs, 7);
+    assertFields(failedRestore.lastTimings, { helperMs: 7, pollMs: 0, totalMs: 7 });
     console.log("Windows J-Link driver decision and lifecycle tests passed");
 }
 

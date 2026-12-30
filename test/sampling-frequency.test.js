@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertFields, rejectsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { loadProvider } = require("./helpers/load-provider");
 const {
@@ -57,7 +58,7 @@ scenario("Ignore obsolete intervals and read the effective frequency", () => {
                 await savePreference(vscode, key, chosen);
                 settings.set(key, fixed);
                 assert.strictEqual(front.get(key), fixed);
-                await assert.rejects(savePreference(vscode, key, chosen), { code: "SETTING_CONFLICT" });
+                await rejectsCode(savePreference(vscode, key, chosen), "SETTING_CONFLICT");
                 settings.delete(key);
                 assert.strictEqual(front.get(key), chosen);
             }
@@ -90,14 +91,14 @@ scenario("Ignore obsolete intervals and read the effective frequency", () => {
         60,
         "Matching internal interval must preserve the requested rate"
     );
-    await assert.rejects(provider._sampling.saveFrequency(0), { code: "INVALID_SAMPLE_FREQUENCY" });
+    await rejectsCode(provider._sampling.saveFrequency(0), "INVALID_SAMPLE_FREQUENCY");
     assert.strictEqual(values.get("mcu.preference.sampleFrequencyHz"), 60);
     settings.set("sampleFrequencyHz", 180);
     provider.samplingFrequencyConfigurationChanged();
     assert.strictEqual(provider._sampling.frequencyHz, 180);
     assert.strictEqual(provider._sampling.intervalMs, 1000 / 180);
     assert.strictEqual(intervals.at(-1), 1000 / 180);
-    await assert.rejects(provider._sampling.saveFrequency(200), { code: "SETTING_CONFLICT" });
+    await rejectsCode(provider._sampling.saveFrequency(200), "SETTING_CONFLICT");
     assert.strictEqual(provider._sampling.frequencyHz, 180);
     settings.clear();
     provider.samplingFrequencyConfigurationChanged();
@@ -150,22 +151,19 @@ scenario("Ignore obsolete intervals and read the effective frequency", () => {
             high._livePanels = new Map();
 
             assert.strictEqual(await high._sampling.saveFrequency(1250), 1250);
-            assert.strictEqual(high._sampling.frequencyHz, 1250);
-            assert.strictEqual(high._sampling.intervalMs, 0.8);
+            assertFields(high._sampling, { frequencyHz: 1250, intervalMs: 0.8 });
             assert.strictEqual(sentIntervals.at(-1), 0.8);
             assert.strictEqual(store.get("mcu.preference.sampleFrequencyHz"), 1250);
             assert.strictEqual(localSettings.size, 0, "workspace settings.json stays untouched");
 
             activeLimits = lowLimit;
             high.samplingFrequencyConfigurationChanged();
-            assert.strictEqual(high._sampling.frequencyHz, 200);
-            assert.strictEqual(high._sampling.intervalMs, 5);
+            assertFields(high._sampling, { frequencyHz: 200, intervalMs: 5 });
             assert.strictEqual(store.get("mcu.preference.sampleFrequencyHz"), 1250);
 
             activeLimits = highLimit;
             high.samplingFrequencyConfigurationChanged();
-            assert.strictEqual(high._sampling.frequencyHz, 1250);
-            assert.strictEqual(high._sampling.intervalMs, 0.8);
+            assertFields(high._sampling, { frequencyHz: 1250, intervalMs: 0.8 });
 
             const { createLivePanelHandler } = require("../src/controllers/livePanelRoutes");
             const panelMessages = [];

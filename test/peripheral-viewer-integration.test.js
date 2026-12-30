@@ -3,7 +3,7 @@
 const assert = require("assert");
 const { getModernWebviewContent } = require("../src/modernView");
 const { addPeripheralViewerSvd } = require("../src/services/peripheralViewerIntegration");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 
 const original = { name: "debug" };
 assert.strictEqual(addPeripheralViewerSvd(original, ""), original);
@@ -13,8 +13,7 @@ assert.deepStrictEqual(addPeripheralViewerSvd(original, "/device.svd"), {
 });
 assert.strictEqual(original.svdPath, undefined);
 
-const view = render(getModernWebviewContent({}, "en"));
-try {
+withView(getModernWebviewContent({}, "en"), (view) => {
     view.assertHealthy();
     assert(view.document.getElementById("svdSelect").closest("#otherConfig"));
     assert(view.document.getElementById("svdDownload").closest("#otherConfig"));
@@ -25,8 +24,6 @@ try {
     view.send({ type: "svdStatus", state: "configured", path: "/device.svd" });
     assert(view.messages.some((message) => message.type === "peripheralCatalogRequest"));
     view.assertHealthy();
-} finally {
-    view.close();
-}
+});
 
 console.log("SVD auto-activation and configuration placement passed");

@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
 const { rttControl } = require("../src/rttControl");
@@ -86,8 +87,7 @@ function fixture({ upCount = 3, downCount = 1, flags = 0x80000000 } = {}) {
 
 function rejects(f, promise, code, unknown = false) {
     return assert.rejects(promise, (error) => {
-        assert.strictEqual(error.code, code);
-        assert.strictEqual(error.retryable, false);
+        assertFields(error, { code, retryable: false });
         if (error.details?.operation === "setMode") assert.strictEqual(error.details.resultUnknown, unknown);
         assert.strictEqual(f.locks, 0, "failed target access releases the lock");
         return true;
@@ -123,9 +123,7 @@ function rejects(f, promise, code, unknown = false) {
             "ocd_read_memory 0x20000418 32 12",
             "ocd_read_memory 0x20000400 32 6"
         ]);
-        assert.strictEqual(f.acquires, 1);
-        assert.strictEqual(f.locks, 0);
-        assert.strictEqual(f.writes, 0);
+        assertFields(f, { acquires: 1, locks: 0, writes: 0 });
     });
 
     await scenario("zero up/down counts form a valid empty snapshot", async () => {
@@ -269,8 +267,7 @@ function rejects(f, promise, code, unknown = false) {
         f.commands.length = 0;
         const result = await f.mode("block", { expected });
         assert.strictEqual(result.changed, true);
-        assert.strictEqual(result.channel.mode, "block");
-        assert.strictEqual(result.channel.flags, 0x80000002);
+        assertFields(result.channel, { mode: "block", flags: 0x80000002 });
         assert.strictEqual(f.writes, 1);
         assert.strictEqual(f.memory.readUInt32LE(44), 0x80000002);
         assert(
@@ -278,8 +275,7 @@ function rejects(f, promise, code, unknown = false) {
                 f.commands.indexOf("write_memory 0x2000042c 32 {0x80000002}")
         );
         assert.strictEqual(f.commands.filter((command) => /^write_memory/.test(command)).length, 1);
-        assert.strictEqual(f.locks, 0);
-        assert.strictEqual(f.acquires, 2);
+        assertFields(f, { locks: 0, acquires: 2 });
     });
 
     await scenario("mode no-op does not write and ignores changing ring offsets in the expected snapshot", async () => {
@@ -340,8 +336,7 @@ function rejects(f, promise, code, unknown = false) {
                     budget: "LIVE_READ_BUDGET_EXCEEDED"
                 }[failure];
                 await assert.rejects(f.mode("trim"), (error) => {
-                    assert.strictEqual(error.code, code);
-                    assert.strictEqual(error.retryable, false);
+                    assertFields(error, { code, retryable: false });
                     assert.strictEqual(error.details.resultUnknown, true);
                     assert.deepStrictEqual(error.details.completed, []);
                     return true;

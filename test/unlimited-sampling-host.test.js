@@ -1,9 +1,10 @@
 "use strict";
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const path = require("path");
 const { loadProvider } = require("./helpers/load-provider");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 
 function createProvider() {
@@ -36,7 +37,7 @@ function createProvider() {
     const { provider, state, plans, panelMessages } = createProvider();
 
     // Invalid requests keep the persisted choice untouched.
-    await assert.rejects(provider._sampling.setUnlimited("yes"), { code: "INVALID_PARAMS" });
+    await rejectsCode(provider._sampling.setUnlimited("yes"), "INVALID_PARAMS");
     assert.strictEqual(state.size, 0);
     assert.strictEqual(plans.length, 0);
 
@@ -45,10 +46,7 @@ function createProvider() {
     assert.strictEqual(state.get("liveWatch.unlimitedSampling"), true);
     assert.strictEqual(plans.at(-1).unlimited, true);
     assert.strictEqual(plans.at(-1).graphIntervalMs, 33, "the 200 Hz-capped interval is kept for fallback paths");
-    assert.deepStrictEqual(
-        plans.at(-1).graphItems.map((item) => item.name),
-        ["tick"]
-    );
+    assertColumn(plans.at(-1).graphItems, "name", ["tick"]);
     assert.deepStrictEqual(panelMessages.at(-1), { type: "liveUnlimited", enabled: true });
     assert.strictEqual(provider.unlimitedSamplingConfigurationChanged, undefined, "there is no gating setting");
 
@@ -83,18 +81,12 @@ function createProvider() {
     });
     let status = provider._sampling.status();
     assert.strictEqual(status.effectiveIntervalMs, 0);
-    assert.strictEqual(status.unlimitedActive, true);
-    assert.strictEqual(status.limitedBy, "host");
-    assert.strictEqual(status.hostHoldMs, 240);
-    assert.strictEqual(status.bytesPerSecond, 65000);
+    assertFields(status, { unlimitedActive: true, limitedBy: "host", hostHoldMs: 240, bytesPerSecond: 65000 });
     provider._sampling.session.stats = () => ({ effectiveIntervalMs: 33, actualHz: 30 });
     status = provider._sampling.status();
     assert.strictEqual(status.unlimited, false);
     assert.strictEqual(status.unlimitedActive, false);
-    assert.strictEqual(status.unlimitedSuppressedReason, null);
-    assert.strictEqual(status.limitedBy, null);
-    assert.strictEqual(status.hostHoldMs, 0);
-    assert.strictEqual(status.bytesPerSecond, 0);
+    assertFields(status, { unlimitedSuppressedReason: null, limitedBy: null, hostHoldMs: 0, bytesPerSecond: 0 });
 
     // Archive budget: the write rate over ~10 s gives the remaining recording time; a full archive reports zero.
     provider._samplingArchive = { writtenBytes: 0, queuedBytes: 0, maxBytes: 100 * 1024 * 1024, limitReached: false };
@@ -117,12 +109,9 @@ function createProvider() {
     const properties = Object.assign({}, ...pkg.contributes.configuration.map((group) => group.properties));
     assert.strictEqual(properties["emberprobe.sampleFrequencyHz"].maximum, 200);
     assert.strictEqual(properties["emberprobe.experimental.unlimitedSampling.enabled"], undefined);
-    await assert.rejects(provider._agentOps.controlSampling("start", { intervalMs: 0.001 }), {
-        code: "INVALID_PARAMS"
-    });
+    await rejectsCode(provider._agentOps.controlSampling("start", { intervalMs: 0.001 }), "INVALID_PARAMS");
 
-    const graph = render(getLiveWatchContent({ panelId: 3 }, "en"));
-    try {
+    withView(getLiveWatchContent({ panelId: 3 }, "en"), (graph) => {
         graph.assertHealthy();
         const doc = graph.document;
         const slider = doc.getElementById("frequencyPreset");
@@ -312,9 +301,7 @@ function createProvider() {
         });
         assert.ok(liveNotice(), "raising the limit keeps unrelated live errors visible");
         graph.assertHealthy();
-    } finally {
-        graph.close();
-    }
+    });
     // Host samplingArchiveConfigurationChanged defaults to 4096 MiB and immediately syncs status to live panels and history.
     {
         let configuredMiB;
@@ -347,8 +334,7 @@ function createProvider() {
             { payload: { dataPath: "/tmp/samples.bin", bytes: 1024, limited: false }, immediate: true }
         ]);
         const msg = sent.at(-1);
-        assert.strictEqual(msg.type, "archiveBudget");
-        assert.strictEqual(msg.limitCleared, true);
+        assertFields(msg, { type: "archiveBudget", limitCleared: true });
         assert.strictEqual(msg.archive.maxBytes, 4096 * 1024 * 1024);
         assert.strictEqual(msg.archive.limitReached, false);
 

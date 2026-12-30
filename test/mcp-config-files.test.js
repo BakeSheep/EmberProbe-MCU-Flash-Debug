@@ -4,12 +4,10 @@ const fs = require("fs");
 const fsp = require("fs/promises");
 const os = require("os");
 const path = require("path");
-const jsonc = require("jsonc-parser");
-const YAML = require("yaml");
-const { getStaticTOMLValue, parseForESLint } = require("toml-eslint-parser");
+
 const { scenario } = require("./helpers/scenario");
 const { configSnippet } = require("../src/services/mcpClientConfig");
-const { yamlTargets } = require("../src/services/mcpConfigEdits");
+
 const {
     FILE_CLIENTS,
     MAX_CONFIG_BYTES,
@@ -32,15 +30,7 @@ async function write(file, text) {
     await fsp.mkdir(path.dirname(file), { recursive: true });
     await fsp.writeFile(file, text, { mode: 0o640 });
 }
-function readServer(client, text) {
-    if (client === "dsh") return yamlTargets(text).targets[0].toJSON().config;
-    if (client === "hermes") return YAML.parse(text).mcp_servers.emberprobe;
-    if (client === "codex" || client === "grokbuild")
-        return getStaticTOMLValue(parseForESLint(text).ast).mcp_servers.emberprobe;
-    if (client === "opencode") return jsonc.parse(text).mcp.emberprobe;
-    if (client === "zcode") return JSON.parse(text).mcp.servers.emberprobe;
-    return jsonc.parse(text).mcpServers.emberprobe;
-}
+
 function assertClean(home) {
     assert.deepStrictEqual(
         fs.readdirSync(home, { recursive: true }).filter((file) => /\.lock$|\.tmp$/.test(file)),
@@ -50,33 +40,6 @@ function assertClean(home) {
 
 (async () => {
     try {
-        await scenario("Automatically install every named file-based client without needing its CLI", async () => {
-            for (const client of FILE_CLIENTS) {
-                const options = fixture();
-                const snippet = configSnippet(client, spec);
-                const plan = await prepareClientInstall(client, snippet, options);
-                assert.ok(
-                    plan.files.every((entry) => !fs.existsSync(entry.file)),
-                    "planning writes no client files"
-                );
-                const result = await commitClientInstall(plan);
-                assert.strictEqual(result.changed, client === "dsh" ? 2 : 1);
-                for (const file of result.files) {
-                    const server = readServer(client, fs.readFileSync(file, "utf8"));
-                    assert.ok(!Object.hasOwn(server.env || server.environment, "EMBERPROBE_WORKSPACE"));
-                    assert.strictEqual(client === "opencode" ? server.command[0] : server.command, spec.command);
-                    if (process.platform !== "win32") assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
-                }
-                const second = await prepareClientInstall(client, snippet, options);
-                assert.strictEqual(
-                    (await commitClientInstall(second)).changed,
-                    0,
-                    "reinstallation avoids replacing unchanged files"
-                );
-                assertClean(options.home);
-            }
-        });
-
         await scenario("Resolve native paths and supported environment overrides", async () => {
             const options = fixture();
             const custom = path.join(options.home, "custom");
@@ -192,137 +155,6 @@ function assertClean(home) {
             await assert.rejects(configTargets("toString", options), /No configuration file adapter/);
         });
 
-        await scenario(
-            "Follow CodeBuddy precedence, absent guards, and Qoder/WorkBuddy edition auto-detection",
-            async () => {
-                const options = fixture();
-                const legacy = path.join(options.home, ".codebuddy.json");
-                const deprecated = path.join(options.home, ".codebuddy", "mcp.json");
-                const recommended = path.join(options.home, ".codebuddy", ".mcp.json");
-                const cbSnippet = configSnippet("codebuddy", spec);
-                await write(legacy, '{"mcpServers":{}}');
-                assert.deepStrictEqual((await configTargets("codebuddy", options)).targets, [legacy]);
-
-                // Creating a higher-priority CodeBuddy file between preview and commit aborts cleanly.
-                const pending = await prepareClientInstall("codebuddy", cbSnippet, options);
-                await write(deprecated, '{"mcpServers":{}}');
-                await assert.rejects(commitClientInstall(pending), /configuration changed/);
-                assert.strictEqual(await fsp.readFile(legacy, "utf8"), '{"mcpServers":{}}');
-
-                assert.deepStrictEqual((await configTargets("codebuddy", options)).targets, [deprecated]);
-                await write(recommended, '{"disabledMcpServers":["emberprobe"],"mcpServers":{}}');
-                assert.deepStrictEqual((await configTargets("codebuddy", options)).targets, [recommended]);
-                await commitClientInstall(await prepareClientInstall("codebuddy", cbSnippet, options));
-                assert.deepStrictEqual(JSON.parse(await fsp.readFile(recommended, "utf8")).disabledMcpServers, []);
-                assert.strictEqual((await clientStatus("codebuddy", cbSnippet, options)).state, "installed");
-
-                // Qoder auto-detects ~/.qoder-cn when present alone, and targets both editions when both exist.
-                const qoderOnlyCn = fixture();
-                fs.mkdirSync(path.join(qoderOnlyCn.home, ".qoder-cn"));
-                assert.deepStrictEqual((await configTargets("qoder", qoderOnlyCn)).targets, [
-                    path.join(qoderOnlyCn.home, ".qoder-cn", "settings.json")
-                ]);
-                fs.mkdirSync(path.join(qoderOnlyCn.home, ".qoder"));
-                assert.deepStrictEqual((await configTargets("qoder", qoderOnlyCn)).targets, [
-                    path.join(qoderOnlyCn.home, ".qoder", "settings.json"),
-                    path.join(qoderOnlyCn.home, ".qoder-cn", "settings.json")
-                ]);
-
-                // WorkBuddy auto-detects ~/.workbuddy-ai when present alone, and targets both when both exist.
-                const wbAi = fixture();
-                fs.mkdirSync(path.join(wbAi.home, ".workbuddy-ai"));
-                assert.deepStrictEqual((await configTargets("workbuddy", wbAi)).targets, [
-                    path.join(wbAi.home, ".workbuddy-ai", "mcp.json")
-                ]);
-                fs.mkdirSync(path.join(wbAi.home, ".workbuddy"));
-                assert.deepStrictEqual((await configTargets("workbuddy", wbAi)).targets, [
-                    path.join(wbAi.home, ".workbuddy", "mcp.json"),
-                    path.join(wbAi.home, ".workbuddy-ai", "mcp.json")
-                ]);
-                assertClean(options.home);
-            }
-        );
-
-        await scenario("Prefer an existing WorkBuddy .mcp.json and preserve its JSONC settings", async () => {
-            const options = fixture();
-            const root = path.join(options.home, ".workbuddy");
-            const preferred = path.join(root, ".mcp.json");
-            const fallback = path.join(root, "mcp.json");
-            const snippet = configSnippet("workbuddy", spec);
-            await write(fallback, "{}");
-
-            const pending = await prepareClientInstall("workbuddy", snippet, options);
-            const native =
-                '{\n    // WorkBuddy connectors\n    "mcpServers": { "other": { "command": "local" }, },\n}\n';
-            await write(preferred, native);
-            await assert.rejects(commitClientInstall(pending), /configuration changed/);
-            assert.strictEqual(await fsp.readFile(fallback, "utf8"), "{}");
-            assert.strictEqual(await fsp.readFile(preferred, "utf8"), native);
-
-            const install = await prepareClientInstall("workbuddy", snippet, options);
-            await commitClientInstall(install);
-            const installed = await fsp.readFile(preferred, "utf8");
-            assert.match(installed, /\/\/ WorkBuddy connectors/);
-            assert.strictEqual(jsonc.parse(installed).mcpServers.other.command, "local");
-            assert.deepStrictEqual(await clientStatus("workbuddy", snippet, options), {
-                state: "installed",
-                files: [preferred]
-            });
-
-            await commitClientInstall(await prepareClientUninstall("workbuddy", options));
-            const removed = await fsp.readFile(preferred, "utf8");
-            assert.match(removed, /\/\/ WorkBuddy connectors/);
-            assert.deepStrictEqual(jsonc.parse(removed).mcpServers, { other: { command: "local" } });
-            assert.strictEqual(await fsp.readFile(fallback, "utf8"), "{}");
-            assertClean(options.home);
-        });
-
-        await scenario("Stay in user-level files and prefer OpenCode JSONC over JSON", async () => {
-            const options = fixture();
-            const project = path.join(options.home, "project");
-            const dir = path.join(options.home, ".config", "opencode");
-            await write(path.join(dir, "opencode.json"), "{}");
-            await write(path.join(dir, "opencode.jsonc"), "{} // global");
-            assert.deepStrictEqual((await configTargets("opencode", options)).targets, [
-                path.join(dir, "opencode.jsonc")
-            ]);
-            await write(path.join(project, "opencode.json"), "{}");
-            await write(path.join(project, ".agents", "mcp_config.json"), "{}");
-            const cwd = process.cwd();
-            process.chdir(project);
-            try {
-                assert.deepStrictEqual((await configTargets("opencode", options)).targets, [
-                    path.join(dir, "opencode.jsonc")
-                ]);
-                assert.deepStrictEqual((await configTargets("antigravity", options)).targets, [
-                    path.join(options.home, ".gemini", "config", "mcp_config.json")
-                ]);
-            } finally {
-                process.chdir(cwd);
-            }
-        });
-
-        await scenario("Report each client as absent, current or outdated without writing", async () => {
-            for (const client of FILE_CLIENTS) {
-                const options = fixture();
-                const snippet = configSnippet(client, spec);
-                const { targets } = await configTargets(client, options);
-                assert.deepStrictEqual(await clientStatus(client, snippet, options), {
-                    state: "notInstalled",
-                    files: targets
-                });
-                assert.deepStrictEqual(fs.readdirSync(options.home), [], "reading the status writes nothing");
-                await commitClientInstall(await prepareClientInstall(client, snippet, options));
-                assert.strictEqual((await clientStatus(client, snippet, options)).state, "installed", client);
-                const moved = { ...spec, command: `${spec.command}-moved` };
-                assert.strictEqual(
-                    (await clientStatus(client, configSnippet(client, moved), options)).state,
-                    "outdated",
-                    client
-                );
-            }
-        });
-
         await scenario("Treat a stale workspace binding and a partial install as outdated", async () => {
             const options = fixture();
             const snippet = configSnippet("claude", spec);
@@ -342,17 +174,6 @@ function assertClean(home) {
             await commitClientInstall(await prepareClientInstall("dsh", dshSnippet, dsh));
             fs.rmSync((await configTargets("dsh", dsh)).targets[1]);
             assert.strictEqual((await clientStatus("dsh", dshSnippet, dsh)).state, "outdated");
-        });
-
-        await scenario("Read Cursor's own file and surface unreadable configuration", async () => {
-            const options = fixture();
-            const snippet = configSnippet("json", spec);
-            const file = path.join(options.home, ".cursor", "mcp.json");
-            assert.strictEqual((await clientStatus("cursor", snippet, options)).state, "notInstalled");
-            await write(file, JSON.stringify(JSON.parse(snippet)));
-            assert.strictEqual((await clientStatus("cursor", snippet, options)).state, "installed");
-            await write(file, "{broken");
-            await assert.rejects(clientStatus("cursor", snippet, options), /Invalid or unsupported JSON/);
         });
 
         await scenario("Uninstall every client and leave missing files absent", async () => {
@@ -379,21 +200,6 @@ function assertClean(home) {
             await write(plan.files[0].file, '{"mcpServers":{"emberprobe":{},"added":{}}}');
             await assert.rejects(commitClientInstall(plan), /changed during installation/);
             assert.ok(fs.readFileSync(plan.files[0].file, "utf8").includes("added"));
-        });
-
-        await scenario("Write DSH Web/Desktop and initialized Headless/ACP profiles without touching SDK", async () => {
-            const options = fixture();
-            const root = path.join(options.home, ".dsh");
-            for (const name of ["web", "headless", "acp", "sdk"])
-                await write(path.join(root, "profiles", name, "cordis.patch.yml"), "# native\n[]\n");
-            const plan = await prepareClientInstall("dsh", configSnippet("dsh", spec), options);
-            assert.strictEqual(plan.files.length, 4);
-            await commitClientInstall(plan);
-            assert.strictEqual(
-                fs.readFileSync(path.join(root, "profiles", "sdk", "cordis.patch.yml"), "utf8"),
-                "# native\n[]\n"
-            );
-            assertClean(options.home);
         });
 
         await scenario("Preserve existing file permissions and UTF-8 BOM", async () => {

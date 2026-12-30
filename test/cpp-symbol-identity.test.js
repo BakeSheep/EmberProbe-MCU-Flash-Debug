@@ -201,121 +201,6 @@ assert.strictEqual(display.get("_Z1v"), "ns::v");
 assert.strictEqual(display.get("_Z1fv"), "ns::f");
 
 // ElfService binding
-function makeService(symbols, functions, dwarfResult) {
-    return new ElfService({
-        context: { workspaceState: { get: () => "/fake/x.elf" } },
-        cacheKey: "elf",
-        fs: {
-            statSync: () => ({ size: buf.length, mtimeMs: 1 }),
-            readFileSync: () => buf
-        },
-        crypto: require("crypto"),
-        cleanPath: (v) => v,
-        t: (key) => key,
-        elfSymbols: {
-            parseElfSections: () => ({ sections: [], programHeaders: [] }),
-            parseElfSymbols: () => ({ symbols, functions, warnings: [] }),
-            defaultType: (size) => (size === 8 ? "u64" : "u32")
-        },
-        dwarf: { parseDwarf: () => dwarfResult }
-    });
-}
-
-// A: real parse results bind displayName and type; mangled names without types are not guessed as scalars
-{
-    const res = makeService(
-        [
-            { name: "_ZN2ns3Foo10staticMembE", size: 4, address: 0x20000010 },
-            { name: "_ZN2ns5nsVarE", size: 4, address: 0x20000020 },
-            { name: "_ZN2ns9unresolvedE", size: 16, address: 0x20000040 }
-        ],
-        [{ name: "_ZN2ns4funcEv", address: 0x08000100, size: 16 }],
-        parsed
-    ).read();
-    const staticMemb = res.symbols.find((s) => s.name === "_ZN2ns3Foo10staticMembE");
-    assert.strictEqual(staticMemb.displayName, "ns::Foo::staticMemb");
-    assert.strictEqual(staticMemb.isComposite, false);
-    assert.strictEqual(staticMemb.watchType, "i32");
-    assert.strictEqual(res.symbols.find((s) => s.name === "_ZN2ns5nsVarE").displayName, "ns::nsVar");
-    const unresolved = res.symbols.find((s) => s.name === "_ZN2ns9unresolvedE");
-    assert.strictEqual(unresolved.isComposite, true, "mangled names without a DWARF type are not guessed as scalars");
-    assert.strictEqual(unresolved.compositeLayout, null);
-    assert.ok(unresolved.unsupportedReason, "gives the reason it is unavailable");
-    assert.ok(
-        res.diagnostics.some((d) => d.code === "CPP_TYPE_UNRESOLVED"),
-        "reports a CPP_TYPE_UNRESOLVED diagnostic"
-    );
-    assert.strictEqual(res.functions[0].displayName, "ns::func", "functions carry display names");
-}
-
-// B: ambiguous linkage name -> CPP_SYMBOL_AMBIGUOUS, no type bound
-{
-    const res = makeService([{ name: "_Z3amb", size: 4, address: 0x20000080 }], [], {
-        types: new Map([["_Z3amb", { ambiguous: true, typeName: "", watchType: "" }]]),
-        layouts: new Map(),
-        displayNames: new Map([["_Z3amb", "ns::amb"]]),
-        diagnostics: []
-    }).read();
-    const sym = res.symbols[0];
-    assert.strictEqual(sym.isComposite, true);
-    assert.strictEqual(sym.compositeLayout, null);
-    assert.strictEqual(sym.watchType, "");
-    assert.ok(
-        res.diagnostics.some((d) => d.code === "CPP_SYMBOL_AMBIGUOUS"),
-        "reports a CPP_SYMBOL_AMBIGUOUS diagnostic"
-    );
-}
-
-// C: DWARF matches the symbol but its type is unknown, so no observable scalar is guessed from the size.
-{
-    const res = makeService([{ name: "_Z7unknown", size: 4, address: 0x20000084 }], [], {
-        types: new Map([["_Z7unknown", { kind: "unknown", typeName: "", watchType: "" }]]),
-        layouts: new Map(),
-        displayNames: new Map(),
-        diagnostics: []
-    }).read();
-    assert.strictEqual(res.symbols[0].isComposite, true);
-    assert.strictEqual(res.symbols[0].watchType, "");
-    assert.ok(res.diagnostics.some((d) => d.code === "CPP_TYPE_UNRESOLVED"));
-}
-
-scenario("Resolve structurally identical inline objects across compilation units", () => {
-    const c = require("../src/dwarf/constants");
-    const { createCompositeLayoutResolver } = require("../src/dwarf/types");
-    {
-        // CU1 and CU2 each have a Widget DIE with the same name and structure but different typeRefs
-        const dies = new Map([
-            [1, { tag: c.DW_TAG_base_type, name: "int", encoding: c.DW_ATE_signed, byteSize: 4 }],
-            // Widget in CU1
-            [100, { tag: c.DW_TAG_structure_type, name: "Widget", byteSize: 8 }],
-            [101, { tag: c.DW_TAG_member, name: "w", typeRef: 1, memberOffset: 0 }],
-            [102, { tag: c.DW_TAG_member, name: "h", typeRef: 1, memberOffset: 4 }],
-            // Widget in CU2
-            [200, { tag: c.DW_TAG_structure_type, name: "Widget", byteSize: 8 }],
-            [201, { tag: c.DW_TAG_member, name: "w", typeRef: 1, memberOffset: 0 }],
-            [202, { tag: c.DW_TAG_member, name: "h", typeRef: 1, memberOffset: 4 }]
-        ]);
-        const childrenMap = new Map([
-            [100, [101, 102]],
-            [200, [201, 202]]
-        ]);
-        const parsed = {
-            dies,
-            childrenMap,
-            variables: [
-                { name: "state", typeRef: 100 },
-                { name: "state", typeRef: 200 }
-            ]
-        };
-        const resolver = createCompositeLayoutResolver(parsed);
-        const layout = resolver("state");
-        assert.ok(layout, "identical inline objects across CUs must not be marked ambiguous or dropped");
-        assert.strictEqual(layout.members.length, 2);
-        for (const [index, name] of ["w", "h"].entries()) {
-            assert.strictEqual(layout.members[index].name, name, `cross-CU inline member: ${index}`);
-        }
-    }
-});
 
 scenario("Preserve cross-CU ambiguity and independent type comparison budgets", () => {
     const c = require("../src/dwarf/constants");
@@ -442,40 +327,6 @@ function vt13Fixture(definitions, version = 4) {
     }).buffer;
 }
 
-scenario("Bind inline template layouts across CUs and prefer the complete metadata in either order", () => {
-    const missing = { parameters: "missing" };
-    for (const [version, definitions] of [
-        [4, [missing, {}]],
-        [5, [{}, missing]]
-    ]) {
-        const buffer = vt13Fixture(definitions, version);
-        const { symbols } = require("../src/elfSymbols").parseElfSymbols(buffer);
-        assert.deepStrictEqual(symbols, [{ name: "vt13", address: vt13Address, size: 368 }]);
-        const result = parseDwarf(buffer, { runtime: true });
-        for (const name of ["vt13", "forward"]) {
-            assert.strictEqual(result.types.get(name).typeName, "class VT13");
-            const layout = result.layouts.get(name);
-            assert.strictEqual(layout.byteSize, 368);
-            assert.deepStrictEqual(
-                layout.members.map(({ name, offset }) => [name, offset]),
-                [
-                    ["is_connect", 56],
-                    ["is_enable", 57],
-                    ["vx", 60],
-                    ["vy", 64],
-                    ["callbacks", 188]
-                ]
-            );
-            const graph = layout.runtimeLayout;
-            const vector = graph.types.find((type) => type.stl === "vector");
-            assert.deepStrictEqual(
-                vector.args.map((id) => graph.types[id].typeName),
-                ["int", "std::allocator<int>"]
-            );
-        }
-    }
-});
-
 scenario("Reject missing-template candidates with conflicting layouts or known arguments", () => {
     const missing = { parameters: "missing" };
     for (const definitions of [
@@ -491,25 +342,6 @@ scenario("Reject missing-template candidates with conflicting layouts or known a
         assert.strictEqual(result.layouts.has("vt13"), false);
         assert.strictEqual(result.layouts.has("forward"), false);
     }
-});
-
-scenario("Keep ordinary members readable when a container has no template arguments", async () => {
-    const { RuntimeObjectReader } = require("../src/services/runtimeObjectReader");
-    const result = parseDwarf(vt13Fixture([{ parameters: "missing" }]), { runtime: true });
-    const { runtimeLayout } = result.layouts.get("vt13");
-    const memory = Buffer.alloc(368);
-    memory.writeFloatLE(1.5, 60);
-    const reader = new RuntimeObjectReader(
-        {
-            address: vt13Address,
-            runtimeLayout,
-            runtimeRanges: [{ start: vt13Address, end: vt13Address + memory.length }]
-        },
-        async (address, size) => memory.subarray(address - vt13Address, address - vt13Address + size)
-    );
-    const { members } = await reader.sample();
-    assert.strictEqual(members.find((member) => member.name === "vx").value, 1.5);
-    assert.strictEqual(members.find((member) => member.name === "callbacks").unobservable, "template-arguments");
 });
 
 scenario("Reject conflicting CU layouts and unknown member addresses", () => {

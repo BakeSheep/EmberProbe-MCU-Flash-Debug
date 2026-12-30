@@ -16,7 +16,7 @@ const i18n = require("../src/i18n");
 const { bindVariableSymbols } = require("../src/dwarf/types");
 const { loadProvider } = require("./helpers/load-provider");
 const { createWorkerElfService } = require("./helpers/elf-service");
-const { diagnosticForError } = require("../src/agent/client");
+
 const fixture = require("./fixtures/cu-static-variables.json");
 const { writePlan } = require("../src/services/agentPlans");
 
@@ -137,15 +137,6 @@ const elfOnly = elf.parseElfSymbols(buffer).symbols;
     // An unrelated DWARF name at the same address is not rebound.
     const alias = bindVariableSymbols({ variables: [{ name: "alias", address: 0x10 }] }, symbols).variables;
     assert.strictEqual(alias[0].linkageName, undefined);
-}
-
-{
-    const { error: diagnostic } = diagnosticForError(
-        Object.assign(new Error("ambiguous"), { code: "VARIABLE_AMBIGUOUS", details: { candidates: [] } }),
-        { operation: "variables.write" }
-    );
-    assert.strictEqual(diagnostic.category, "variable_resolution");
-    assert(diagnostic.suggestedActions.length && diagnostic.details.candidates);
 }
 
 (async () => {

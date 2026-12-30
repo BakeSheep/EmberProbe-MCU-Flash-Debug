@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertColumn, assertFields } = require("./helpers/assertions");
 const { parseElfSymbols, parseElfSections, nearestFunction } = require("../src/elfSymbols");
 const { readElf32Header, EM_ARM, EM_RISCV, EM_XTENSA } = require("../src/elfFormat");
 const { buildElf32, buildElf64, buildStringTable } = require("./helpers/elf-fixture");
@@ -53,13 +54,9 @@ function buildElf() {
     const byName = new Map(sections.map((s) => [s.name, s]));
     const text = byName.get(".text");
     assert.ok(text, "should resolve section names via shstrtab");
-    assert.strictEqual(text.addr, 0x08000000);
-    assert.strictEqual(text.flags, 0x6);
-    assert.strictEqual(text.type, 1);
-    assert.strictEqual(text.size, 0x100);
+    assertFields(text, { addr: 0x08000000, flags: 0x6, type: 1, size: 0x100 });
     const data = byName.get(".data");
-    assert.strictEqual(data.addr, 0x20000000);
-    assert.strictEqual(data.flags, 0x3);
+    assertFields(data, { addr: 0x20000000, flags: 0x3 });
     const bss = byName.get(".bss");
     assert.strictEqual(bss.type, 8, ".bss is SHT_NOBITS");
     assert.strictEqual(bss.size, 0x20);
@@ -67,8 +64,7 @@ function buildElf() {
     assert.strictEqual(programHeaders.length, 2);
     assert.strictEqual(programHeaders[1].vaddr, 0x20000000);
     assert.strictEqual(programHeaders[1].paddr, 0x08000100, ".data LMA comes from p_paddr");
-    assert.strictEqual(programHeaders[1].filesz, 0x10);
-    assert.strictEqual(programHeaders[1].memsz, 0x30);
+    assertFields(programHeaders[1], { filesz: 0x10, memsz: 0x30 });
 
     // Flash/RAM totals (same rules as extension._analyzeElf)
     const SHF_WRITE = 1,
@@ -82,12 +78,10 @@ function buildElf() {
 
     // parseElfSymbols: function symbols (Thumb bit cleared, sorted by address)
     const { symbols, functions } = parseElfSymbols(elf);
-    assert.deepStrictEqual(
-        symbols.map((s) => s.name),
-        ["myGlobal"]
-    );
-    assert.deepStrictEqual(
-        functions.map((f) => f.name),
+    assertColumn(symbols, "name", ["myGlobal"]);
+    assertColumn(
+        functions,
+        "name",
         ["main", "uart_send", "main"],
         "same-name functions at distinct addresses must be preserved"
     );
@@ -174,10 +168,7 @@ function buildElf() {
         assert.strictEqual(readElf32Header(ch32v).machine, EM_RISCV);
         const rvParsed = parseElfSymbols(ch32v);
         assert.deepStrictEqual(rvParsed.warnings, []);
-        assert.deepStrictEqual(
-            rvParsed.symbols.map((symbol) => symbol.name),
-            ["g_ch32"]
-        );
+        assertColumn(rvParsed.symbols, "name", ["g_ch32"]);
         assert.deepStrictEqual(
             rvParsed.functions.map((fn) => [fn.name, fn.address]),
             [

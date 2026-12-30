@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields, throwsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { MAX_READ_BYTES, RttBuffer, utf8Boundary } = require("../src/rttBuffer");
 
@@ -38,8 +39,7 @@ scenario("old bytes are evicted and reported as dropped", () => {
     assert.deepStrictEqual(buffer.stats(), { generation: 0, start: 2, end: 10, bytes: 8, capacity: 8 });
     const read = buffer.read({ generation: 0, cursor: 0 });
     assert.strictEqual(read.data.toString(), "23456789");
-    assert.strictEqual(read.droppedBytes, 2);
-    assert.strictEqual(read.cursor, 2);
+    assertFields(read, { droppedBytes: 2, cursor: 2 });
     // A single chunk larger than the buffer keeps its tail
     buffer.append("abcdefghijkl");
     assert.strictEqual(buffer.read().data.toString(), "efghijkl");
@@ -53,8 +53,7 @@ scenario("cursors from another generation restart at the oldest byte", () => {
     const buffer = new RttBuffer({ maxBytes: 64, generation: 1 });
     buffer.append("after");
     const read = buffer.read({ generation: old.generation, cursor: old.nextCursor });
-    assert.strictEqual(read.generation, 1);
-    assert.strictEqual(read.reset, true);
+    assertFields(read, { generation: 1, reset: true });
     assert.strictEqual(read.data.toString(), "after");
     // A cursor beyond the end is also treated as stale
     assert.strictEqual(buffer.read({ generation: 1, cursor: 999 }).reset, true);
@@ -88,14 +87,10 @@ scenario("base64 reads keep exact bytes at the limit", () => {
     buffer.append("a温度");
     const read = buffer.read({ maxBytes: 3, encoding: "base64" });
     assert.deepStrictEqual(read.data, Buffer.from("a温度").subarray(0, 3));
-    assert.strictEqual(read.nextCursor, 3);
-    assert.strictEqual(read.more, true);
+    assertFields(read, { nextCursor: 3, more: true });
 });
 
 scenario("buffer size is validated", () => {
-    assert.throws(
-        () => new RttBuffer({ maxBytes: 0 }),
-        (error) => error.code === "RTT_INVALID_BUFFER"
-    );
+    throwsCode(() => new RttBuffer({ maxBytes: 0 }), "RTT_INVALID_BUFFER");
     assert.strictEqual(new RttBuffer().append(""), 0);
 });

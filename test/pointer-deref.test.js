@@ -3,6 +3,7 @@
 // pointers outside STL, never into void/function/incomplete targets, always read-only and
 // within the runtime address whitelist and read budget.
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const zlib = require("zlib");
 const dwarf = require("../src/dwarf");
 const elf = require("../src/elfSymbols");
@@ -57,18 +58,15 @@ const { writePlan } = require("../src/services/agentPlans");
             "member access through a pointer requires an explicit dereference"
         );
         const parent = pointerDerefEntry("motor.@base0.parent", motor);
-        assert.strictEqual(parent.name, "motor.@base0.parent.value");
-        assert.strictEqual(parent.derefPath, true);
+        assertFields(parent, { name: "motor.@base0.parent.value", derefPath: true });
         assert.strictEqual(parent.runtimeStaticPointers, true, "pointers inside the target are not chased");
-        assert.strictEqual(parent.isComposite, true);
-        assert.strictEqual(parent.displayName, "*motor.@base0.parent");
+        assertFields(parent, { isComposite: true, displayName: "*motor.@base0.parent" });
         const arrow = runtimeWatchEntry(
             "motor.@base0.parent->x",
             motor,
             memberPathSegments("motor.@base0.parent->x").segments
         );
-        assert.strictEqual(arrow.type, "i32");
-        assert.strictEqual(arrow.derefPath, true);
+        assertFields(arrow, { type: "i32", derefPath: true });
         for (const opaque of ["motor.@base0.userData", "motor.@base0.onClick", "fleet.handle"])
             assert.strictEqual(
                 pointerDerefEntry(opaque, symbol(opaque.split(".")[0])),
@@ -81,8 +79,7 @@ const { writePlan } = require("../src/services/agentPlans");
         assert.ok(["u8", "i8"].includes(label.type));
         assert.strictEqual(label.isComposite, false);
         const counter = pointerDerefEntry("counterPtr", symbol("counterPtr"));
-        assert.strictEqual(counter.type, "i32");
-        assert.strictEqual(counter.displayName, "*counterPtr");
+        assertFields(counter, { type: "i32", displayName: "*counterPtr" });
 
         // The host re-validates saved entries by name, independently of webview metadata.
         const normalized = normalizeWatchList(
@@ -94,10 +91,7 @@ const { writePlan } = require("../src/services/agentPlans");
             ],
             symbols
         );
-        assert.deepStrictEqual(
-            normalized.map((entry) => entry.name),
-            ["motor.@base0.parent.value", "counterPtr.value"]
-        );
+        assertColumn(normalized, "name", ["motor.@base0.parent.value", "counterPtr.value"]);
         assert.ok(normalized.every((entry) => entry.derefPath && entry.runtimeLayout));
 
         // Runtime reads: one level of target, nested pointers stay addresses, char strings preview.
@@ -147,10 +141,10 @@ const { writePlan } = require("../src/services/agentPlans");
         assert.ok(escaped.valueText.endsWith("…"), "an unterminated string is marked as truncated");
 
         write32(ram.start + offset("motor.@base0.parent"), 0);
-        await assert.rejects(new RuntimeObjectReader(item(parent), read).sample(), { code: "LIVE_NULL_POINTER" });
+        await rejectsCode(new RuntimeObjectReader(item(parent), read).sample(), "LIVE_NULL_POINTER");
         write32(ram.start + offset("motor.@base0.parent"), 0x40000000);
         reads.length = 0;
-        await assert.rejects(new RuntimeObjectReader(item(parent), read).sample(), { code: "LIVE_ADDRESS_NOT_RAM" });
+        await rejectsCode(new RuntimeObjectReader(item(parent), read).sample(), "LIVE_ADDRESS_NOT_RAM");
         assert.ok(!reads.some(([address]) => address >= 0x40000000), "MMIO targets are rejected before reading");
         write32(ram.start + offset("motor.@base0.label"), flash.end - 3);
         region(flash).write("abc", flash.end - flash.start - 3, "latin1");
@@ -185,8 +179,7 @@ const { writePlan } = require("../src/services/agentPlans");
                 toggle("motor.@base0.parent").click();
                 const added = saved().find((entry) => entry.name === "motor.@base0.parent.value");
                 assert.ok(added?.runtimeLayout, "expanding adds a runtime watch for the target");
-                assert.strictEqual(added.runtimeStaticPointers, true);
-                assert.strictEqual(added.derefPath, true);
+                assertFields(added, { runtimeStaticPointers: true, derefPath: true });
                 assert.strictEqual(saved().filter((entry) => entry.name === added.name).length, 1);
                 // The pointee is drawn below its pointer row, not as another watch card.
                 const host = view.document.querySelector('[data-path="motor.@base0.parent"]').nextElementSibling;
@@ -233,9 +226,9 @@ const { writePlan } = require("../src/services/agentPlans");
                 const [item] = writePlan([{ name, value: 1 }], () => provider.readElfSymbols()).items;
                 assert.strictEqual(item.address, motorLeaves.find((leaf) => leaf.path === name).address, name);
             }
-            assert.throws(
+            throwsCode(
                 () => writePlan([{ name: "motor.@base0.parent", value: 0 }], () => provider.readElfSymbols()),
-                { code: "WRITE_NOT_ALLOWED" },
+                "WRITE_NOT_ALLOWED",
                 "pointer storage stays read-only"
             );
         } finally {

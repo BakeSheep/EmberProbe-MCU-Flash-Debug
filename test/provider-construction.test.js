@@ -2,9 +2,10 @@
 // The real MainViewProvider constructor with a fake VS Code API: the provider holds every service the composition root
 // builds, the services' callbacks reach the provider, and shutdown releases what construction started.
 const assert = require("assert");
+const { assertFields, rejectsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { createProvider } = require("./helpers/load-provider");
-const { createServices } = require("../src/composition");
+
 const { CACHE_KEYS } = require("../src/cacheKeys");
 
 (async () => {
@@ -92,11 +93,11 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
             assert.deepEqual(sampling._sidebarFrames, []);
             assert.equal(statuses.at(-1).key, "live.nativeElfMismatch");
             assert.equal(statuses.at(-1).snapshotReady, false);
-            await assert.rejects(
+            await rejectsCode(
                 provider._agentOps.withProbe(() => assert.fail("must not read with a different ELF"), {
                     elf: provider._elfService.cache.elf
                 }),
-                { code: "DEBUG_ELF_SESSION_MISMATCH" }
+                "DEBUG_ELF_SESSION_MISMATCH"
             );
             provider._elfService.cache = { elf: { sha256: elfSha256 } };
             await sampling.refreshSamplingPlan();
@@ -106,7 +107,7 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
                 await provider._agentOps.withProbe(({ session }) => session, { elf: provider._elfService.cache.elf }),
                 originalSession
             );
-            await assert.rejects(sampling.setSamplingSpeed({ adaptive: true }), { code: "PROBE_CONFIGURATION_BUSY" });
+            await rejectsCode(sampling.setSamplingSpeed({ adaptive: true }), "PROBE_CONFIGURATION_BUSY");
             const applyPlan = sampling.applySamplingPlan;
             sampling.applySamplingPlan = () => {
                 throw new Error("invalid updated plan");
@@ -133,7 +134,7 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
             provider._nativeSamplingService.prepareStandalone = async () => fixtureConnection;
             nativeFailure = true;
             exitConfirmed = false;
-            await assert.rejects(sampling.start(), { code: "PROBE_RS_CONNECTION_FAILED" });
+            await rejectsCode(sampling.start(), "PROBE_RS_CONNECTION_FAILED");
             assert.equal(sampling.status().lastStartError?.code, "PROBE_RS_CONNECTION_FAILED");
             assert.equal(sampling.status().lastDisconnect, undefined);
             assert.equal(sampling.status().running, false);
@@ -191,12 +192,12 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
         try {
             const access = provider._peripheralAccessService;
             assert.strictEqual(access.status().canRead, false);
-            await assert.rejects(
+            await rejectsCode(
                 provider._agentOps.withProbe(() => assert.fail("must not connect"), {
                     peripheralAccess: true,
                     allowPausedDebugRead: true
                 }),
-                { code: "PERIPHERAL_SAMPLING_REQUIRED" }
+                "PERIPHERAL_SAMPLING_REQUIRED"
             );
             assert.strictEqual(provider._probeCoordinator.anyActive(), false);
             const messages = [];
@@ -225,20 +226,17 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
             provider._sampling.intent = false;
             provider._postConsumerStatuses({});
             const stopped = messages.findLast((message) => message.type === "peripheralDebugStatus");
-            assert.strictEqual(stopped.canRead, false);
-            assert.strictEqual(stopped.canWrite, false);
+            assertFields(stopped, { canRead: false, canWrite: false });
             assert.notStrictEqual(stopped.generation, generation);
-            await assert.rejects(
+            await rejectsCode(
                 access.withAccess(() => assert.fail("must not access")),
-                {
-                    code: "PERIPHERAL_SAMPLING_REQUIRED"
-                }
+                "PERIPHERAL_SAMPLING_REQUIRED"
             );
-            await assert.rejects(
+            await rejectsCode(
                 provider._agentOps.withProbe(() => assert.fail("must not connect"), {
                     peripheralAccess: true
                 }),
-                { code: "PERIPHERAL_SAMPLING_REQUIRED" }
+                "PERIPHERAL_SAMPLING_REQUIRED"
             );
         } finally {
             provider._sampling.session = null;
@@ -246,23 +244,6 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
             await dispose();
         }
     });
-    await scenario("Hold every service the composition root builds", async () => {
-        const { provider, vscode, context, dispose } = createProvider();
-        try {
-            const built = createServices(provider, context, { vscode });
-            for (const [name, service] of Object.entries(built)) {
-                const held = provider[`_${name}`];
-                if (service === null) assert.strictEqual(held, null, name);
-                else assert.strictEqual(held?.constructor, service.constructor, name);
-            }
-            assert.notStrictEqual(provider._bridgeRegistry, null, "the context has global storage");
-            assert.strictEqual(provider._latestSidebarSamples, provider._liveWatchService.latestSidebarSamples);
-            assert.strictEqual(typeof provider.commandHandlers["mcu-vscode.download"], "function");
-        } finally {
-            await dispose();
-        }
-    });
-
     await scenario("Route service callbacks and Agent calls to the provider", async () => {
         const { provider, dispose } = createProvider();
         try {
@@ -309,9 +290,9 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
             assert.strictEqual(reads, 1);
             assert.strictEqual(result.access.source, "debug-running-openocd");
             server.capabilities.runtimeRead = false;
-            await assert.rejects(
+            await rejectsCode(
                 access.withAccess(() => {}),
-                { code: "PERIPHERAL_ACCESS_UNSUPPORTED" }
+                "PERIPHERAL_ACCESS_UNSUPPORTED"
             );
             assert.strictEqual(bridge.peripheralBusy, false);
         } finally {

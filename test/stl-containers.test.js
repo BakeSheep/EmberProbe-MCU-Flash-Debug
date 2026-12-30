@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertColumn } = require("./helpers/assertions");
 const { EmberDebugSession } = require("../src/debug/session");
 const { StlMi } = require("./fixtures/stl-mi");
 
@@ -49,10 +50,7 @@ function pointer(bytes, offset, value, width) {
                 mi.allocation(0x20001000 + index * 256, block);
             }
             const root = await evaluate(name);
-            assert.deepStrictEqual(
-                (await expand(root)).map((item) => item.value),
-                ["10", "11", "12"]
-            );
+            assertColumn(await expand(root), "value", ["10", "11", "12"]);
             assert.strictEqual((await expand(root, { start: 2, count: 1 }))[0].value, "12");
             const context = session.variableStore.stl.context();
             context.deadline = Date.now() - 1;
@@ -100,10 +98,7 @@ function pointer(bytes, offset, value, width) {
         }
         const root = await evaluate("deque");
         assert.strictEqual(root.indexedVariables, 5);
-        assert.deepStrictEqual(
-            (await expand(root)).map((item) => item.value),
-            ["1", "2", "3", "4", "5"]
-        );
+        assertColumn(await expand(root), "value", ["1", "2", "3", "4", "5"]);
     }
     const weak = setup(4);
     const field = weak.mi.item("weak._M_ptr", "int*", "0x20001000");
@@ -171,16 +166,10 @@ function pointer(bytes, offset, value, width) {
             assert.strictEqual(items.length, 2, kind);
             if (map) {
                 const pair = await expand(items[0]);
-                assert.deepStrictEqual(
-                    pair.map((item) => item.value),
-                    ["1", "11"]
-                );
+                assertColumn(pair, "value", ["1", "11"]);
                 assert(pair[0].presentationHint.attributes.includes("readOnly"));
             } else {
-                assert.deepStrictEqual(
-                    items.map((item) => item.value),
-                    ["1", "2"]
-                );
+                assertColumn(items, "value", ["1", "2"]);
                 assert(items.every((item) => item.presentationHint.attributes.includes("readOnly")));
             }
         }

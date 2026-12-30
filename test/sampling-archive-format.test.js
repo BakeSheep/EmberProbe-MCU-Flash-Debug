@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { rejectsCode, throwsCode } = require("./helpers/assertions");
 const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
@@ -363,7 +364,7 @@ async function main() {
         );
         assert.deepStrictEqual((await collect(file, { start: -1 })).rows, []);
         assert.deepStrictEqual((await collect(file, { start: 999999 })).rows, []);
-        await assert.rejects(collect(path.join(dir, "missing")), { code: "ENOENT" });
+        await rejectsCode(collect(path.join(dir, "missing")), "ENOENT");
 
         const badEncoder = new ArchiveEncoder();
         for (const row of [
@@ -377,17 +378,14 @@ async function main() {
         const full = new ArchiveEncoder();
         const values = Array.from({ length: 65535 }, (_, i) => ({ key: String(i), text: null }));
         full.encodeRow({ t: 1, values });
-        assert.throws(() => full.encodeRow({ t: 2, values: [{ key: "overflow", text: null }] }), {
-            code: "SAMPLING_ARCHIVE_DICTIONARY_FULL"
-        });
-        assert.throws(() => full.encodeRow({ t: 2, values: [...values, values[0]] }), {
-            code: "SAMPLING_ARCHIVE_DICTIONARY_FULL"
-        });
+        throwsCode(
+            () => full.encodeRow({ t: 2, values: [{ key: "overflow", text: null }] }),
+            "SAMPLING_ARCHIVE_DICTIONARY_FULL"
+        );
+        throwsCode(() => full.encodeRow({ t: 2, values: [...values, values[0]] }), "SAMPLING_ARCHIVE_DICTIONARY_FULL");
         const scopes = new ArchiveEncoder();
         for (let i = 0; i < 65535; i++) scopes.encodeRow({ t: i, scope: String(i), values: [] });
-        assert.throws(() => scopes.encodeRow({ t: 1, scope: "overflow", values: [] }), {
-            code: "SAMPLING_ARCHIVE_DICTIONARY_FULL"
-        });
+        throwsCode(() => scopes.encodeRow({ t: 1, scope: "overflow", values: [] }), "SAMPLING_ARCHIVE_DICTIONARY_FULL");
         console.log("Binary archive kinds, dictionaries, seek, streaming, corrupt tails and limits passed");
     } finally {
         await fs.rm(dir, { recursive: true, force: true });

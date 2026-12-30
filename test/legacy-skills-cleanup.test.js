@@ -5,7 +5,7 @@ const fs = require("fs/promises");
 const path = require("path");
 const { LegacySkillsCleanup, CLEANUP_COMMAND } = require("../src/services/legacySkillsCleanup");
 const { NoticeService } = require("../src/services/noticeService");
-const { createFixture } = require("./helpers/service-fixture");
+const { createFixture, withService } = require("./helpers/service-fixture");
 const { loadModule } = require("./helpers/load-module");
 const { scenario } = require("./helpers/scenario");
 
@@ -106,8 +106,7 @@ function setup(roots, { visible = true, approve = async () => false } = {}) {
     });
 
     await scenario("Offer a native action while hidden and leave files in place after cancellation", async () => {
-        const fixture = createFixture();
-        try {
+        await withService(async (fixture) => {
             const directory = await install(fixture.temp, "mcu-chip-info");
             const { service, warnings, vscode } = setup([fixture.temp], { visible: false });
             const show = vscode.window.showWarningMessage;
@@ -127,14 +126,11 @@ function setup(roots, { visible = true, approve = async () => false } = {}) {
             assert.ok((await fs.lstat(directory)).isDirectory());
             await service.refresh();
             assert.strictEqual(warnings.length, 2, "refreshing the same paths keeps one startup notification");
-        } finally {
-            fixture.dispose();
-        }
+        });
     });
 
     await scenario("Skip linked paths and anything replaced during confirmation", async () => {
-        const fixture = createFixture();
-        try {
+        await withService(async (fixture) => {
             const root = path.join(fixture.temp, "workspace");
             const external = path.join(fixture.temp, "external");
             const expected = await install(root, "mcu-variables");
@@ -177,14 +173,11 @@ function setup(roots, { visible = true, approve = async () => false } = {}) {
             assert.ok(messages.some(({ type, id }) => type === "noticeClear" && id === "legacySkillsRemovalFailed"));
             await assert.rejects(fs.lstat(expected), { code: "ENOENT" });
             assert.ok((await fs.lstat(`${expected}-renamed`)).isDirectory());
-        } finally {
-            fixture.dispose();
-        }
+        });
     });
 
     await scenario("Recognize an unmarked historical copy with Windows line endings", async () => {
-        const fixture = createFixture();
-        try {
+        await withService(async (fixture) => {
             const text = "---\nname: mcu-download\n---\n";
             const hash = crypto
                 .createHash("sha1")
@@ -202,9 +195,7 @@ function setup(roots, { visible = true, approve = async () => false } = {}) {
             assert.strictEqual(messages[0].id, CLEANUP_COMMAND);
             assert.strictEqual(await cleanup.remove(), true);
             await assert.rejects(fs.lstat(file), { code: "ENOENT" });
-        } finally {
-            fixture.dispose();
-        }
+        });
     });
 })().catch((error) => {
     console.error(error);

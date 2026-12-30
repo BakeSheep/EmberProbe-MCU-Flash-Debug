@@ -7,7 +7,7 @@ const { RuntimeObjectReader } = require("../src/services/runtimeObjectReader");
 const { RuntimeSampleHold, HOLD_MS, HOLD_FAILURES } = require("../src/services/runtimeSampleHold");
 const { getModernWebviewContent } = require("../src/modernView");
 const { loadProvider } = require("./helpers/load-provider");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 
 const base = 0x20000000;
 const types = [
@@ -210,8 +210,7 @@ const sample = (item, read) =>
         "the chart's pointer switch does not widen sidebar reads"
     );
 
-    const view = render(getModernWebviewContent({}, "en"));
-    try {
+    await withView(getModernWebviewContent({}, "en"), async (view) => {
         const sent = () => view.messages.filter((message) => message.type === "saveRuntimeExpansions");
         assert.strictEqual(sent().length, 0, "nothing is sent before the host's list");
         view.send({ type: "sidebarWatchList", items: [symbol] });
@@ -249,9 +248,7 @@ const sample = (item, read) =>
         assert.ok(card.textContent.includes("marker"), "an unread scalar keeps its row");
         assert.ok(!/\b(null|NaN|undefined)\b/.test(card.textContent), card.textContent);
         view.assertHealthy();
-    } finally {
-        view.close();
-    }
+    });
 
     console.log("Runtime sample stability tests passed");
 })().catch((error) => {

@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, rejectsCode } = require("./helpers/assertions");
 const { AgentDataBreakpoints } = require("../src/services/agentDataBreakpoints");
 const { SidebarDataBreakpoints } = require("../src/services/sidebarDataBreakpoints");
 const { scenario } = require("./helpers/scenario");
@@ -97,10 +98,7 @@ function fixture() {
             access: "readWrite",
             condition: "counter > 3"
         });
-        assert.deepStrictEqual(
-            calls.map((call) => call.action),
-            ["info", "add"]
-        );
+        assertColumn(calls, "action", ["info", "add"]);
         assert.strictEqual(calls[1].dataId, "storage:counter");
         assert.deepStrictEqual(added.entries, [
             {
@@ -135,13 +133,8 @@ function fixture() {
         const enabled = await service.update({ type: "data", action: "enable", id: "2" });
         assert.strictEqual(enabled.entries.find((entry) => entry.id === "2").enabled, true);
         const removed = await service.update({ type: "data", action: "remove", id: "1" });
-        assert.deepStrictEqual(
-            removed.entries.map((entry) => entry.id),
-            ["2"]
-        );
-        await assert.rejects(service.update({ type: "data", action: "remove", id: "9" }), {
-            code: "BREAKPOINT_NOT_FOUND"
-        });
+        assertColumn(removed.entries, "id", ["2"]);
+        await rejectsCode(service.update({ type: "data", action: "remove", id: "9" }), "BREAKPOINT_NOT_FOUND");
     });
 
     await scenario("data breakpoint parameters and variables are validated before reaching the adapter", async () => {
@@ -160,12 +153,14 @@ function fixture() {
             await assert.rejects(service.update(params), (error) =>
                 ["INVALID_PARAMS", "INVALID_BREAKPOINT_ACTION"].includes(error.code)
             );
-        await assert.rejects(service.update({ type: "data", action: "add", variable: "large" }), {
-            code: "DATA_BREAKPOINT_UNSUPPORTED"
-        });
-        await assert.rejects(service.update({ type: "data", action: "add", variable: "missing" }), {
-            code: "DATA_BREAKPOINT_UNSUPPORTED"
-        });
+        await rejectsCode(
+            service.update({ type: "data", action: "add", variable: "large" }),
+            "DATA_BREAKPOINT_UNSUPPORTED"
+        );
+        await rejectsCode(
+            service.update({ type: "data", action: "add", variable: "missing" }),
+            "DATA_BREAKPOINT_UNSUPPORTED"
+        );
         assert.deepStrictEqual(calls, []);
         await assert.rejects(service.update({ type: "data", action: "add", variable: "unaligned" }), (error) => {
             assert.strictEqual(error.code, "DATA_BREAKPOINT_UNAVAILABLE");
@@ -177,23 +172,20 @@ function fixture() {
     await scenario("changes need a paused built-in session and stop when the debugger state moves", async () => {
         const { bridge, session, service } = fixture();
         bridge.paused = false;
-        await assert.rejects(service.update({ type: "data", action: "add", variable: "counter" }), {
-            code: "TARGET_NOT_PAUSED"
-        });
+        await rejectsCode(service.update({ type: "data", action: "add", variable: "counter" }), "TARGET_NOT_PAUSED");
         bridge.paused = true;
         session.type = "cortex-debug";
-        await assert.rejects(service.update({ type: "data", action: "add", variable: "counter" }), {
-            code: "DATA_BREAKPOINT_SESSION_UNSUPPORTED"
-        });
+        await rejectsCode(
+            service.update({ type: "data", action: "add", variable: "counter" }),
+            "DATA_BREAKPOINT_SESSION_UNSUPPORTED"
+        );
         assert.deepStrictEqual(await service.list(), { available: false, paused: false, entries: [] });
         session.type = "emberprobe";
         // A resume between resolving storage and arming it must not arm a stale watchpoint.
         session.hook = (args) => {
             if (args.action === "info") bridge.stopEpoch++;
         };
-        await assert.rejects(service.update({ type: "data", action: "add", variable: "counter" }), {
-            code: "DEBUG_STATE_CHANGED"
-        });
+        await rejectsCode(service.update({ type: "data", action: "add", variable: "counter" }), "DEBUG_STATE_CHANGED");
         assert.deepStrictEqual(session.entries, []);
         session.hook = null;
         session.fail = "no free hardware watchpoint";
@@ -208,9 +200,7 @@ function fixture() {
         assert.match(listed.error, /hardware watchpoint/);
         bridge.activeSession = null;
         assert.deepStrictEqual(await service.list(), { available: false, paused: false, entries: [] });
-        await assert.rejects(service.update({ type: "data", action: "remove", id: "1" }), {
-            code: "DEBUG_SESSION_NOT_ACTIVE"
-        });
+        await rejectsCode(service.update({ type: "data", action: "remove", id: "1" }), "DEBUG_SESSION_NOT_ACTIVE");
     });
 
     console.log("Agent data breakpoint tests passed");

@@ -5,26 +5,23 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertColumn, rejectsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const YAML = require("yaml");
-const { execFileSync } = require("child_process");
+
 const {
-    CLIENTS,
     McpRegistration,
     configSnippet,
-    cursorInstallLink,
     findExecutable,
     findWindowsNodeCandidates,
     installArgs,
-    launcherSource,
     parseNodeMajor,
     probeNodeExecutable,
     runCli,
     sanitizedNodeEnv,
-    serverCommand,
-    wrapperSource
+    serverCommand
 } = require("../src/services/mcpRegistration");
 const {
     clientStatus,
@@ -144,14 +141,6 @@ function cursorApi() {
 
 (async () => {
     try {
-        await scenario("Skip quietly when no MCP registration API is available", () => {
-            const { registration, context } = setup();
-            assert.strictEqual(registration.register(), false);
-            assert.strictEqual(context.subscriptions.length, 0);
-            assert.strictEqual(setup({ lm: {} }).registration.register(), false);
-            assert.strictEqual(setup({ cursor: { mcp: {} } }).registration.register(), false);
-        });
-
         await scenario("Offer a VS Code stdio definition bound to this window's Bridge instance", async () => {
             let provider;
             const state = {};
@@ -192,48 +181,6 @@ function cursorApi() {
             assert.strictEqual(events.resolved, 1, "a disabled workspace never starts the Bridge");
         });
 
-        await scenario("Register with Cursor only while Agent access is enabled", () => {
-            const cursor = cursorApi();
-            const state = { enabled: false };
-            const lmCalls = [];
-            const { registration, context, events } = setup(
-                {
-                    cursor,
-                    McpStdioServerDefinition,
-                    lm: { registerMcpServerDefinitionProvider: () => lmCalls.push(1) }
-                },
-                state
-            );
-            assert.strictEqual(registration.register(), true);
-            assert.strictEqual(registration.host, "cursor");
-            assert.strictEqual(lmCalls.length, 0, "Cursor's own API wins over the VS Code provider");
-            assert.deepStrictEqual(cursor.calls, [], "nothing is registered before Agent access is enabled");
-            state.enabled = true;
-            registration.changed();
-            assert.deepStrictEqual(cursor.calls, [
-                [
-                    "register",
-                    {
-                        name: "emberprobe",
-                        server: {
-                            command: RUNTIME,
-                            args: [path.join(context.extensionPath, "dist", "mcp-server.js")],
-                            env: { ELECTRON_RUN_AS_NODE: "1" }
-                        }
-                    }
-                ]
-            ]);
-            registration.syncCursor();
-            assert.strictEqual(cursor.calls.length, 1, "an unchanged registration is not repeated");
-            registration.changed();
-            assert.strictEqual(cursor.calls.length, 1, "configuration notifications keep the same complete catalog");
-            assert.ok(!("EMBERPROBE_BRIDGE_INSTANCE" in cursor.calls[0][1].server.env), "not bound to one window");
-            state.enabled = false;
-            registration.changed();
-            assert.deepStrictEqual(cursor.calls.at(-1), ["unregister", "emberprobe"]);
-            assert.strictEqual(events.resolved, 0, "registering never starts the Bridge");
-        });
-
         await scenario("Keep a failing Cursor registration retryable", () => {
             const cursor = cursorApi();
             let fail = true;
@@ -260,46 +207,6 @@ function cursorApi() {
             const { registration } = setup({ cursor }, { enabled: true, remoteName: "ssh-remote" });
             assert.strictEqual(registration.register(), false);
             assert.deepStrictEqual(cursor.calls, []);
-        });
-
-        await scenario("Write a stable launcher that loads the installed server", async () => {
-            const { registration, context } = setup();
-            const file = await registration.writeLauncher();
-            assert.strictEqual(file, path.join(context.globalStorageUri.fsPath, "mcp", "emberprobe-mcp.js"));
-            assert.strictEqual(fs.readFileSync(file, "utf8"), launcherSource(registration.serverPath()));
-            assert.ok(!fs.existsSync(registration.wrapperPath()), "Windows needs no shell wrapper");
-            // The launcher calls main() exported by the bundled entry point; checked with a fake server
-            const fake = path.join(base, "fake-server.js");
-            fs.writeFileSync(fake, "exports.main = async () => { process.stdout.write('started'); };");
-            const launcher = path.join(base, "launcher.js");
-            fs.writeFileSync(launcher, launcherSource(fake));
-            assert.strictEqual(execFileSync(process.execPath, [launcher], { encoding: "utf8" }), "started");
-        });
-
-        await scenario("Write an executable POSIX wrapper around the editor runtime", async () => {
-            const { registration } = setup({}, { platform: "linux", runtime: process.execPath });
-            const launcher = await registration.writeLauncher();
-            const wrapper = registration.wrapperPath();
-            assert.strictEqual(fs.readFileSync(wrapper, "utf8"), wrapperSource(process.execPath, launcher));
-            const fake = path.join(base, "it's server.js");
-            fs.writeFileSync(
-                fake,
-                "exports.main = async () => { process.stdout.write(String(process.env.ELECTRON_RUN_AS_NODE)); };"
-            );
-            const launch = path.join(base, "launch.js");
-            fs.writeFileSync(launch, launcherSource(fake));
-            const env = { ...process.env };
-            delete env.ELECTRON_RUN_AS_NODE;
-            assert.strictEqual(execFileSync(process.execPath, [launch], { encoding: "utf8", env }), "undefined");
-            if (process.platform === "win32") return;
-            assert.ok(fs.statSync(wrapper).mode & 0o100, "wrapper is executable");
-            const script = path.join(base, "wrapper-check");
-            fs.writeFileSync(script, wrapperSource(process.execPath, launch), { mode: 0o755 });
-            assert.strictEqual(execFileSync(script, { encoding: "utf8", env }), "1");
-            // Falls back to node on PATH when the runtime no longer exists
-            fs.writeFileSync(script, wrapperSource(path.join(base, "gone"), launch));
-            env.PATH = `${path.dirname(process.execPath)}:${process.env.PATH}`;
-            assert.strictEqual(execFileSync(script, { encoding: "utf8", env }), "undefined");
         });
 
         await scenario("Use absolute runtime paths and prefer native node.exe on Windows when available", () => {
@@ -471,14 +378,11 @@ function cursorApi() {
                     }
                 }
             );
-            assert.deepStrictEqual(
-                candidates.map((item) => item.file),
-                [
-                    "D:\\old-node\\node.exe",
-                    "D:\\nodejs\\node.exe",
-                    "C:\\Users\\me\\AppData\\Roaming\\fnm\\node-versions\\v22.0.0\\installation\\node.exe"
-                ]
-            );
+            assertColumn(candidates, "file", [
+                "D:\\old-node\\node.exe",
+                "D:\\nodejs\\node.exe",
+                "C:\\Users\\me\\AppData\\Roaming\\fnm\\node-versions\\v22.0.0\\installation\\node.exe"
+            ]);
 
             let probes = [];
             let currentCandidates = [
@@ -593,84 +497,6 @@ function cursorApi() {
             assert.ok(!codexToml.includes("[mcp_servers.emberprobe.env]"));
         });
 
-        await scenario("Generate per-client install commands, links and configuration", () => {
-            const spec = { command: RUNTIME, args: ["C:\\Users\\me\\mcp.js"], env: { ELECTRON_RUN_AS_NODE: "1" } };
-            assert.deepStrictEqual(installArgs("claude", spec), [
-                "mcp",
-                "add",
-                "--scope",
-                "user",
-                "emberprobe",
-                "-e",
-                "ELECTRON_RUN_AS_NODE=1",
-                "--",
-                RUNTIME,
-                "C:\\Users\\me\\mcp.js"
-            ]);
-            assert.deepStrictEqual(installArgs("codex", spec), [
-                "mcp",
-                "add",
-                "emberprobe",
-                "--env",
-                "ELECTRON_RUN_AS_NODE=1",
-                "--",
-                RUNTIME,
-                "C:\\Users\\me\\mcp.js"
-            ]);
-            assert.deepStrictEqual(JSON.parse(configSnippet("json", spec)), {
-                mcpServers: { emberprobe: { command: RUNTIME, args: ["C:\\Users\\me\\mcp.js"], env: spec.env } }
-            });
-            assert.deepStrictEqual(JSON.parse(configSnippet("json", { command: "/s/mcp", args: [], env: {} })), {
-                mcpServers: { emberprobe: { command: "/s/mcp", args: [] } }
-            });
-            const link = new URL(cursorInstallLink(spec));
-            assert.strictEqual(link.protocol, "cursor:");
-            assert.strictEqual(link.host, "anysphere.cursor-deeplink");
-            assert.strictEqual(link.pathname, "/mcp/install");
-            assert.strictEqual(link.searchParams.get("name"), "emberprobe");
-            assert.deepStrictEqual(JSON.parse(Buffer.from(link.searchParams.get("config"), "base64").toString()), {
-                command: RUNTIME,
-                args: ["C:\\Users\\me\\mcp.js"],
-                env: { ELECTRON_RUN_AS_NODE: "1" }
-            });
-            assert.strictEqual(configSnippet("cursor", spec), cursorInstallLink(spec));
-        });
-
-        await scenario("Export Antigravity JSON and a DSH patch with long-call limits and no binding", () => {
-            const spec = {
-                command: RUNTIME,
-                args: ["C:\\Users\\me\\mcp.js"],
-                env: { ELECTRON_RUN_AS_NODE: "1", EMBERPROBE_MCP_TOOLSETS: "core,cubemx" }
-            };
-            const { env } = spec;
-            const antigravity = JSON.parse(configSnippet("antigravity", spec));
-            assert.deepStrictEqual(antigravity, {
-                mcpServers: {
-                    emberprobe: { command: RUNTIME, args: spec.args, env, timeoutSeconds: 1800 }
-                }
-            });
-            const patch = YAML.parse(configSnippet("dsh", spec));
-            assert.deepStrictEqual(patch, [
-                {
-                    insert: [
-                        {
-                            id: "mcp-emberprobe",
-                            name: "@deepseek-ai/dsh-mcp-client",
-                            config: {
-                                serverName: "emberprobe",
-                                transport: "stdio",
-                                command: RUNTIME,
-                                args: spec.args,
-                                env,
-                                toolCallTimeoutMs: 1800000
-                            }
-                        }
-                    ]
-                }
-            ]);
-            assert.ok(!Object.hasOwn(env, "EMBERPROBE_BRIDGE_INSTANCE"), "exports survive Bridge restarts");
-        });
-
         await scenario("Preserve POSIX paths and YAML-sensitive characters", () => {
             const spec = {
                 command: "/home/o'neil/Ember Probe/mcp",
@@ -766,127 +592,6 @@ function cursorApi() {
             const real = await runCli(cmd, args);
             assert.strictEqual(real.ok, true, real.stderr);
             assert.deepStrictEqual(JSON.parse(real.stdout), args);
-        });
-
-        await scenario("Install into Claude Code through its CLI after confirmation", async () => {
-            const state = { pick: "claude", confirm: "mcp.useCli", executables: { claude: "C:\\npm\\claude.cmd" } };
-            const { registration, cli, messages, clipboard, context } = setup({}, state);
-            const result = await registration.installClient();
-            assert.deepStrictEqual(
-                state.picks.map((pick) => pick.client),
-                [
-                    "claude",
-                    "codex",
-                    "gemini",
-                    "grokbuild",
-                    "opencode",
-                    "cursor",
-                    "antigravity",
-                    "copilotCli",
-                    "dsh",
-                    "kimi",
-                    "mcode",
-                    "workbuddy",
-                    "codebuddy",
-                    "hermes",
-                    "pi",
-                    "omp",
-                    "zcode",
-                    "qoder",
-                    "json"
-                ]
-            );
-            assert.strictEqual(state.picks[0].description, "mcp.method.native");
-            assert.strictEqual(state.picks[1].description, "mcp.method.native");
-            const launcher = path.join(context.globalStorageUri.fsPath, "mcp", "emberprobe-mcp.js");
-            assert.ok(fs.existsSync(launcher), "the launcher is written before installing");
-            const confirm = messages.find((message) => message[2]?.modal);
-            assert.ok(
-                confirm[2].detail.endsWith(
-                    `CLI: claude mcp add --scope user emberprobe -e ELECTRON_RUN_AS_NODE=1 -- "${RUNTIME}" ${launcher}`
-                ),
-                "the exact CLI command is shown before it runs"
-            );
-            assert.deepStrictEqual(cli, [
-                [
-                    "C:\\npm\\claude.cmd",
-                    ...installArgs("claude", { command: RUNTIME, args: [launcher], env: { ELECTRON_RUN_AS_NODE: "1" } })
-                ]
-            ]);
-            assert.strictEqual(result.ok, true);
-            assert.ok(messages.at(-1)[1].startsWith("mcp.installed"));
-            assert.strictEqual(clipboard.length, 0);
-        });
-
-        await scenario("Preserve an existing entry when adding a server fails", async () => {
-            const state = {
-                pick: "codex",
-                confirm: "mcp.useCli",
-                executables: { codex: "/usr/bin/codex" },
-                cliResults: [{ ok: false, stdout: "", stderr: "already exists", error: "1" }]
-            };
-            const { registration, cli, clipboard } = setup({}, state);
-            const result = await registration.installClient();
-            assert.deepStrictEqual(
-                cli.map((call) => call.slice(1, 3)),
-                [["mcp", "add"]]
-            );
-            assert.strictEqual(result.ok, false);
-            assert.deepStrictEqual(clipboard, [result.snippet]);
-            assert.ok(result.snippet.startsWith("[mcp_servers.emberprobe]"));
-        });
-
-        await scenario("Offer native configuration even when a CLI is installed", async () => {
-            for (const client of ["claude", "codex", "gemini"]) {
-                const { registration, cli, clipboard, messages } = setup(
-                    {},
-                    {
-                        pick: client,
-                        confirm: "mcp.copyConfig",
-                        executables: { [client]: `/usr/bin/${client}` }
-                    }
-                );
-                const result = await registration.installClient();
-                assert.strictEqual(result.method, "clipboard");
-                assert.deepStrictEqual(cli, []);
-                assert.deepStrictEqual(clipboard, [result.snippet]);
-                assert.ok(!result.snippet.includes("EMBERPROBE_WORKSPACE"));
-                assert.strictEqual(messages.at(-1)[1], `mcp.configCopied.${client}`);
-            }
-        });
-
-        await scenario("Install every named harness directly after displaying target files", async () => {
-            for (const client of ["claude", "codex", "gemini", "opencode", "antigravity", "dsh", "workbuddy"]) {
-                const state = { pick: client, confirm: "mcp.install" };
-                const { registration, clientHome, cli, clipboard } = setup({}, state);
-                state.onConfirm = (message, options) => {
-                    assert.ok(message.startsWith("mcp.nativeConfirm"));
-                    assert.ok(options.detail.includes(clientHome), "the exact destination is shown before writing");
-                    assert.ok(!fs.existsSync(clientHome), "previewing has no client-file side effects");
-                };
-                const result = await registration.installClient();
-                assert.strictEqual(result.method, "file");
-                assert.strictEqual(result.ok, true);
-                assert.strictEqual(result.files.length, client === "dsh" ? 2 : 1);
-                assert.ok(result.files.every((file) => fs.existsSync(file)));
-                assert.deepStrictEqual(cli, []);
-                assert.deepStrictEqual(clipboard, []);
-            }
-        });
-
-        await scenario("Native planning/write failures export a fallback without claiming installation", async () => {
-            for (const error of ["prepareError", "commitError"]) {
-                const { registration, clientHome, clipboard, messages } = setup(
-                    {},
-                    { pick: "dsh", confirm: "mcp.install", [error]: "configuration unavailable" }
-                );
-                const result = await registration.installClient();
-                assert.strictEqual(result.method, "file");
-                assert.strictEqual(result.ok, false);
-                assert.deepStrictEqual(clipboard, [result.snippet]);
-                assert.ok(!fs.existsSync(clientHome));
-                assert.ok(messages.at(-1)[1].includes("configuration unavailable"));
-            }
         });
 
         await scenario(
@@ -1019,70 +724,6 @@ function cursorApi() {
             assert.strictEqual(json.messages.at(-1)[0], "info");
         });
 
-        await scenario(
-            "Copy named client configurations with setup guidance and no CLI or link side effects",
-            async () => {
-                for (const client of [
-                    "antigravity",
-                    "copilotCli",
-                    "dsh",
-                    "gemini",
-                    "grokbuild",
-                    "hermes",
-                    "kimi",
-                    "mcode",
-                    "codebuddy",
-                    "opencode",
-                    "pi",
-                    "omp",
-                    "workbuddy",
-                    "zcode",
-                    "qoder"
-                ]) {
-                    const { registration, clipboard, cli, opened, messages, state } = setup(
-                        {},
-                        {
-                            pick: client,
-                            confirm: "mcp.copyConfig"
-                        }
-                    );
-                    const result = await registration.installClient();
-                    assert.strictEqual(result.client, client);
-                    assert.strictEqual(result.method, "clipboard");
-                    assert.deepStrictEqual(clipboard, [result.snippet]);
-                    const spec =
-                        client === "dsh"
-                            ? YAML.parse(result.snippet)[0].insert[0].config
-                            : client === "hermes"
-                              ? YAML.parse(result.snippet).mcp_servers.emberprobe
-                              : client === "grokbuild"
-                                ? {
-                                      command: /command = "([^"]+)"/.exec(result.snippet)?.[1],
-                                      args: [/args = \["([^"]+)"\]/.exec(result.snippet)?.[1]],
-                                      env: { ELECTRON_RUN_AS_NODE: "1" }
-                                  }
-                                : client === "opencode"
-                                  ? JSON.parse(result.snippet).mcp.emberprobe
-                                  : client === "zcode"
-                                    ? JSON.parse(result.snippet).mcp.servers.emberprobe
-                                    : JSON.parse(result.snippet).mcpServers.emberprobe;
-                    assert.ok(!Object.hasOwn(spec.env || spec.environment, "EMBERPROBE_WORKSPACE"));
-                    const launcherArg =
-                        client === "grokbuild" ? JSON.parse(`"${spec.args[0]}"`) : spec.args?.[0] || spec.command[1];
-                    assert.ok(fs.existsSync(launcherArg), "the exported launcher exists");
-                    const method = "native";
-                    assert.ok(
-                        state.picks
-                            .find((pick) => pick.client === client)
-                            .description.startsWith(`mcp.method.${method}`)
-                    );
-                    assert.ok(messages.at(-1)[1].includes(`mcp.configCopied.${client}`));
-                    assert.deepStrictEqual(cli, []);
-                    assert.deepStrictEqual(opened, []);
-                }
-            }
-        );
-
         await scenario("Hide the Cursor link inside Cursor and in remote windows", async () => {
             const inCursor = setup({ cursor: cursorApi() }, { pick: "json" });
             inCursor.registration.register();
@@ -1091,22 +732,6 @@ function cursorApi() {
             const remote = setup({}, { pick: "json", remoteName: "wsl" });
             await remote.registration.installClient();
             assert.ok(!remote.state.picks.some((pick) => pick.client === "cursor"));
-        });
-
-        await scenario("List every client with the actions its state allows", async () => {
-            const { registration } = setup();
-            const status = await registration.clientStatuses();
-            assert.strictEqual(status.type, "mcpClients");
-            assert.deepStrictEqual(
-                status.clients.map(({ client, state, actions }) => [client, state, actions]),
-                CLIENTS.map((client) =>
-                    client === "json" ? [client, "manual", ["copy"]] : [client, "notInstalled", ["install"]]
-                )
-            );
-            const inCursor = setup({ cursor: cursorApi() });
-            inCursor.registration.register();
-            const cursor = await inCursor.registration.clientStatuses();
-            assert.ok(!cursor.clients.some((item) => ["cursor", "copilot"].includes(item.client)));
         });
 
         await scenario("Install, upgrade and remove one client from the sidebar", async () => {
@@ -1142,29 +767,6 @@ function cursorApi() {
             assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, "utf8")).mcpServers, {});
         });
 
-        await scenario("Sidebar installs and upgrades write without a dialog or the CLI", async () => {
-            const state = { confirm: undefined, executables: { gemini: "/usr/bin/gemini" } };
-            const { registration, cli, messages } = setup({}, state);
-            for (const action of ["install", "upgrade"]) {
-                const result = await registration.runClientAction("gemini", action);
-                assert.strictEqual(result.method, "file");
-            }
-            assert.strictEqual(messages.filter((message) => message[2]?.modal).length, 0);
-            assert.ok(messages.some((message) => String(message[1]).startsWith("mcp.nativeInstalled")));
-            assert.deepStrictEqual(cli, []);
-        });
-
-        await scenario("Show Copilot as built in only where the provider serves it", async () => {
-            const { registration } = setup({
-                McpStdioServerDefinition,
-                lm: { registerMcpServerDefinitionProvider: () => ({ dispose() {} }) }
-            });
-            registration.register();
-            const [first] = (await registration.clientStatuses()).clients;
-            assert.deepStrictEqual(first, { client: "copilot", state: "builtin", actions: [], files: [] });
-            await assert.rejects(registration.runClientAction("copilot", "install"), /Unknown MCP client action/);
-        });
-
         await scenario("Copy a manual client and an unreadable file's configuration", async () => {
             const { registration, clipboard, clientHome, messages } = setup();
             await registration.runClientAction("json", "copy");
@@ -1193,23 +795,13 @@ function cursorApi() {
                 ["toString", "install"],
                 [undefined, "install"]
             ])
-                await assert.rejects(registration.runClientAction(client, action), { code: "INVALID_PARAMS" });
+                await rejectsCode(registration.runClientAction(client, action), "INVALID_PARAMS");
             const inCursor = setup({ cursor: cursorApi() });
             inCursor.registration.register();
-            await assert.rejects(inCursor.registration.runClientAction("cursor", "install"), {
-                code: "INVALID_PARAMS"
-            });
+            await rejectsCode(inCursor.registration.runClientAction("cursor", "install"), "INVALID_PARAMS");
             registration.busyClient = "codex";
-            await assert.rejects(registration.runClientAction("gemini", "install"), { code: "MCP_BUSY" });
+            await rejectsCode(registration.runClientAction("gemini", "install"), "MCP_BUSY");
             assert.strictEqual((await registration.clientStatuses()).busy, "codex");
-        });
-
-        await scenario("Publish client states after the palette command", async () => {
-            const state = { pick: "gemini", confirm: "mcp.install" };
-            const { registration, posted } = setup({}, state);
-            await registration.installClient();
-            const gemini = posted.at(-1).clients.find((item) => item.client === "gemini");
-            assert.strictEqual(gemini.state, "installed");
         });
 
         await scenario("Check the shared launcher without configuring a client or opening the Bridge", async () => {

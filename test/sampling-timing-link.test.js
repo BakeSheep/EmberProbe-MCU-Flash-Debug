@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
@@ -51,8 +52,9 @@ async function timestamps() {
         const tick = ticks.at(-1);
         assert.strictEqual(tick.t, (cycleStart + time()) / 2, "the stamp is centred on the cycle's reads");
         assert(!Number.isInteger(tick.t));
-        assert.deepStrictEqual(
-            tick.samples.map((sample) => sample.t),
+        assertColumn(
+            tick.samples,
+            "t",
             entries.map(() => tick.t),
             "every sample of a cycle shares one time, keeping one archive/CSV row per cycle"
         );
@@ -92,13 +94,10 @@ async function widening() {
     );
     session.setWatch(neighbours, ranges);
     const widened = await session._readItems(neighbours, 0);
-    assert.deepStrictEqual(
-        widened.samples.map((sample) => sample.bytes),
-        [
-            [1, 2],
-            [36, 37, 38, 39]
-        ]
-    );
+    assertColumn(widened.samples, "bytes", [
+        [1, 2],
+        [36, 37, 38, 39]
+    ]);
     assert.strictEqual(session._memoryReadBytes, 40);
 }
 
@@ -113,19 +112,17 @@ async function networkAndIdentity() {
         })
     });
     const connection = await service.prepare({ probe: "cmsis-dap.cfg", sampling: true });
-    assert.strictEqual(connection.backendKind, "tcp");
-    assert.strictEqual(connection.samplingAdapterSpeedKhz, 4000);
-    assert.strictEqual(connection.adapterSpeedKhz, 100);
+    assertFields(connection, { backendKind: "tcp", samplingAdapterSpeedKhz: 4000, adapterSpeedKhz: 100 });
     assert.strictEqual(writeConnectionIdentity(connection).adapterSpeedKhz, 4000);
     assert.strictEqual(writeConnectionIdentity({ ...connection, mode: "debug" }).adapterSpeedKhz, 100);
     const ordinary = await service.prepare({ probe: "cmsis-dap.cfg" });
     assert.strictEqual(ordinary.samplingAdapterSpeedKhz, undefined);
     config = { ...config, samplingAdapterSpeedKhz: 8000 };
-    assert.throws(() => service.assertCurrent({ options: connection }), { code: "PROBE_SESSION_STALE" });
+    throwsCode(() => service.assertCurrent({ options: connection }), "PROBE_SESSION_STALE");
     assert.doesNotThrow(() => service.assertCurrent({ options: ordinary }));
     for (const invalid of [-1, 1.5, 2147483648, "bad"]) {
         config.samplingAdapterSpeedKhz = invalid;
-        await assert.rejects(service.prepare({ sampling: true }), { code: "ADAPTER_SPEED_INVALID" });
+        await rejectsCode(service.prepare({ sampling: true }), "ADAPTER_SPEED_INVALID");
     }
     config.samplingAdapterSpeedKhz = 0;
     assert.strictEqual(writeConnectionIdentity(await service.prepare({ sampling: true })).adapterSpeedKhz, 100);
@@ -133,7 +130,7 @@ async function networkAndIdentity() {
         config.samplingAdapterSpeedKhz = 2000;
         return ordinary;
     };
-    await assert.rejects(service.prepare({ sampling: true }), { code: "PROBE_CONFIGURATION_CHANGED" });
+    await rejectsCode(service.prepare({ sampling: true }), "PROBE_CONFIGURATION_CHANGED");
 
     for (const [kind, timeout] of [
         ["tcp", 5000],
@@ -158,12 +155,12 @@ async function networkAndIdentity() {
         clock.time += 2500;
         socket.emit("data", Buffer.from("ok\x1a"));
         if (kind === "tcp") assert.strictEqual(await pending, "ok");
-        else await assert.rejects(pending, { code: "OPENOCD_RPC_TIMEOUT" });
+        else await rejectsCode(pending, "OPENOCD_RPC_TIMEOUT");
         if (kind === "tcp") {
             const overdue = session.tcl.send("test");
             clock.time += 5001;
             socket.emit("data", Buffer.from("late\x1a"));
-            await assert.rejects(overdue, { code: "OPENOCD_RPC_TIMEOUT" });
+            await rejectsCode(overdue, "OPENOCD_RPC_TIMEOUT");
         }
     }
     let now = 0;
@@ -219,10 +216,7 @@ async function fractionalStorage() {
         const source = await archive.historySource("");
         const rows = [];
         for await (const row of readArchive(source.dataPath)) rows.push(row);
-        assert.deepStrictEqual(
-            rows.map((row) => row.t),
-            [t, later]
-        );
+        assertColumn(rows, "t", [t, later]);
         const expected = "2023-11-14T22:13:20.123125Z";
         const iso = createSampleTimeFormatter();
         assert.strictEqual(iso(t), expected);

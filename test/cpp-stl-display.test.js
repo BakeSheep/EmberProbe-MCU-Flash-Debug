@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn } = require("./helpers/assertions");
 const { EmberDebugSession } = require("../src/debug/session");
 const { templateType, kindOf, constValue, safeType, safePath, integer, gdbVariablePath } = require("../src/debug/stl");
 const { StlMi } = require("./fixtures/stl-mi");
@@ -159,15 +160,9 @@ function vector(mi, name = "numbers", length = 250, type = "std::vector<int, std
     wrappers.mi.item("fixed", "std::array<int, 2>", "{...}", [
         wrappers.mi.item("fixed._M_elems", "int [2]", "{...}", elements)
     ]);
-    assert.deepStrictEqual(
-        (await wrappers.expand(await wrappers.evaluate("fixed"))).map((item) => item.name),
-        ["[0]", "[1]"]
-    );
+    assertColumn(await wrappers.expand(await wrappers.evaluate("fixed")), "name", ["[0]", "[1]"]);
     wrappers.mi.item("pair", "std::pair<int, int>", "{...}", [int("pair.first", 7), int("pair.second", 8)]);
-    assert.deepStrictEqual(
-        (await wrappers.expand(await wrappers.evaluate("pair"))).map((item) => item.value),
-        ["7", "8"]
-    );
+    assertColumn(await wrappers.expand(await wrappers.evaluate("pair")), "value", ["7", "8"]);
     wrappers.mi.items.get("pair.first").type = "ReadOnlyAlias";
     wrappers.mi.aliases.set("ReadOnlyAlias", "const int");
     await wrappers.session.clearVariables();
@@ -331,10 +326,7 @@ function vector(mi, name = "numbers", length = 250, type = "std::vector<int, std
     const entries = await map.expand(ordered, { start: 1, count: 1 });
     assert.strictEqual(entries[0].name, "[1]");
     const pair = await map.expand(entries[0]);
-    assert.deepStrictEqual(
-        pair.map((item) => item.value),
-        ["2", "22"]
-    );
+    assertColumn(pair, "value", ["2", "22"]);
     await assert.rejects(
         map.session.handle("setVariable", {
             variablesReference: entries[0].variablesReference,
@@ -348,10 +340,7 @@ function vector(mi, name = "numbers", length = 250, type = "std::vector<int, std
     assert.match(orderedRef.result, /map length 2/);
     const refEntries = await map.expand(orderedRef, { start: 1, count: 1 });
     const refPair = await map.expand(refEntries[0]);
-    assert.deepStrictEqual(
-        refPair.map((item) => item.value),
-        ["2", "22"]
-    );
+    assertColumn(refPair, "value", ["2", "22"]);
     assert(refPair[1].presentationHint.attributes.includes("readOnly"));
     const badView = {
         kind: "unordered_map",
@@ -383,10 +372,7 @@ function vector(mi, name = "numbers", length = 250, type = "std::vector<int, std
     const hashValue = await hash.evaluate("hash");
     assert.match(hashValue.result, /unordered_map length 2/);
     const hashPage = await hash.expand(hashValue, { start: 1, count: 1 });
-    assert.deepStrictEqual(
-        (await hash.expand(hashPage[0])).map((value) => value.value),
-        ["4", "44"]
-    );
+    assertColumn(await hash.expand(hashPage[0]), "value", ["4", "44"]);
     hashBytes.writeUInt32LE(0x20003000, 0);
     await hash.session.clearVariables();
     const corruptHash = await hash.evaluate("hash");

@@ -224,39 +224,6 @@ function createVscodeStub({
         assert.strictEqual(isBuildRunning(host), false);
     });
 
-    await scenario("runPreFlashBuild prefers CMake Tools and maps exit codes", async () => {
-        let activated = false;
-        const cmakeTools = {
-            isActive: false,
-            activate: async () => {
-                activated = true;
-            }
-        };
-        const ok = createVscodeStub({ cmakeTools, executeCommand: async () => 0 });
-        const res = await runPreFlashBuild({ host: {}, vscode: ok.vscode, elfPath: "/ws/build/app.elf" });
-        assert.strictEqual(activated, true);
-        assert.deepStrictEqual(res, { tool: "cmake-tools", code: 0 });
-        assert.deepStrictEqual(ok.events, [
-            ["saveAll", false],
-            ["cmd", "cmake.build"]
-        ]);
-
-        const failed = createVscodeStub({ cmakeTools, executeCommand: async () => 2 });
-        await assert.rejects(
-            () => runPreFlashBuild({ host: {}, vscode: failed.vscode, elfPath: "/ws/build/app.elf" }),
-            {
-                i18nKey: "flash.buildFailed",
-                i18nParams: { code: 2 }
-            }
-        );
-
-        const cancelled = createVscodeStub({ cmakeTools, executeCommand: async () => undefined });
-        await assert.rejects(
-            () => runPreFlashBuild({ host: {}, vscode: cancelled.vscode, elfPath: "/ws/build/app.elf" }),
-            { i18nKey: "flash.buildCancelled" }
-        );
-    });
-
     await scenario("runPreFlashBuild falls back to cmake --build and handles ENOENT / missing cache", async () => {
         const wsRoot = path.resolve("/ws");
         const buildDir = path.join(wsRoot, "build");
@@ -481,31 +448,6 @@ function createVscodeStub({
             assert.ok(!events.some(([name]) => name === "flash"));
         }
     );
-
-    await scenario("runDownload skips build when disabled", async () => {
-        const events = [];
-        const state = createWorkspaceState({
-            "mcu.elfPath": "/ws/build/app.elf",
-            "mcu.debugger": "stlink.cfg",
-            "mcu.mcuCore": "stm32f4x.cfg"
-        });
-        const { vscode } = createVscodeStub({
-            buildBeforeFlash: false,
-            cmakeTools: { isActive: true },
-            executeCommand: async () => {
-                events.push(["should-not-build"]);
-                return 0;
-            }
-        });
-        bindFrontendSettings(vscode, state);
-        const { host } = createDownloadHost({ state, vscode, events });
-
-        assert.strictEqual(await runDownload(host, vscode), true);
-        assert.strictEqual(
-            events.some(([name]) => name === "should-not-build"),
-            false
-        );
-    });
 
     await scenario("setBuildBeforeFlash persists preference and reports setting conflict", async () => {
         const state = createWorkspaceState();

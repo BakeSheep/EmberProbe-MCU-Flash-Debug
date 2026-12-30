@@ -12,7 +12,6 @@ const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
 const { content } = require("../content");
-const { chapters } = require("../tour-data");
 
 const output = path.join(__dirname, "../assets/fonts");
 // What the subset was built from: test/website.test.js compares the pages against it.
@@ -27,7 +26,7 @@ function strings(value) {
 
 // Everything outside ASCII that the Chinese page shows.
 function cjkText() {
-    const text = [content.zh, content.en, chapters].flatMap(strings).join("");
+    const text = [content.zh, content.en].flatMap(strings).join("");
     return [...new Set(text)].filter((character) => character.codePointAt(0) > 0x7e).join("");
 }
 

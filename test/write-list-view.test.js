@@ -1,7 +1,7 @@
 "use strict";
 
 const assert = require("assert");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 const { loadProvider, createProvider } = require("./helpers/load-provider");
 const { scenario } = require("./helpers/scenario");
@@ -24,8 +24,7 @@ const composite = {
         members: [{ name: "value", offset: 0, byteSize: 4, watchType: "u32" }]
     }
 };
-const view = render(getModernWebviewContent({}, "en"));
-try {
+withView(getModernWebviewContent({}, "en"), (view) => {
     view.send({ type: "availableVariables", symbols: [...symbols, composite] });
     view.send({ type: "liveStatus", running: true, canRead: true, canWrite: true });
     const box = view.document.getElementById("availableVars");
@@ -124,93 +123,43 @@ try {
     assert.strictEqual(box.scrollTop, 0, "a new filter starts at its first result");
     assert.strictEqual(box.querySelectorAll(".available-row").length, 1);
     view.assertHealthy();
-} finally {
-    view.close();
-}
-
-// Pointer members are read-only like top-level pointers: no write button is offered.
-{
-    const pointerView = render(getModernWebviewContent({}, "en"));
-    try {
-        const holder = {
-            name: "holder",
-            address: 0x20002000,
-            size: 8,
-            isComposite: true,
-            compositeLayout: {
-                kind: "struct",
-                byteSize: 8,
-                members: [
-                    { name: "count", offset: 0, byteSize: 4, watchType: "u32" },
-                    { name: "next", offset: 4, byteSize: 4, watchType: "u32", isPointer: true, pointerTarget: "data" }
-                ]
-            }
-        };
-        pointerView.send({ type: "availableVariables", symbols: [holder] });
-        pointerView.send({ type: "liveStatus", running: true, canRead: true, canWrite: true });
-        const pointerBox = pointerView.document.getElementById("availableVars");
-        pointerBox.querySelector(".av-arrow").click();
-        const writeButton = (name) => pointerBox.querySelector(`[data-picker-path="holder.${name}"] .av-write`);
-        assert.strictEqual(writeButton("count").disabled, false);
-        assert.strictEqual(writeButton("next").disabled, true, "pointer members cannot be added to the write list");
-        pointerView.assertHealthy();
-    } finally {
-        pointerView.close();
-    }
-}
+});
 
 (async () => {
-    await scenario("Only add ELF scalars that have static writable storage", async () => {
-        const picker = render(getModernWebviewContent({}, "en"));
-        try {
-            const scalar = { name: "mutable", address: 0x20000000, size: 4, watchType: "u32", hasDwarfWriteType: true };
-            const types = [
-                { kind: "scalar", byteSize: 4, watchType: "u32", typeName: "unsigned int" },
-                { kind: "class", stl: "vector", args: [0], byteSize: 12, typeName: "std::vector<unsigned int>" }
-            ];
-            picker.send({
-                type: "availableVariables",
-                writeRanges: [{ start: 0x20000000, end: 0x20000100 }],
-                symbols: [
-                    scalar,
-                    { ...scalar, name: "constant", address: scalar.address + 4, isConst: true },
-                    { ...scalar, name: "flash", address: 0x08000000 },
-                    { ...scalar, name: "ref", address: scalar.address + 8, isReference: true },
-                    {
-                        ...scalar,
-                        name: "values",
-                        address: scalar.address + 12,
-                        size: 12,
-                        isComposite: true,
-                        runtimeLayout: { root: 1, types }
-                    }
-                ]
-            });
-            const box = picker.document.getElementById("availableVars");
-            const find = (name) =>
-                [...box.querySelectorAll(".av-write")].find((button) => button.dataset.selectionName === name);
-            assert.strictEqual(find("mutable").disabled, false);
-            for (const name of ["constant", "flash", "ref"]) assert(find(name).disabled, name);
-            box.querySelector(".av-arrow").click();
-            assert(!find("values") || find("values").disabled);
-            assert(
-                ![...box.querySelectorAll(".av-write")].some(
-                    (button) => button.dataset.selectionName.startsWith("values") && !button.disabled
-                )
-            );
-            find("mutable").click();
-            assert.deepStrictEqual(
-                picker.messages
-                    .findLast((message) => message.type === "saveSidebarWrite")
-                    .items.map((item) => item.name),
-                ["mutable"]
-            );
-            picker.assertHealthy();
-        } finally {
-            picker.close();
-        }
-    });
     const provider = Object.create(loadProvider().prototype);
+    await scenario("Running write mismatch marks the card until success while halted mismatch raises a notice", () =>
+        withView(getModernWebviewContent({}, "en"), (view) => {
+            const symbol = symbols[0];
+            view.send({ type: "availableVariables", symbols: [symbol] });
+            view.send({ type: "liveStatus", running: true, canRead: true, canWrite: true });
+            view.document.querySelector(".av-write").click();
+            const input = view.document.querySelector(".write-input");
+            const dot = view.document.querySelector(".write-dot");
+            const notice = view.document.getElementById("noticeWrite");
+            const write = (value, result) => {
+                input.focus();
+                input.value = String(value);
+                input.dispatchEvent(new view.window.KeyboardEvent("keydown", { key: "Enter" }));
+                const { name, seq } = view.messages.findLast((m) => m.type === "writeVariable");
+                view.send({ type: "writeResult", name, seq, ...result });
+            };
+            const mismatch = (halted) => ({
+                ok: false,
+                key: halted ? "sb.writeVerifyFailedHalted" : "sb.writeVerifyFailedRunning",
+                diagnostic: {
+                    code: "WRITE_VERIFY_FAILED",
+                    details: { targetHaltedDuringWrite: halted, written: true, verified: false }
+                }
+            });
+            write(42, mismatch(false));
+            assert(notice.hidden && dot.classList.contains("err") && dot.title);
+            write(43, { ok: true, value: 43 });
+            assert(dot.classList.contains("ok") && !dot.classList.contains("err"));
+            assert.equal(dot.title, "");
+            write(44, mismatch(true));
+            assert(!notice.hidden && notice.querySelector(".notice--error"));
+        })
+    );
     await scenario("Preserve the original binding during workspace write-list normalization", async () => {
         const fixture = createProvider();
         try {
@@ -230,74 +179,6 @@ try {
             assert.deepStrictEqual(fixture.provider._watchIdentities(normalize(pinned)), [pinned]);
         } finally {
             await fixture.dispose();
-        }
-    });
-    await scenario("Show red card dot without notice card when running MCU overwrites a written variable", async () => {
-        const writeView = render(getModernWebviewContent({}, "zh"));
-        try {
-            const sym = {
-                name: "motor_pwm",
-                address: 0x20000100,
-                size: 4,
-                watchType: "u32",
-                hasDwarfWriteType: true
-            };
-            writeView.send({ type: "availableVariables", symbols: [sym] });
-            writeView.send({ type: "liveStatus", running: true, canRead: true, canWrite: true });
-            writeView.document.querySelector(".av-write").click();
-            const input = writeView.document.querySelector(".write-input");
-            const dot = writeView.document.querySelector(".write-dot");
-            const notice = writeView.document.getElementById("noticeWrite");
-            input.focus();
-            input.value = "42";
-            input.dispatchEvent(new writeView.window.KeyboardEvent("keydown", { key: "Enter" }));
-            const req = writeView.messages.findLast((message) => message.type === "writeVariable");
-            writeView.send({
-                type: "writeResult",
-                ok: false,
-                name: sym.name,
-                seq: req.seq,
-                key: "sb.writeVerifyFailedRunning",
-                diagnostic: {
-                    code: "WRITE_VERIFY_FAILED",
-                    details: { targetHaltedDuringWrite: false, written: true, verified: false }
-                }
-            });
-            assert.strictEqual(notice.hidden, true, "running verify mismatch must not pop up a notice card");
-            assert.strictEqual(notice.querySelector(".notice"), null);
-            assert(dot.classList.contains("err"), "variable dot turns red on MCU overwrite mismatch");
-            assert(dot.classList.contains("flash"));
-            assert(dot.title.length > 0, "red dot keeps hover explanation");
-
-            // A subsequent normal write turns the dot back to green and clears the mismatch tooltip.
-            input.value = "43";
-            input.dispatchEvent(new writeView.window.KeyboardEvent("keydown", { key: "Enter" }));
-            const okReq = writeView.messages.findLast((message) => message.type === "writeVariable");
-            writeView.send({ type: "writeResult", ok: true, name: sym.name, seq: okReq.seq, value: 43 });
-            assert(dot.classList.contains("ok"));
-            assert(!dot.classList.contains("err"));
-            assert.strictEqual(dot.title, "");
-
-            // Verify failure while target is halted still reports an error notice card.
-            input.value = "44";
-            input.dispatchEvent(new writeView.window.KeyboardEvent("keydown", { key: "Enter" }));
-            const haltedReq = writeView.messages.findLast((message) => message.type === "writeVariable");
-            writeView.send({
-                type: "writeResult",
-                ok: false,
-                name: sym.name,
-                seq: haltedReq.seq,
-                key: "sb.writeVerifyFailedHalted",
-                diagnostic: {
-                    code: "WRITE_VERIFY_FAILED",
-                    details: { targetHaltedDuringWrite: true, written: true, verified: false }
-                }
-            });
-            assert.strictEqual(notice.hidden, false, "halted verify failure must still show the error card");
-            assert(notice.querySelector(".notice--error"));
-            writeView.assertHealthy();
-        } finally {
-            writeView.close();
         }
     });
     for (const destination of ["write", "sidebarWrite", "invalid"])

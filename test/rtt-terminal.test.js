@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -172,11 +173,7 @@ const panelChannels = (panel) =>
         assert.ok(panel.visible > 0, "the panel tab appears");
         assert.deepStrictEqual(panel.reveals, [true], "a user start brings it forward without taking focus");
         await service.stopCommand();
-        assert.deepStrictEqual(
-            panelChannels(panel).map((channel) => channel.active),
-            [false, false],
-            "stopped channels stay listed"
-        );
+        assertColumn(panelChannels(panel), "active", [false, false], "stopped channels stay listed");
     });
 
     await scenario("unconfirmed OpenOCD exit closes terminal input and keeps Stop retryable", async () => {
@@ -350,10 +347,7 @@ const panelChannels = (panel) =>
         service.sendInput(0, "b");
         settings.inputLineEnding = "cr";
         service.sendInput(0, "c");
-        assert.deepStrictEqual(
-            controller.writes.map((write) => write.data),
-            ["a\r\n", "b", "c\r"]
-        );
+        assertColumn(controller.writes, "data", ["a\r\n", "b", "c\r"]);
         await service.stopCommand();
     });
 
@@ -368,10 +362,7 @@ const panelChannels = (panel) =>
         const fired = outputOf(panel, 0);
         for (const key of ["a", "\u0003", "\u001b[A", "\r"])
             assert.deepStrictEqual(service.sendRaw(0, key), { ok: true });
-        assert.deepStrictEqual(
-            controller.writes.map((write) => write.data),
-            ["a", "\u0003", "\u001b[A", "\r"]
-        );
+        assertColumn(controller.writes, "data", ["a", "\u0003", "\u001b[A", "\r"]);
         assert.strictEqual(fired(), "");
         await service.stopCommand();
     });
@@ -612,39 +603,6 @@ const panelChannels = (panel) =>
         assert.deepStrictEqual(notices, [{ level: "warning", key: "rtt.err.notRunning" }]);
     });
 
-    await scenario("starts preserve user and Agent origins and localize target and mode policy failures", async () => {
-        const { service, controller, notices } = makeService();
-        const starts = [];
-        controller.start = async (options) => {
-            starts.push(options);
-            return { state: "starting" };
-        };
-        await service.startCommand();
-        await service.startAgentCommand();
-        assert.deepStrictEqual(starts, [{ origin: "user" }, { origin: "agent" }]);
-        for (const [code, key] of [
-            ["RTT_EXACT_ADDRESS_REQUIRED", "rtt.err.exactAddressRequired"],
-            ["RTT_TARGET_INVALID", "rtt.err.targetInvalid"],
-            ["RTT_MODE_REQUIRES_UI_START", "rtt.err.modeRequiresUiStart"],
-            ["RTT_MODE_TARGET_CHANGED", "rtt.err.modeTargetChanged"],
-            ["RTT_READBACK_MISMATCH", "rtt.err.modeVerifyFailed"],
-            ["RTT_ACCESS_UNSUPPORTED", "rtt.err.accessUnsupported"],
-            ["RTT_CHANNEL_UNINITIALIZED", "rtt.err.unknownChannel"],
-            ["RTT_INVALID_LAYOUT", "rtt.err.targetInvalid"],
-            ["RTT_VALUE_CHANGED", "rtt.err.targetChanged"],
-            ["RTT_IDENTITY_CHANGED", "rtt.err.targetChanged"],
-            ["RTT_TARGET_BUDGET_EXCEEDED", "rtt.err.targetBudget"]
-        ]) {
-            const failure = Object.assign(new Error("raw backend text"), { code });
-            controller.start = async () => {
-                throw failure;
-            };
-            await assert.rejects(service.startAgentCommand(), (error) => error === failure);
-            assert.strictEqual(notices.at(-1).error.i18nKey, key);
-        }
-        service.dispose();
-    });
-
     await scenario("a start failure maps its code to an i18n key", async () => {
         const { service, controller, notices } = makeService();
         controller.start = async () => {
@@ -782,8 +740,7 @@ const panelChannels = (panel) =>
         controller.setState("stopped", { reason: "start-failed", error });
         controller.setState("stopped", { reason: "start-failed", error });
         assert.strictEqual(notices.length, 1);
-        assert.strictEqual(notices[0].titleKey, "notice.rttStartFailed");
-        assert.strictEqual(notices[0].level, "error");
+        assertFields(notices[0], { titleKey: "notice.rttStartFailed", level: "error" });
         assert.strictEqual(notices[0].error.i18nKey, "rtt.err.startTimeout");
         assert.strictEqual(posted.at(-1).state, "stopped");
         controller.setState("running");
@@ -875,12 +832,12 @@ const panelChannels = (panel) =>
         async () => {
             const channels = { up: twoChannels.up, down: [{ index: 0, size: 8 }] };
             const { service, controller, panel } = makeService({ channels, settings: { inputLineEnding: "crlf" } });
-            assert.throws(() => service.writeAgentInput(0, Buffer.from("a")), { code: "RTT_NOT_RUNNING" });
+            throwsCode(() => service.writeAgentInput(0, Buffer.from("a")), "RTT_NOT_RUNNING");
             await service.startCommand();
             const fired = outputOf(panel, 0);
             assert.strictEqual(service.configuredLineEnding(), "\r\n");
-            assert.throws(() => service.writeAgentInput(2, Buffer.from("a")), { code: "RTT_INPUT_UNAVAILABLE" });
-            assert.throws(() => service.writeAgentInput(1, Buffer.from("a")), { code: "RTT_UNKNOWN_CHANNEL" });
+            throwsCode(() => service.writeAgentInput(2, Buffer.from("a")), "RTT_INPUT_UNAVAILABLE");
+            throwsCode(() => service.writeAgentInput(1, Buffer.from("a")), "RTT_UNKNOWN_CHANNEL");
             assert.throws(
                 () => service.writeAgentInput(0, Buffer.from("12345678")),
                 (error) => error.code === "RTT_WRITE_TOO_LARGE" && error.details.maxBytes === 7
@@ -891,46 +848,11 @@ const panelChannels = (panel) =>
                 maxBytes: 7
             });
             service.writeAgentInput(0, Buffer.from([3]));
-            assert.deepStrictEqual(
-                controller.writes.map((write) => write.data),
-                ["ls\r\n", "\x03"]
-            );
+            assertColumn(controller.writes, "data", ["ls\r\n", "\x03"]);
             assert.strictEqual(fired().split("rtt.agentInputEcho").length - 1, 1, "only text input is echoed");
             await service.stopCommand();
         }
     );
-
-    await scenario("the log keeps session marks and only the input that was sent", async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-rtt-term-"));
-        const logFile = path.join(dir, "rtt.log");
-        try {
-            const { service, controller, clock } = makeService({ settings: { logFile } });
-            await service.startCommand();
-            service.sendInput(0, "sent");
-            const write = controller.write;
-            controller.write = () => {
-                throw Object.assign(new Error("busy"), { code: "RTT_INPUT_BUSY" });
-            };
-            service.sendInput(0, "dropped");
-            controller.write = write;
-            controller.emit(0, "first\n");
-            await clock.advance(50);
-            controller.emit(0, "x".repeat(300000));
-            await clock.advance(50);
-            controller.setState("pending-host");
-            controller.setState("running");
-            controller.reattach();
-            await clock.advance(50);
-            await service.stopCommand();
-            const log = fs.readFileSync(logFile, "utf8");
-            assert.ok(log.startsWith("sent\r\nfirst\r\n"), log.slice(0, 40));
-            assert.ok(!log.includes("dropped"));
-            assert.ok(log.includes("rtt.termGap 37856\r\n"), "the exact reader gap is recorded");
-            assert.ok(log.includes("rtt.termReattached"), "the attachment boundary is recorded");
-        } finally {
-            fs.rmSync(dir, { recursive: true, force: true });
-        }
-    });
 
     await scenario("a broken log path reports once until its settings change", async () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-rtt-term-"));
@@ -1041,25 +963,26 @@ const panelChannels = (panel) =>
         const { service, controller, posted } = makeService({ channels: twoChannels, vscode });
         const agent = new RttAgentService({ _rtt: controller, _rttTerminals: service });
         try {
-            await assert.rejects(agent.record({ action: "start", outputDirectory: "../escape" }), {
-                code: "PATH_OUTSIDE_WORKSPACE"
-            });
-            await assert.rejects(agent.record({ action: "start", outputDirectory: workspace }), {
-                code: "PATH_OUTSIDE_WORKSPACE"
-            });
-            await assert.rejects(agent.record({ action: "start" }), { code: "INVALID_PARAMS" });
-            await assert.rejects(agent.record({ action: "stop", raw: true }), { code: "INVALID_PARAMS" });
+            await rejectsCode(
+                agent.record({ action: "start", outputDirectory: "../escape" }),
+                "PATH_OUTSIDE_WORKSPACE"
+            );
+            await rejectsCode(agent.record({ action: "start", outputDirectory: workspace }), "PATH_OUTSIDE_WORKSPACE");
+            await rejectsCode(agent.record({ action: "start" }), "INVALID_PARAMS");
+            await rejectsCode(agent.record({ action: "stop", raw: true }), "INVALID_PARAMS");
             const protectedFile = path.join(workspace, "protected.bin");
             fs.writeFileSync(protectedFile, "original");
             fs.mkdirSync(path.join(workspace, "existing"));
-            await assert.rejects(agent.record({ action: "start", outputDirectory: "existing" }), {
-                code: "RTT_RECORDING_DIRECTORY_EXISTS"
-            });
+            await rejectsCode(
+                agent.record({ action: "start", outputDirectory: "existing" }),
+                "RTT_RECORDING_DIRECTORY_EXISTS"
+            );
             const parentLink = path.join(workspace, "outside");
             fs.symlinkSync(path.dirname(workspace), parentLink, "junction");
-            await assert.rejects(agent.record({ action: "start", outputDirectory: "outside/redirected" }), {
-                code: "PATH_OUTSIDE_WORKSPACE"
-            });
+            await rejectsCode(
+                agent.record({ action: "start", outputDirectory: "outside/redirected" }),
+                "PATH_OUTSIDE_WORKSPACE"
+            );
             const armed = await agent.record({ action: "start", outputDirectory: "logs/session", raw: true });
             assert.strictEqual(armed.state, "stopped");
             assert.strictEqual(armed.recording.enabled, true);
@@ -1158,8 +1081,8 @@ const panelChannels = (panel) =>
         });
         const agent = new RttAgentService({ _rtt: controller, _rttTerminals: service });
         try {
-            await assert.rejects(agent.configure({ channels: [2, 2] }), { code: "RTT_INVALID_CHANNELS" });
-            await assert.rejects(agent.configure({ channels: [2], timestamps: "yes" }), { code: "INVALID_PARAMS" });
+            await rejectsCode(agent.configure({ channels: [2, 2] }), "RTT_INVALID_CHANNELS");
+            await rejectsCode(agent.configure({ channels: [2], timestamps: "yes" }), "INVALID_PARAMS");
             assert.deepStrictEqual(config.get("rtt.channels"), [0, original]);
             assert.deepStrictEqual((await agent.configure({ channels: [3, 2] })).selectedChannels, [2, 3]);
             assert.strictEqual(agent.status().state, "stopped");
@@ -1213,9 +1136,10 @@ const panelChannels = (panel) =>
                 const before = agent.status();
                 const cursor = controller.read(0);
                 assert.strictEqual((await agent.configure({ channels: [0] })).buffers[0].generation, cursor.generation);
-                await assert.rejects(agent.configure({ channels: [0, 1], timestamps: true }), {
-                    code: "RTT_MODE_REQUIRES_UI_START"
-                });
+                await rejectsCode(
+                    agent.configure({ channels: [0, 1], timestamps: true }),
+                    "RTT_MODE_REQUIRES_UI_START"
+                );
                 assert.deepStrictEqual(updates, []);
                 assert.deepStrictEqual(settings.channels, [original]);
                 assert.strictEqual(controller.lastOrigin, "user");

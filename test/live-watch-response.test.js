@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode } = require("./helpers/assertions");
 const { EventEmitter } = require("events");
 const { ManagedOpenOcdSession } = require("../src/liveWatch");
 const { parseMemoryElements } = require("../src/liveWatchReadPlan");
@@ -95,13 +96,10 @@ function socketFixture() {
         fake._executeRead = executeRead;
         samples.length = 0;
         await session._sampleTick();
-        assert.deepStrictEqual(
-            samples.map((sample) => sample.bytes),
-            [
-                [1, 2, 3, 4, 5, 6, 7, 8],
-                [0, 0, 128, 63]
-            ]
-        );
+        assertColumn(samples, "bytes", [
+            [1, 2, 3, 4, 5, 6, 7, 8],
+            [0, 0, 128, 63]
+        ]);
     } finally {
         await session.stop();
         await fake.stop();
@@ -115,8 +113,8 @@ function socketFixture() {
     const queued = overdue.tcl.send("read_memory 0x20000020 32 1");
     clock.time += 2001;
     overdue.tcl.socket.emit("data", Buffer.from("EP_OK:0x12345678\x1aEP_OK:0x04030201\x1a"));
-    await assert.rejects(pending, { code: "OPENOCD_RPC_TIMEOUT" });
-    await assert.rejects(queued, { code: "OPENOCD_RPC_TIMEOUT" });
+    await rejectsCode(pending, "OPENOCD_RPC_TIMEOUT");
+    await rejectsCode(queued, "OPENOCD_RPC_TIMEOUT");
     assert.strictEqual(overdue.stopped, true, "an overdue response invalidates the FIFO connection");
     assert.strictEqual(overdue.tcl.queue.length, 0);
 
@@ -135,9 +133,7 @@ function socketFixture() {
             assert.strictEqual(error.details.timeoutMs, 2000);
             assert.strictEqual(error.details.elapsedMs, 2000);
             assert.strictEqual(error.details.lastResponseAgeMs, 2000);
-            assert.strictEqual(error.details.responseReceived, false);
-            assert.strictEqual(error.details.pendingResponseBytes, 4);
-            assert.strictEqual(error.details.queuedRequests, 1);
+            assertFields(error.details, { responseReceived: false, pendingResponseBytes: 4, queuedRequests: 1 });
             assert(!JSON.stringify(error.details).includes("0x20000000"));
             return true;
         });

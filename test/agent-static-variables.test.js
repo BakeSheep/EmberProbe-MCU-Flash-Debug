@@ -4,6 +4,7 @@
 // failures inside a batch, and .bss statics emitted as NOTYPE LOCAL symbols.
 // Fixture source and regeneration: test/gdb/cpp-static-objects.test.js --fixtures.
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -69,8 +70,7 @@ const buffer = zlib.inflateSync(Buffer.from(fixture.elf, "base64"));
 
         // Display names resolve to the same symbol in layout prefetch and planning.
         const named = await read(["ep7", "ep7.port", "app::object.id", "s_anon.y"]);
-        assert.strictEqual(named.partial, undefined);
-        assert.strictEqual(named.variableErrors, undefined);
+        assertFields(named, { partial: undefined, variableErrors: undefined });
         assert.strictEqual(named.values.ep7.type, "composite");
         assert.deepStrictEqual(
             named.values.ep7.tree.members.map((member) => [member.name, member.value]),
@@ -118,10 +118,7 @@ const buffer = zlib.inflateSync(Buffer.from(fixture.elf, "base64"));
             intervalMs: 5
         });
         assert.strictEqual(sampled.samples.length, 2);
-        assert.deepStrictEqual(
-            sampled.variableErrors.map((entry) => entry.requestedName),
-            ["nope"]
-        );
+        assertColumn(sampled.variableErrors, "requestedName", ["nope"]);
 
         // All-failing requests keep the previous error codes.
         await assert.rejects(read(["nope"]), (error) => error.code === "VARIABLE_NOT_FOUND" && !error.details);
@@ -152,7 +149,7 @@ const buffer = zlib.inflateSync(Buffer.from(fixture.elf, "base64"));
             }
         ]);
         // Without a collector (watch/write paths) the layout error still aborts the request.
-        await assert.rejects(provider._elfView.prepareLayouts(["app::object"]), { code: "DWARF_BUDGET_EXCEEDED" });
+        await rejectsCode(provider._elfView.prepareLayouts(["app::object"]), "DWARF_BUDGET_EXCEEDED");
         service.layout = layout;
         object.compositeLayout = savedLayout;
 

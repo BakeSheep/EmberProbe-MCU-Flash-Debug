@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("assert");
-const { render } = require("./helpers/render-webview");
+const { render, withView } = require("./helpers/render-webview");
 const { FakeClock } = require("./helpers/fake-clock");
 const { getModernWebviewContent } = require("../src/modernView");
 const { getLiveWatchContent } = require("../src/liveWatchView");
@@ -14,135 +14,137 @@ for (const [page, html] of [
     assert.ok(Object.keys(counts).length >= 5, `${page} declares its prelude modules`);
     for (const [name, count] of Object.entries(counts)) assert.strictEqual(count, 1, `${page} evaluates ${name} once`);
 }
-const sidebar = render(
-    getModernWebviewContent({ elf: "<script>evil()</script>", debugger: "stlink.cfg", mcu: "stm32f4x.cfg" }, "en")
-);
-try {
-    sidebar.assertHealthy();
-    for (const [input, expected] of [
-        [[0, 100, 30, 130], { min: 100, max: 200 }],
-        [[0, 100, 70, -30], { min: -100, max: 0 }],
-        [[0, 100, 30, 60], { min: 0, max: 100 }]
-    ])
-        assert.deepStrictEqual({ ...sidebar.window.EmberProbeWriteList.shiftSliderBounds(...input) }, expected);
-    assert.ok(sidebar.messages.some((m) => m.type === "initCheck"));
-    for (const id of [
-        "liveValues",
-        "liveToggle",
-        "noticeGlobal",
-        "noticeFlash",
-        "noticeConfig",
-        "noticeChip",
-        "noticeLive",
-        "noticeWrite",
-        "availableVars",
-        "chipRead",
-        "chipBody",
-        "writeValues",
-        "varResizeHandle",
-        "peripheralResizeHandle",
-        "githubLink",
-        "svdStatus"
-    ])
-        assert.ok(sidebar.document.getElementById(id), id);
-    assert.strictEqual(sidebar.window.evil, undefined);
-    sidebar.send({
-        type: "availableVariables",
-        symbols: [{ name: "counter", watchType: "u32", address: 536870912, size: 4 }]
-    });
-    assert.equal(sidebar.document.querySelectorAll(".available-head > span").length, 2);
-    assert.equal(sidebar.document.querySelectorAll(".available-address").length, 0);
-    assert.equal(sidebar.document.querySelector(".available-row").children.length, 2);
-    const click = (id) => sidebar.document.getElementById(id).click();
-    const diagnostic = {
-        code: "PROBE_OPEN_FAILED",
-        message: "<script>evil()</script>",
-        details: { openocdTail: ["Failed to open device"] }
-    };
-    // A failed command's diagnostic lives in its notice: folded, text only, copied whole.
-    sidebar.send({
-        type: "notice",
-        area: "flash",
-        id: "mcu-vscode.download",
-        notice: { level: "error", titleKey: "notice.downloadFailed", error: { message: "Failed", diagnostic } }
-    });
-    const failure = sidebar.document.querySelector('#noticeFlash [data-notice-id="mcu-vscode.download"]');
-    assert(failure.classList.contains("notice--error"));
-    assert.strictEqual(failure.getAttribute("role"), "alert");
-    failure.querySelector(".notice-toggle").click();
-    const panel = failure.querySelector(".notice-diagnostic");
-    assert.strictEqual(panel.hidden, false);
-    assert(panel.textContent.includes("PROBE_OPEN_FAILED"));
-    assert.strictEqual(panel.querySelector("script"), null);
-    failure.querySelector(".notice-copy").click();
-    assert.deepStrictEqual(JSON.parse(sidebar.messages.at(-1).text), diagnostic);
-    failure.querySelector(".notice-close").click();
-    assert.deepStrictEqual(sidebar.messages.at(-1), {
-        type: "noticeDismiss",
-        area: "flash",
-        id: "mcu-vscode.download"
-    });
-    assert.strictEqual(sidebar.document.getElementById("noticeFlash").hidden, true);
-    sidebar.send({ type: "openocdStatus", state: "incompatible", message: "unsupported" });
-    const openocd = sidebar.document.querySelector('#noticeGlobal [data-notice-id="openocd"]');
-    assert(openocd.classList.contains("notice--error"));
-    assert.strictEqual(openocd.querySelector(".notice-close"), null, "OpenOCD state cannot be dismissed");
-    openocd.querySelector(".notice-action.primary").click();
-    assert.deepStrictEqual(sidebar.messages.at(-1), { type: "openocdAction", action: "select" });
-    click("chipRead");
-    assert.strictEqual(sidebar.messages.at(-1).type, "readChipInfo");
-    sidebar.send({ type: "chipInfo", info: { core: "Cortex-M4", uid: "1234", targetState: "halted" } });
-    assert.ok(sidebar.document.getElementById("chipBody").textContent.includes("Cortex-M4"));
-    sidebar.document.querySelector(".chip-copy").click();
-    assert.deepStrictEqual(sidebar.messages.at(-1), { type: "copyText", text: "1234" });
-    sidebar.send({ type: "openocdStatus", state: "ready" });
-    assert.strictEqual(sidebar.document.querySelector('[data-notice-id="openocd"]'), null);
-    const card = sidebar.document.getElementById("liveValues").closest(".live-box");
-    for (const status of [
-        { source: "dap", snapshotReady: false, mode: "debug-running-waiting", canRead: false },
-        { source: "dap", snapshotReady: true, mode: "debug-paused-ready", canRead: true },
-        { source: "openocd", mode: "debug-running-sampling", canRead: true },
-        { source: "openocd", mode: "stopped", canRead: false }
-    ]) {
-        sidebar.send({ type: "liveStatus", intentEnabled: true, canWrite: false, ...status });
-        assert.strictEqual(card.classList.contains("debug-stale"), !status.canRead);
+withView(
+    getModernWebviewContent({ elf: "<script>evil()</script>", debugger: "stlink.cfg", mcu: "stm32f4x.cfg" }, "en"),
+    (sidebar) => {
+        sidebar.assertHealthy();
+        for (const [input, expected] of [
+            [[0, 100, 30, 130], { min: 100, max: 200 }],
+            [[0, 100, 70, -30], { min: -100, max: 0 }],
+            [[0, 100, 30, 60], { min: 0, max: 100 }]
+        ])
+            assert.deepStrictEqual({ ...sidebar.window.EmberProbeWriteList.shiftSliderBounds(...input) }, expected);
+        assert.ok(sidebar.messages.some((m) => m.type === "initCheck"));
+        for (const id of [
+            "liveValues",
+            "liveToggle",
+            "noticeGlobal",
+            "noticeFlash",
+            "noticeConfig",
+            "noticeChip",
+            "noticeLive",
+            "noticeWrite",
+            "availableVars",
+            "chipRead",
+            "chipBody",
+            "writeValues",
+            "varResizeHandle",
+            "peripheralResizeHandle",
+            "githubLink",
+            "svdStatus"
+        ])
+            assert.ok(sidebar.document.getElementById(id), id);
+        assert.strictEqual(sidebar.window.evil, undefined);
+        sidebar.send({
+            type: "availableVariables",
+            symbols: [{ name: "counter", watchType: "u32", address: 536870912, size: 4 }]
+        });
+        assert.equal(sidebar.document.querySelectorAll(".available-head > span").length, 2);
+        assert.equal(sidebar.document.querySelectorAll(".available-address").length, 0);
+        assert.equal(sidebar.document.querySelector(".available-row").children.length, 2);
+        const click = (id) => sidebar.document.getElementById(id).click();
+        const diagnostic = {
+            code: "PROBE_OPEN_FAILED",
+            message: "<script>evil()</script>",
+            details: { openocdTail: ["Failed to open device"] }
+        };
+        // A failed command's diagnostic lives in its notice: folded, text only, copied whole.
+        sidebar.send({
+            type: "notice",
+            area: "flash",
+            id: "mcu-vscode.download",
+            notice: { level: "error", titleKey: "notice.downloadFailed", error: { message: "Failed", diagnostic } }
+        });
+        const failure = sidebar.document.querySelector('#noticeFlash [data-notice-id="mcu-vscode.download"]');
+        assert(failure.classList.contains("notice--error"));
+        assert.strictEqual(failure.getAttribute("role"), "alert");
+        failure.querySelector(".notice-toggle").click();
+        const panel = failure.querySelector(".notice-diagnostic");
+        assert.strictEqual(panel.hidden, false);
+        assert(panel.textContent.includes("PROBE_OPEN_FAILED"));
+        assert.strictEqual(panel.querySelector("script"), null);
+        failure.querySelector(".notice-copy").click();
+        assert.deepStrictEqual(JSON.parse(sidebar.messages.at(-1).text), diagnostic);
+        failure.querySelector(".notice-close").click();
+        assert.deepStrictEqual(sidebar.messages.at(-1), {
+            type: "noticeDismiss",
+            area: "flash",
+            id: "mcu-vscode.download"
+        });
+        assert.strictEqual(sidebar.document.getElementById("noticeFlash").hidden, true);
+        sidebar.send({ type: "openocdStatus", state: "incompatible", message: "unsupported" });
+        const openocd = sidebar.document.querySelector('#noticeGlobal [data-notice-id="openocd"]');
+        assert(openocd.classList.contains("notice--error"));
+        assert.strictEqual(openocd.querySelector(".notice-close"), null, "OpenOCD state cannot be dismissed");
+        openocd.querySelector(".notice-action.primary").click();
+        assert.deepStrictEqual(sidebar.messages.at(-1), { type: "openocdAction", action: "select" });
+        click("chipRead");
+        assert.strictEqual(sidebar.messages.at(-1).type, "readChipInfo");
+        sidebar.send({ type: "chipInfo", info: { core: "Cortex-M4", uid: "1234", targetState: "halted" } });
+        assert.ok(sidebar.document.getElementById("chipBody").textContent.includes("Cortex-M4"));
+        sidebar.document.querySelector(".chip-copy").click();
+        assert.deepStrictEqual(sidebar.messages.at(-1), { type: "copyText", text: "1234" });
+        sidebar.send({ type: "openocdStatus", state: "ready" });
+        assert.strictEqual(sidebar.document.querySelector('[data-notice-id="openocd"]'), null);
+        const card = sidebar.document.getElementById("liveValues").closest(".live-box");
+        for (const status of [
+            { source: "dap", snapshotReady: false, mode: "debug-running-waiting", canRead: false },
+            { source: "dap", snapshotReady: true, mode: "debug-paused-ready", canRead: true },
+            { source: "openocd", mode: "debug-running-sampling", canRead: true },
+            { source: "openocd", mode: "stopped", canRead: false }
+        ]) {
+            sidebar.send({ type: "liveStatus", intentEnabled: true, canWrite: false, ...status });
+            assert.strictEqual(card.classList.contains("debug-stale"), !status.canRead);
+        }
+        sidebar.send({ type: "sidebarWatchList", items: [{ name: "tick", type: "u32", address: 536870912 }] });
+        sidebar.send({ type: "liveSample", samples: [{ name: "tick", value: 7, valueText: "7", t: 1000 }] });
+        assert.ok(sidebar.document.getElementById("liveValues").textContent.includes("7"));
+        sidebar.send({
+            type: "sidebarWatchList",
+            items: [{ name: "tick", type: "u32", address: 536870916 }],
+            resetValues: true
+        });
+        assert.ok(!sidebar.document.getElementById("liveValues").textContent.includes("7"));
+        assert.strictEqual(sidebar.document.getElementById("feedbackPrompt"), null);
+        assert.strictEqual(
+            sidebar.document.querySelector(".primary-actions [data-command='mcu-vscode.debug']").textContent,
+            "Debug With Reset"
+        );
+        assert.strictEqual(sidebar.document.getElementById("githubLink").textContent, "");
+        click("githubLink");
+        assert.deepStrictEqual(sidebar.messages.at(-1), { type: "openGitHub" });
+        const peripheralTree = sidebar.document.getElementById("peripheralTree");
+        const peripheralHandle = sidebar.document.getElementById("peripheralResizeHandle");
+        peripheralTree.getBoundingClientRect = () => ({
+            height: Number.parseInt(peripheralTree.style.height, 10) || 120
+        });
+        peripheralHandle.setPointerCapture = () => {};
+        peripheralHandle.releasePointerCapture = () => {};
+        peripheralHandle.dispatchEvent(new sidebar.window.MouseEvent("pointerdown", { clientY: 100 }));
+        peripheralHandle.dispatchEvent(new sidebar.window.MouseEvent("pointermove", { clientY: 160 }));
+        peripheralHandle.dispatchEvent(new sidebar.window.MouseEvent("pointerup", { clientY: 160 }));
+        assert.strictEqual(peripheralTree.style.height, "180px");
+        click("langToggle");
+        assert.strictEqual(sidebar.messages.at(-1).type, "setLang");
+        assert.strictEqual(
+            sidebar.document.getElementById("githubLink").getAttribute("aria-label"),
+            "打开 GitHub 仓库"
+        );
+        sidebar.assertHealthy();
     }
-    sidebar.send({ type: "sidebarWatchList", items: [{ name: "tick", type: "u32", address: 536870912 }] });
-    sidebar.send({ type: "liveSample", samples: [{ name: "tick", value: 7, valueText: "7", t: 1000 }] });
-    assert.ok(sidebar.document.getElementById("liveValues").textContent.includes("7"));
-    sidebar.send({
-        type: "sidebarWatchList",
-        items: [{ name: "tick", type: "u32", address: 536870916 }],
-        resetValues: true
-    });
-    assert.ok(!sidebar.document.getElementById("liveValues").textContent.includes("7"));
-    assert.strictEqual(sidebar.document.getElementById("feedbackPrompt"), null);
-    assert.strictEqual(
-        sidebar.document.querySelector(".primary-actions [data-command='mcu-vscode.debug']").textContent,
-        "Debug With Reset"
-    );
-    assert.strictEqual(sidebar.document.getElementById("githubLink").textContent, "");
-    click("githubLink");
-    assert.deepStrictEqual(sidebar.messages.at(-1), { type: "openGitHub" });
-    const peripheralTree = sidebar.document.getElementById("peripheralTree");
-    const peripheralHandle = sidebar.document.getElementById("peripheralResizeHandle");
-    peripheralTree.getBoundingClientRect = () => ({ height: Number.parseInt(peripheralTree.style.height, 10) || 120 });
-    peripheralHandle.setPointerCapture = () => {};
-    peripheralHandle.releasePointerCapture = () => {};
-    peripheralHandle.dispatchEvent(new sidebar.window.MouseEvent("pointerdown", { clientY: 100 }));
-    peripheralHandle.dispatchEvent(new sidebar.window.MouseEvent("pointermove", { clientY: 160 }));
-    peripheralHandle.dispatchEvent(new sidebar.window.MouseEvent("pointerup", { clientY: 160 }));
-    assert.strictEqual(peripheralTree.style.height, "180px");
-    click("langToggle");
-    assert.strictEqual(sidebar.messages.at(-1).type, "setLang");
-    assert.strictEqual(sidebar.document.getElementById("githubLink").getAttribute("aria-label"), "打开 GitHub 仓库");
-    sidebar.assertHealthy();
-} finally {
-    sidebar.close();
-}
+);
 for (const lang of ["en", "zh"]) {
-    const chipSidebar = render(getModernWebviewContent({}, lang));
-    try {
+    withView(getModernWebviewContent({}, lang), (chipSidebar) => {
         const body = chipSidebar.document.getElementById("chipBody");
         const label = chipSidebar.document.getElementById("chipLabel");
         for (const hasData of [false, true]) {
@@ -184,12 +186,9 @@ for (const lang of ["en", "zh"]) {
         chipSidebar.send({ type: "chipInfoStatus", state: "ready" });
         assert.strictEqual(chipSidebar.document.getElementById("chipState").classList.contains("err"), false);
         chipSidebar.assertHealthy();
-    } finally {
-        chipSidebar.close();
-    }
+    });
 }
-const jlinkSidebar = render(getModernWebviewContent({ debugger: "jlink.cfg" }, "zh"));
-try {
+withView(getModernWebviewContent({ debugger: "jlink.cfg" }, "zh"), (jlinkSidebar) => {
     const doc = jlinkSidebar.document;
     const driver = doc.getElementById("jlinkDriverChoice");
     const probes = doc.getElementById("connectedProbeList");
@@ -579,11 +578,8 @@ try {
     assert.deepStrictEqual(jlinkSidebar.messages.at(-1), { type: "refreshConnectedProbes" });
     assert.strictEqual(section.open, false, "rescanning from the summary does not unfold the list");
     jlinkSidebar.assertHealthy();
-} finally {
-    jlinkSidebar.close();
-}
-const graph = render(getLiveWatchContent({ frequencyHz: 500, panelId: 2 }, "en"));
-try {
+});
+withView(getLiveWatchContent({ frequencyHz: 500, panelId: 2 }, "en"), (graph) => {
     graph.assertHealthy();
     assert.ok(graph.messages.some((m) => m.type === "ready" && m.panelId === 2));
     assert.strictEqual(graph.window.__CFG__.frequencyHz, 200, "requested rates are clamped to the 200 Hz maximum");
@@ -620,9 +616,7 @@ try {
     graph.document.getElementById("frequency").onchange();
     assert.deepStrictEqual(graph.messages.at(-1), { type: "setFrequency", frequencyHz: 45, panelId: 2 });
     graph.assertHealthy();
-} finally {
-    graph.close();
-}
+});
 console.log("Webview DOM and message behavior tests passed");
 
 const autocomplete = render(getLiveWatchContent({}, "en"));
@@ -726,8 +720,7 @@ console.log("Live-watch keyboard autocomplete tests passed");
         compositeLayout: layout
     };
     for (const language of ["zh", "en"]) {
-        const view = render(getModernWebviewContent({}, language));
-        try {
+        withView(getModernWebviewContent({}, language), (view) => {
             const doc = view.document;
             const search = (text) => {
                 doc.getElementById("varSearch").value = text;
@@ -796,9 +789,7 @@ console.log("Live-watch keyboard autocomplete tests passed");
             assert.equal(doc.querySelector(".av-leaf-name").textContent, "[2]");
             assert.ok(doc.querySelector(".av-children.open"), "new sampled members update active search results");
             view.assertHealthy();
-        } finally {
-            view.close();
-        }
+        });
     }
     const clock = new FakeClock();
     const lazy = render(getModernWebviewContent({}, "en"), {}, { clock });

@@ -10,14 +10,7 @@ const { origin } = require("./template");
 function checkSite(directory) {
     const base = new URL(origin);
     let references = 0;
-    for (const name of [
-        "index.html",
-        "en/index.html",
-        "install/index.html",
-        "en/install/index.html",
-        "demo/index.html",
-        "demo/editor/index.html"
-    ]) {
+    for (const name of ["index.html", "en/index.html", "install/index.html", "en/install/index.html"]) {
         const dom = new JSDOM(fs.readFileSync(path.join(directory, name), "utf8"));
         const document = dom.window.document;
         assert.ok(document.title, `${name}: missing title`);

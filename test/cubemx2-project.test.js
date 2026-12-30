@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertColumn, throwsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const path = require("path");
 const { scenario } = require("./helpers/scenario");
@@ -20,10 +21,7 @@ const description = '["Project Description"]\nworkingAreaId = "wa-1"\nversion = 
             { chip: summary.chip, projectName: summary.projectName, version: summary.cubemx2Version },
             { chip: "STM32C593RET6", projectName: "c593", version: "1.2.0" }
         );
-        assert.deepStrictEqual(
-            summary.peripherals.map((item) => item.name),
-            ["MPU", "ICACHE", "RCC", "NVIC"]
-        );
+        assertColumn(summary.peripherals, "name", ["MPU", "ICACHE", "RCC", "NVIC"]);
         assert.deepStrictEqual(summary.pins, []);
         assert.strictEqual(summary.format, "");
     });
@@ -53,10 +51,8 @@ const description = '["Project Description"]\nworkingAreaId = "wa-1"\nversion = 
             description,
             "[bad header\n" + description
         ])
-            assert.throws(() => project2.parseIoc2(bad), { code: "CUBEMX2_PROJECT_INVALID" }, bad);
-        assert.throws(() => project2.parseIoc2(Buffer.alloc(project2.MAX_IOC2_BYTES + 1, 32)), {
-            code: "CUBEMX2_PROJECT_INVALID"
-        });
+            throwsCode(() => project2.parseIoc2(bad), "CUBEMX2_PROJECT_INVALID", bad);
+        throwsCode(() => project2.parseIoc2(Buffer.alloc(project2.MAX_IOC2_BYTES + 1, 32)), "CUBEMX2_PROJECT_INVALID");
     });
 
     await scenario("Report semantic changes by section and key arrays by element id", () => {
@@ -113,9 +109,7 @@ const description = '["Project Description"]\nworkingAreaId = "wa-1"\nversion = 
         const original = project2.parseIoc2(fixture).description.workingAreaId;
         assert.strictEqual(project2.withWorkingArea(staged, original), fixture);
         assert.match(project2.newWorkingAreaId(), /^[0-9a-f-]{36}$/);
-        assert.throws(() => project2.withWorkingArea('"File: x" = """{}"""\n', "id"), {
-            code: "CUBEMX2_PROJECT_INVALID"
-        });
+        throwsCode(() => project2.withWorkingArea('"File: x" = """{}"""\n', "id"), "CUBEMX2_PROJECT_INVALID");
     });
 
     await scenario("Read CubeMX2 file groups and compare the generation record without its timestamp", () => {
@@ -138,7 +132,7 @@ const description = '["Project Description"]\nworkingAreaId = "wa-1"\nversion = 
             JSON.stringify({ files: {} }),
             JSON.stringify({ files: [{ file: "../x", fileGroup: "pack" }] })
         ])
-            assert.throws(() => project2.exportedGroups(Buffer.from(bad)), { code: "CUBEMX2_OUTPUT_INVALID" });
+            throwsCode(() => project2.exportedGroups(Buffer.from(bad)), "CUBEMX2_OUTPUT_INVALID");
         const entry = (bytes) => ({ bytes, hash: require("crypto").createHash("sha256").update(bytes).digest("hex") });
         const first = entry(record("t1", []));
         const second = entry(record("t2", []));

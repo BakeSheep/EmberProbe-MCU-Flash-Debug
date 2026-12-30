@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields, throwsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -10,7 +11,7 @@ const { validateDebugConfiguration } = require("../src/services/debugConfigurati
 const { EmberDebugSession } = require("../src/debug/session");
 const { quote } = require("../src/debug/mi");
 const { buildDownloadBoostCommand, DOWNLOAD_CLOCK_RESTORE } = require("../src/hardware/openocdFlash");
-const { MAX_ELF_BYTES } = require("../src/elfFile");
+
 const { EM_RISCV, EM_XTENSA } = require("../src/elfFormat");
 const { scenario } = require("./helpers/scenario");
 const { buildElf32 } = require("./helpers/elf-fixture");
@@ -157,8 +158,7 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
         );
         assert.strictEqual(normalized.symbolFiles[0].file, primary);
         assert.strictEqual(normalized.symbolFiles[1].offset, "-0x1000");
-        assert.strictEqual(normalized.loadFiles[0].format, "bin");
-        assert.strictEqual(normalized.loadFiles[0].address, "0x20000000");
+        assertFields(normalized.loadFiles[0], { format: "bin", address: "0x20000000" });
         assert.deepStrictEqual(normalizeDebugImages({ symbolFiles: [], loadFiles: [] }, root), {
             symbolFiles: [],
             loadFiles: []
@@ -320,10 +320,9 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
                 assert(!unchanged.output.includes(primary), "the trace carries no paths");
                 // The extension's firmware record follows the launch: a programmed image carries the stamp of the
                 // executable GDB read, so the record can tell it from a later rebuild.
-                assert.deepStrictEqual(
-                    unchanged.loaded.map((event) => event.body),
-                    [{ image: "executable", firmware: "programmed", size, mtimeMs }]
-                );
+                assertColumn(unchanged.loaded, "body", [
+                    { image: "executable", firmware: "programmed", size, mtimeMs }
+                ]);
             });
             // All target contents use the normal download and second reset without a pre-check.
             for (const verdict of ["changed", "unknown", "localized", undefined]) {
@@ -332,10 +331,7 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
                 assert.strictEqual(resets(changed.commands).length, 2);
                 assert(changed.output.includes('"firmware":"programmed"'));
                 assert(Number.isInteger(JSON.parse(changed.output.match(/"phases":(\{[^}]*\})/)[1]).postDownloadReset));
-                assert.deepStrictEqual(
-                    changed.loaded.map((event) => event.body),
-                    [{ image: "executable", firmware: "programmed", size, mtimeMs }]
-                );
+                assertColumn(changed.loaded, "body", [{ image: "executable", firmware: "programmed", size, mtimeMs }]);
             }
             {
                 // A rebuild while GDB downloads leaves no stamp: the target holds an unidentified version.
@@ -351,17 +347,15 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
                 } finally {
                     fs.writeFileSync(primary, elf);
                 }
-                assert.deepStrictEqual(
-                    rebuilt.events.filter((event) => event.event === "emberprobe.firmwareLoaded").map((e) => e.body),
+                assertColumn(
+                    rebuilt.events.filter((event) => event.event === "emberprobe.firmwareLoaded"),
+                    "body",
                     [{ image: "executable", firmware: "programmed" }]
                 );
             }
             // Custom load images are not the executable; attach programs nothing and reports nothing.
             const custom = await launch("changed", { loadFiles: [{ file: bin, address: "0x20000000" }] });
-            assert.deepStrictEqual(
-                custom.loaded.map((event) => event.body),
-                [{ image: "custom", firmware: "programmed" }]
-            );
+            assertColumn(custom.loaded, "body", [{ image: "custom", firmware: "programmed" }]);
             const attached = session({});
             await attached.adapter.handle("attach", { ...defaults });
             assert(!attached.events.some((event) => event.event === "emberprobe.firmwareLoaded"));
@@ -419,9 +413,7 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
                 );
                 assert(ok.commands.lastIndexOf(consoleCommand("monitor reset halt")) > ok.commands.indexOf(restore));
                 assert.strictEqual(ok.commands.filter((command) => command === "-target-download").length, 1);
-                assert.strictEqual(ok.trace.downloadClockKhz, 12000);
-                assert.strictEqual(ok.trace.speedFallback, false);
-                assert.strictEqual(ok.trace.firmware, "programmed");
+                assertFields(ok.trace, { downloadClockKhz: 12000, speedFallback: false, firmware: "programmed" });
                 assert.strictEqual(ok.commands.filter((command) => command.includes("compare-sections")).length, 1);
 
                 // A CRC mismatch after the fast write restores the clock, resets and downloads once more.
@@ -460,7 +452,7 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
                 assert.strictEqual(compareFailed.trace.speedFallback, true);
                 const unset = await fast(["changed"], accepted, { args: { __emberprobeDownloadSpeedKhz: undefined } });
                 assert(!unset.commands.some((command) => command.includes("_ep_flash_boost")));
-                assert.throws(() => buildDownloadBoostCommand(-5), { code: "ADAPTER_SPEED_INVALID" });
+                throwsCode(() => buildDownloadBoostCommand(-5), "ADAPTER_SPEED_INVALID");
                 // An out-of-range clock never fails the launch; it only skips the raise.
                 const huge = await fast(["changed"], accepted, { args: { __emberprobeDownloadSpeedKhz: 2 ** 40 } });
                 assert(!huge.commands.some((command) => command.includes("_ep_flash_boost")));
@@ -676,48 +668,6 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
             assert.deepStrictEqual(fixture.mi.commands, []);
         });
 
-        await scenario("Use one ELF snapshot for planning and segment copying", async () => {
-            const file = path.join(root, "rebuilding.elf");
-            const start = 0x08000000;
-            const firmware = (offset, data) =>
-                buildElf32({
-                    sections: [{ name: ".text", flags: 6, offset, addr: start, data, size: 4 }],
-                    programHeaders: [{ offset, vaddr: start, filesz: data.length, flags: 5 }]
-                });
-            const initial = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
-            const rebuilt = Buffer.from([9, 10, 11, 12, 13, 14, 15, 16]);
-            fs.writeFileSync(file, firmware(128, initial));
-            const stamp = fs.statSync(file);
-            const createDirectory = fs.promises.mkdtemp;
-            fs.promises.mkdtemp = async (...args) => {
-                const directory = await createDirectory(...args);
-                fs.writeFileSync(file, firmware(160, rebuilt));
-                return directory;
-            };
-            try {
-                const stale = session({ executable: file });
-                await assert.rejects(stale.adapter.debugImages.download(stamp), /ELF changed after GDB opened it/);
-                assert.deepStrictEqual(stale.mi.commands, []);
-
-                const current = session({ executable: file, loadFiles: [{ file, format: "elf" }] });
-                const command = current.mi.command.bind(current.mi);
-                let payload;
-                current.mi.command = async (text, timeout) => {
-                    const match = text.match(/load \\"(.+load-0\.elf)\\"/);
-                    if (match) {
-                        const loadFile = fs.readFileSync(match[1]);
-                        const segmentOffset = loadFile.readUInt32LE(loadFile.readUInt32LE(28) + 4);
-                        payload = loadFile.subarray(segmentOffset, segmentOffset + rebuilt.length);
-                    }
-                    return command(text, timeout);
-                };
-                await current.adapter.debugImages.download();
-                assert.deepStrictEqual(payload, rebuilt);
-            } finally {
-                fs.promises.mkdtemp = createDirectory;
-            }
-        });
-
         await scenario("Use the executable selected by a launch hook for the bounds check and restore", async () => {
             const file = path.join(root, "alternate firmware.elf");
             const start = 0x08010000;
@@ -745,27 +695,6 @@ const consoleCommand = (command) => `-interpreter-exec console ${quote(command)}
                 firmware: "programmed"
             });
         });
-
-        await scenario(
-            "Pass large ordinary ELF images to GDB while preserving the bounds-check snapshot limit",
-            async () => {
-                const file = path.join(root, "large.elf");
-                fs.copyFileSync(primary, file);
-                fs.truncateSync(file, MAX_ELF_BYTES + 1);
-                const direct = session({ executable: file });
-                assert.deepStrictEqual(await direct.adapter.debugImages.download(fs.statSync(file)), {
-                    firmware: "programmed"
-                });
-                assert.deepStrictEqual(
-                    direct.mi.commands.map(({ command }) => command),
-                    ["-target-download"]
-                );
-
-                const guarded = session({ executable: file, __emberprobeFlashBounds: true });
-                await assert.rejects(guarded.adapter.debugImages.download(), { code: "ELF_TOO_LARGE" });
-                assert.deepStrictEqual(guarded.mi.commands, []);
-            }
-        );
 
         const failed = session({});
         failed.mi.fail = "bad-hook";

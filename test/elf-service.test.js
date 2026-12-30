@@ -2,6 +2,7 @@
 const fs = require("fs");
 
 const assert = require("assert");
+const { assertFields, throwsCode } = require("./helpers/assertions");
 const { ElfService } = require("../src/services/elfService");
 const { createFixture } = require("./helpers/service-fixture");
 const { scenario } = require("./helpers/scenario");
@@ -78,8 +79,7 @@ const { scenario } = require("./helpers/scenario");
             }
         }).read().symbols[0];
         assert.strictEqual(typedefStruct.isComposite, true, "a typedef struct must stay composite at scalar width");
-        assert.strictEqual(typedefStruct.watchType, "");
-        assert.strictEqual(typedefStruct.hasDwarfWriteType, false);
+        assertFields(typedefStruct, { watchType: "", hasDwarfWriteType: false });
         const pointer = { name: "pointer", size: 4 };
         elfService._enrich(
             { symbols: [pointer] },
@@ -98,9 +98,7 @@ const { scenario } = require("./helpers/scenario");
                     ["value", type]
                 ])
             );
-            assert.strictEqual(handle.hasRuntimeLayout, true);
-            assert.strictEqual(handle.hasDwarfWriteType, false);
-            assert.strictEqual(handle.isComposite, false);
+            assertFields(handle, { hasRuntimeLayout: true, hasDwarfWriteType: false, isComposite: false });
             assert.strictEqual(value.hasRuntimeLayout, false);
         });
 
@@ -127,7 +125,7 @@ const { scenario } = require("./helpers/scenario");
             },
             dwarf: { parseDwarf: () => ({ types: new Map(), layouts: new Map() }) }
         });
-        assert.throws(() => oversized.read(), { code: "ELF_TOO_LARGE" }, "an ELF over the size limit is rejected");
+        throwsCode(() => oversized.read(), "ELF_TOO_LARGE", "an ELF over the size limit is rejected");
         assert.strictEqual(readCalls, 0, "the size check runs before readFileSync");
     } finally {
         fixture.dispose();

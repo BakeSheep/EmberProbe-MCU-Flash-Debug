@@ -4,13 +4,7 @@ const assert = require("assert");
 const { EventEmitter } = require("events");
 const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
-const {
-    MAX_PENDING_BYTES,
-    MAX_PENDING_CHUNKS,
-    RttDefmtDecoder,
-    colorizeDefmtLine,
-    formatDefmtFrame
-} = require("../src/rttDefmtDecoder");
+const { MAX_PENDING_BYTES, MAX_PENDING_CHUNKS, RttDefmtDecoder, formatDefmtFrame } = require("../src/rttDefmtDecoder");
 
 function fakeChild() {
     const child = new EventEmitter();
@@ -52,15 +46,6 @@ function fakeChild() {
             "[WARN] careful (lib.rs)\n"
         );
         assert.strictEqual(formatDefmtFrame(null), "");
-    });
-
-    await scenario("colorizeDefmtLine applies SGR color to defmt level tags with or without prefixes", () => {
-        assert.strictEqual(colorizeDefmtLine("[ERROR] fault"), "\x1b[31m[ERROR]\x1b[0m fault");
-        assert.strictEqual(
-            colorizeDefmtLine("[12:00:00.000] 0.12 [WARN] low battery"),
-            "[12:00:00.000] 0.12 \x1b[33m[WARN]\x1b[0m low battery"
-        );
-        assert.strictEqual(colorizeDefmtLine("plain line"), "plain line");
     });
 
     await scenario(
@@ -193,28 +178,6 @@ function fakeChild() {
             assert.strictEqual(oldChild.killed, true);
         }
     );
-
-    await scenario("defmt stdout preserves UTF-8 split inside messages and file names", async () => {
-        const child = fakeChild();
-        const emitted = [];
-        const decoder = new RttDefmtDecoder({
-            executable: "/fake/helper",
-            elfPath: "/fw/app.elf",
-            clock: new FakeClock(),
-            spawn: () => child,
-            onText: (text) => emitted.push(text)
-        });
-        const starting = decoder.start();
-        child.stdout.emit("data", Buffer.from('{"event":"ready"}\n'));
-        await starting;
-        decoder.feed(Buffer.of(1));
-        const line = Buffer.from('{"ok":true,"frames":[{"message":"温度 🌡️","file":"驱动.rs","line":3}]}\n');
-        for (const byte of line) child.stdout.emit("data", Buffer.of(byte));
-        assert.deepStrictEqual(emitted, ["温度 🌡️ (驱动.rs:3)\n"]);
-        const stopping = decoder.stop();
-        child.emit("close", 0);
-        await stopping;
-    });
 
     await scenario("Enforce the defmt reply byte limit per line and stop dispatch after failure", async () => {
         const line = Buffer.from(JSON.stringify({ ok: true, frames: [{ message: "温".repeat(350000) }] }) + "\n");

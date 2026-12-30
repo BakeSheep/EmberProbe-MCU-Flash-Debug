@@ -447,10 +447,9 @@ function injectClionPrelude(html, { origin, wsOrigin, port, token, viewId, theme
 
 class WebviewHostManager {
     /**
-     * @param {{ extensionRoot?: string, rpc?: any, themeKind?: "dark" | "light", themeOverrides?: Record<string, string> }} [options]
+     * @param {{ rpc?: any, themeKind?: "dark" | "light", themeOverrides?: Record<string, string> }} [options]
      */
     constructor(options = {}) {
-        this._extensionRoot = options.extensionRoot || path.resolve(__dirname, "..", "..");
         this._rpc = options.rpc || null;
         this._token = crypto.randomBytes(32).toString("hex");
         this._server = null;
@@ -458,7 +457,7 @@ class WebviewHostManager {
         this._preludeJs = fs.readFileSync(path.join(__dirname, "prelude.js"), "utf8");
         this._themeKind = options.themeKind === "light" ? "light" : "dark";
         this._themeOverrides = options.themeOverrides || {};
-        this._themeCss = buildThemeCss(this._themeKind, this._themeOverrides, this._extensionRoot);
+        this._themeCss = buildThemeCss(this._themeKind, this._themeOverrides);
 
         this._assets = new Map();
         this._assetKeysByPath = new Map();
@@ -521,7 +520,7 @@ class WebviewHostManager {
     setTheme(kind, overrides = {}) {
         this._themeKind = kind === "light" ? "light" : "dark";
         this._themeOverrides = overrides && typeof overrides === "object" ? { ...overrides } : {};
-        this._themeCss = buildThemeCss(this._themeKind, this._themeOverrides, this._extensionRoot);
+        this._themeCss = buildThemeCss(this._themeKind, this._themeOverrides);
         for (const entry of this._views.values()) {
             for (const ws of entry.sockets) {
                 ws.send({ kind: "theme", themeKind: this._themeKind, css: this._themeCss });

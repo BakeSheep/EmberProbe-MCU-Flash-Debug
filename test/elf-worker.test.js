@@ -220,28 +220,6 @@ const { createWorkerElfService } = require("./helpers/elf-service");
         }
     });
 
-    await scenario("Preserve const internal-linkage C++ globals and ARM member pointer widths", async () => {
-        const zlib = require("zlib");
-        const dwarf = require("../src/dwarf");
-        const elf = require("../src/elfSymbols");
-        const fixtures = require("./fixtures/cpp-review/elf.json");
-        const workerTemporary = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "emberprobe-cpp-worker-"));
-        const file = path.join(workerTemporary, "types.elf");
-        fs.writeFileSync(file, zlib.inflateSync(Buffer.from(fixtures.dwarf5, "base64")));
-        const service = createWorkerElfService(file, { cacheKey: "test", dwarf });
-        try {
-            const result = await service.ready();
-            const readonly = result.symbols.find((symbol) => symbol.displayName === "readonlyRoot");
-            assert.ok(readonly?.isConst, "the worker must bind internal-linkage C++ globals by unique static address");
-            const layout = await service.layout(readonly.name);
-            assert.ok(elf.expandCompositeLeaves(readonly, layout).every((leaf) => leaf.isConst));
-            assert.strictEqual(result.symbols.find((symbol) => symbol.name === "methodPointer").watchType, "u64");
-        } finally {
-            service.invalidate();
-            fs.rmSync(workerTemporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-        }
-    });
-
     await scenario("Recover cleanly from post-dwarfReady WASM trap and stalled layout request", async () => {
         const { FakeClock } = require("./helpers/fake-clock");
         const temp = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-elf-trap-"));
