@@ -848,12 +848,14 @@ async function testClionArchive() {
             if (!overrides.omitJar) {
                 const jar = `emberprobe-clion/lib/emberprobe-clion-${version}.jar`;
                 const file = path.join(workDir, "plugin.jar");
+                const untilBuild = overrides.untilBuild ? ` until-build="${overrides.untilBuild}"` : "";
                 await buildZip(file, [
                     [
                         "META-INF/plugin.xml",
                         `<idea-plugin>
                     <id>com.bakesheep.emberprobe</id>
                     <version>${version}-${overrides.suffix || suffix}</version>
+                    <idea-version since-build="${overrides.sinceBuild || "261"}"${untilBuild}/>
                     <depends>com.intellij.modules.os.${os}</depends>
                     <depends>com.intellij.modules.arch.${overrides.arch || arch}</depends>
                     <change-notes><![CDATA[<a href="${overrides.url || openOcdSourceUrl(version)}">Source</a>]]></change-notes>
@@ -930,6 +932,8 @@ async function testClionArchive() {
         for (const [overrides, failure] of [
             [{ arch: "arm64" }, /platform dependencies mismatch/],
             [{ suffix: "mac-arm64" }, /variant version mismatch/],
+            [{ sinceBuild: "263" }, /minimum build mismatch/],
+            [{ untilBuild: "262.*" }, /upper build limit/],
             [{ url: openOcdSourceUrl("1.2.2") }, /Missing OpenOCD source link/],
             [{ extra: source.file }, /separate Release asset/],
             ...[

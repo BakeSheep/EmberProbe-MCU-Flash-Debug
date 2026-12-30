@@ -73,7 +73,7 @@ git add package.json package-lock.json
 2. 在 Windows 构建 libwdi 与 helper，验证 WDK 二进制的 Microsoft 签名，将 libwdi 的 SHA-256 编入 helper，并生成两个未签名原生文件的 SHA-256 清单。
 3. 校验标签与发布元数据，下载并校验原生文件，并行生成并核验：
    - VS Code 分平台 VSIX：`emberprobe-win32-x64.vsix`、`emberprobe-linux-x64.vsix` 和 `emberprobe-darwin-arm64.vsix`；
-   - CLion 2026.3+ 分平台插件包 `emberprobe-clion-win32-x64.zip`、`emberprobe-clion-linux-x64.zip` 和 `emberprobe-clion-darwin-arm64.zip`。Gradle 验证共享插件结构和兼容性。`node scripts/verify-clion-plugin.js --release` 检查每个 ZIP 内的描述文件、源码链接、运行时版本和原生文件，再由 `runtime-smoke.js` 逐包验证 Sidecar。
+   - CLion 2026.1+ 分平台插件包 `emberprobe-clion-win32-x64.zip`、`emberprobe-clion-linux-x64.zip` 和 `emberprobe-clion-darwin-arm64.zip`。Gradle 验证共享插件结构和兼容性。`node scripts/verify-clion-plugin.js --release` 检查每个 ZIP 内的描述文件、源码链接、运行时版本和原生文件，再由 `runtime-smoke.js` 逐包验证 Sidecar。
 4. 将三个 VSIX、三个 CLion ZIP 和 OpenOCD 对应源码包上传到 GitHub Draft Release。附件全部上传成功后公开 Release。工作流从插件注明的公开地址匿名下载源码并核对清单中的 SHA-256，失败时阻止所有商店上传。
 5. 稳定版公开后，`publish-marketplace` 和 `publish-openvsx` 从同一个构建产物下载三个 VSIX，通过受保护的 `release` Environment 使用 OIDC 认证发布。`publish-jetbrains` 下载三个已验证的 ZIP，通过同一环境的 `JETBRAINS_MARKETPLACE_TOKEN` 调用 `scripts/publish-jetbrains.js`，以 `gradlew publishPlugin -PpublishArchiveFile=...` 逐包上传，无需重新打包。首次上架新插件 ID 时需先在 JetBrains Marketplace 网页端手工提交首个版本并通过审核，后续版本即可自动发布。
 
