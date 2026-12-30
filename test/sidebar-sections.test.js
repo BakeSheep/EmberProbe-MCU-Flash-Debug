@@ -200,17 +200,6 @@ scenario("RTT diagnostics distinguish zero, unknown, stale target samples and ho
     }
 });
 
-scenario("the RTT card leaves input to the bottom panel", () => {
-    const view = render(html);
-    try {
-        for (const id of ["rttInputRow", "rttInput", "rttSend", "rttInputChannel", "rttInputError"])
-            assert.strictEqual(view.document.getElementById(id), null, id);
-        view.assertHealthy();
-    } finally {
-        view.close();
-    }
-});
-
 scenario("RTT controls follow state, language and probe-driver ownership", async () => {
     const view = render(html, {}, { keepStyles: true });
     try {

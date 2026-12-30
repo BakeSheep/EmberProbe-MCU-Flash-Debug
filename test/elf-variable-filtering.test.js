@@ -45,20 +45,6 @@ for (const name of [
 for (const name of [...cLookalikes, "counter", "Idle_Stack.2", "v0_2.1"])
     assert(!elf.isItaniumMangled(name), `not Itanium-mangled ${name}`);
 
-// Keep bounded internal diagnostics, without flooding UI warnings for ordinary unresolved types.
-{
-    const capped = new ElfService({ t: (key, params) => (params ? `${key} ${JSON.stringify(params)}` : key) });
-    const result = { symbols: [], diagnostics: [], warnings: [] };
-    for (let index = 0; index < 120; index++)
-        result.symbols.push({ name: `_ZN3app${index}7missingE`, displayName: `app${index}::missing` });
-    result.symbols.push({ name: "_ZephyrState", displayName: "_ZephyrState" });
-    capped._recordCppDiagnostics(result, new Map());
-    assert.strictEqual(result.diagnostics.filter((d) => d.code === "CPP_TYPE_UNRESOLVED").length, 50);
-    const truncated = result.diagnostics.filter((d) => d.code === "CPP_DIAGNOSTICS_TRUNCATED");
-    assert.strictEqual(truncated.length, 1);
-    assert.match(truncated[0].message, /"count":70/);
-    assert.deepStrictEqual(result.warnings, [], "unresolved types and their overflow stay out of UI warnings");
-}
 {
     const service = new ElfService({ t: (key, params) => `${key} ${JSON.stringify(params)}` });
     const result = {

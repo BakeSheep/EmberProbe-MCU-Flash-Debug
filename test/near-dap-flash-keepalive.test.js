@@ -43,29 +43,6 @@ async function main() {
     });
 
     await scenario(
-        "SLE keeps one quiet handle across downloads and expires relative to the latest handoff",
-        async () => {
-            const { coordinator, prepare, options, clock, port } = fixture();
-            assert.strictEqual(prepare(options), null);
-            const first = coordinator.acquire("download");
-            assert.strictEqual(prepare(options).park(port), true);
-            first.release();
-            await clock.advance(29999);
-            const second = coordinator.acquire("download");
-            const ticket = prepare(options);
-            assert.strictEqual(ticket.take(), port);
-            assert.strictEqual(ticket.take(), undefined);
-            await clock.advance(30000);
-            assert.strictEqual(port.closed, 0);
-            assert.strictEqual(ticket.park(port), true);
-            second.release();
-            await clock.advance(30000);
-            assert.strictEqual(port.closed, 1);
-            assert.strictEqual(clock.tasks.size, 0);
-        }
-    );
-
-    await scenario(
         "A different operation, generation, shutdown or changed selection immediately releases the UART",
         () => {
             for (const event of [

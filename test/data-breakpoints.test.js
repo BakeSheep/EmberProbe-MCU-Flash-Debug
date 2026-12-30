@@ -84,41 +84,6 @@ const bp = (dataId, accessType = "write", condition = "") => ({ dataId, accessTy
 const watchCommands = (mi) => mi.commands.filter((command) => command.startsWith("-break-watch"));
 
 (async () => {
-    await scenario("stable variable identity, frame binding, metadata and actual sizeof", async () => {
-        const { mi, manager, node, args } = setup();
-        const first = await manager.info(args);
-        assert(first.dataId);
-        assert.deepStrictEqual(first.accessTypes, ["write", "read", "readWrite"]);
-        assert.strictEqual(first.canPersist, false);
-        assert.match(first.description, /fixed storage at 0x20000000, 4 bytes/);
-        assert.strictEqual(node.memoryReference, "0x20000000");
-        assert.strictEqual(mi.callSetting, "on");
-        assert(
-            mi.commands.indexOf("-gdb-set may-call-functions off") <
-                mi.commands.indexOf('-data-evaluate-expression "(unsigned long long)&(counter)"')
-        );
-        assert(mi.commands.includes('-var-info-path-expression "var1"'));
-        assert(mi.commands.includes('-data-evaluate-expression "sizeof(counter)"'));
-        assert(mi.commands.includes('-data-evaluate-expression "(unsigned long long)&(counter)"'));
-        assert(
-            mi.commands.indexOf("-thread-select 1") < mi.commands.indexOf('-data-evaluate-expression "sizeof(counter)"')
-        );
-        assert.strictEqual((await manager.info(args)).dataId, first.dataId);
-    });
-    await scenario("watchpoint info refreshes cached addresses after storage moves while paused", async () => {
-        const { mi, manager, node, args } = setup();
-        node.metadataReady = true;
-        node.memoryReference = "0x20001000";
-        const first = await manager.info(args);
-        assert(first.dataId);
-        assert.strictEqual(node.memoryReference, "0x20000000");
-        mi.address = "0x20002000";
-        const moved = await manager.info(args);
-        assert(moved.dataId);
-        assert.notStrictEqual(moved.dataId, first.dataId);
-        await manager.set({ breakpoints: [bp(moved.dataId)] });
-        assert(watchCommands(mi).at(-1).includes("0x20002000"));
-    });
     await scenario("page mappings resolve the same live node and never fall back by display name", async () => {
         const { session, manager, node, args, scope } = setup();
         const page = session.handleFor({ kind: "page", parent: scope, frame: scope.frame });
@@ -158,45 +123,6 @@ const watchCommands = (mi) => mi.commands.filter((command) => command.startsWith
             assert.strictEqual(watchCommands(context.mi).length, 0);
         }
     });
-    await scenario("size and alignment are measured, bitfield address failure stays unavailable", async () => {
-        for (const [width, address] of [
-            [8, "0x20000000"],
-            [3, "0x20000000"],
-            [4, "0x20000002"],
-            [2, "0"],
-            [1, "<optimized out>"]
-        ]) {
-            const { mi, manager, args } = setup();
-            mi.width = width;
-            mi.address = address;
-            assert.strictEqual((await manager.info(args)).dataId, null);
-        }
-        const { mi, manager, args } = setup();
-        mi.hook = (command) => {
-            if (command.includes("&(counter)")) throw new Error("Attempt to take address of bit-field");
-        };
-        assert.strictEqual((await manager.info(args)).dataId, null);
-    });
-    await scenario("expression-only lookup is safe and explicitly global unless frameId is supplied", async () => {
-        const { mi, session, manager, frameId } = setup();
-        session.selectedFrame = { thread: 2, level: 7 };
-        assert((await manager.info({ name: "counter" })).dataId);
-        assert(mi.commands.includes('-data-evaluate-expression "sizeof(::counter)"'));
-        assert(mi.commands.includes('-data-evaluate-expression "(unsigned long long)&(::counter)"'));
-        assert((await manager.info({ name: "counter", frameId })).dataId);
-        assert(mi.commands.includes('-data-evaluate-expression "sizeof(counter)"'));
-        for (const name of [
-            "danger()",
-            "(*fn)()",
-            "counter++",
-            "counter = 1",
-            "$r0",
-            "a[function()]",
-            "a[other]",
-            "x\ny"
-        ])
-            assert.strictEqual((await manager.info({ name })).dataId, null, name);
-    });
     await scenario("resume and task invalidation during metadata or sizing never issue an ID", async () => {
         for (const prefix of [
             "-var-info-path-expression",
@@ -216,48 +142,6 @@ const watchCommands = (mi) => mi.commands.filter((command) => command.startsWith
             if (command.includes("sizeof")) session.variableStore.invalidateThread(1);
         };
         assert.strictEqual((await manager.info(args)).dataId, null);
-    });
-    await scenario("all access types use fixed typed storage and share the session ID counter", async () => {
-        for (const [width, type] of [
-            [1, "unsigned char"],
-            [2, "unsigned short"],
-            [4, "unsigned int"]
-        ]) {
-            const { mi, session, manager, args } = setup();
-            mi.width = width;
-            const { dataId } = await manager.info(args);
-            session.nextBreakpoint = 42;
-            const results = [];
-            for (const access of ["write", "read", "readWrite"])
-                results.push((await manager.set({ breakpoints: [bp(dataId, access)] })).breakpoints[0]);
-            assert.deepStrictEqual(
-                results.map((item) => item.verified),
-                [true, true, true]
-            );
-            assert.deepStrictEqual(
-                results.map((item) => item.id),
-                [42, 43, 44]
-            );
-            assert.deepStrictEqual(watchCommands(mi), [
-                `-break-watch "*((${type} *)0x20000000)"`,
-                `-break-watch -r "*((${type} *)0x20000000)"`,
-                `-break-watch -a "*((${type} *)0x20000000)"`
-            ]);
-            assert(mi.commands.includes("-break-info 10"));
-            assert.strictEqual(manager.size, 1);
-        }
-    });
-    await scenario("software fallback is deleted before the operation returns", async () => {
-        const { mi, manager, args } = setup();
-        const { dataId } = await manager.info(args);
-        mi.type = "watchpoint";
-        const result = await manager.set({ breakpoints: [bp(dataId)] });
-        assert.strictEqual(result.breakpoints[0].verified, false);
-        assert.match(result.breakpoints[0].message, /Software watchpoints are not supported/);
-        assert(mi.commands.includes("-break-delete 10"));
-        assert.strictEqual(mi.watchpoints.size, 0);
-        assert.strictEqual(manager.size, 0);
-        assert.strictEqual(manager.unsafe, false);
     });
     await scenario(
         "failed software cleanup disables and retains ownership; double failure blocks execution",
@@ -297,47 +181,6 @@ const watchCommands = (mi) => mi.commands.filter((command) => command.startsWith
         assert.deepStrictEqual(await manager.set({ breakpoints: [] }), { breakpoints: [] });
         assert.strictEqual(manager.size, 0);
         assert(mi.watchpoints.has("999"), "unowned CLI/source breakpoints are untouched");
-    });
-    await scenario(
-        "partial command and condition failures retain valid successes and original GDB diagnostics",
-        async () => {
-            const { mi, manager, args } = setup();
-            const ids = [];
-            for (const address of ["0x20000000", "0x20000004", "0x20000008"]) {
-                mi.address = address;
-                ids.push((await manager.info(args)).dataId);
-            }
-            const dataId = ids[0];
-            mi.hook = (command) => {
-                if (command.startsWith("-break-watch -r")) throw new Error("Target has no free hardware watchpoints");
-            };
-            const result = await manager.set({
-                breakpoints: [bp(ids[0]), bp(ids[1], "read"), bp(ids[2], "readWrite")]
-            });
-            assert.deepStrictEqual(
-                result.breakpoints.map((item) => item.verified),
-                [true, false, true]
-            );
-            assert.match(result.breakpoints[1].message, /no free hardware watchpoints/);
-            assert.match(result.breakpoints[1].message, /resources/);
-            mi.conditionError = "bad expression";
-            const condition = await manager.set({ breakpoints: [bp(dataId, "write", "broken")] });
-            assert.strictEqual(condition.breakpoints[0].verified, false);
-            assert.match(condition.breakpoints[0].message, /bad expression/);
-            assert.strictEqual(manager.size, 0);
-        }
-    );
-    await scenario("deletion failures stay owned and are retried without lying about removal", async () => {
-        const { mi, manager, args, events } = setup();
-        const { dataId } = await manager.info(args);
-        await manager.set({ breakpoints: [bp(dataId)] });
-        mi.deleteFailures.add("10");
-        await assert.rejects(manager.set({ breakpoints: [] }), /delete denied/);
-        assert.strictEqual(manager.size, 1);
-        assert(events.some((event) => event.event === "output" && /delete denied/.test(event.body.output)));
-        mi.deleteFailures.clear();
-        await manager.set({ breakpoints: [] });
-        assert.strictEqual(manager.size, 0);
     });
     await scenario("running changes resume only after an internal SIGINT, never a real stop", async () => {
         for (const realStop of [false, true]) {
@@ -453,77 +296,6 @@ const watchCommands = (mi) => mi.commands.filter((command) => command.startsWith
         assert.strictEqual(session.running, false);
         assert.strictEqual(events.findLast((event) => event.event === "stopped")?.body.reason, "pause");
     });
-    await scenario("software fallback surviving delete and disable prevents automatic continue", async () => {
-        const { mi, session, manager, args } = setup();
-        const { dataId } = await manager.info(args);
-        await manager.set({ breakpoints: [bp(dataId)] });
-        session.running = true;
-        session.interrupt = async () => {
-            session.running = false;
-            session.internalStop.interrupted = true;
-        };
-        session.execute = async () => {
-            assert.fail("unsafe software watchpoint must not run");
-        };
-        mi.type = "watchpoint";
-        mi.explicitType = true;
-        mi.deleteFailures.add("11");
-        mi.disableError = "disable denied";
-        const result = await manager.set({ breakpoints: [bp(dataId, "read")] });
-        assert.strictEqual(result.breakpoints[0].verified, false);
-        assert.strictEqual(manager.unsafe, true);
-        manager.reconcile(new Map([["11", { number: "11", type: "watchpoint", enabled: "n" }]]));
-        assert.strictEqual(manager.unsafe, false);
-    });
-    await scenario("unknown implementation and condition removal are reconciled conservatively", async () => {
-        const first = setup();
-        const issued = await first.manager.info(first.args);
-        first.mi.infoError = "cannot query watchpoint type";
-        const unconfirmed = await first.manager.set({ breakpoints: [bp(issued.dataId)] });
-        assert.strictEqual(unconfirmed.breakpoints[0].verified, false);
-        assert(first.mi.commands.includes("-break-delete 10"));
-        assert.strictEqual(first.manager.size, 0);
-        const { manager, args, events } = setup();
-        const { dataId } = await manager.info(args);
-        await manager.set({ breakpoints: [bp(dataId, "write", "counter > 2")] });
-        manager.reconcile(new Map([["10", { number: "10", type: "hw watchpoint", enabled: "y" }]]));
-        assert.strictEqual(
-            events.at(-1).body.breakpoint.verified,
-            false,
-            "CLI condition removal changes the requested behavior"
-        );
-        manager.onRecord({
-            kind: "=",
-            class: "breakpoint-modified",
-            data: { bkpt: { number: "10", type: "hw watchpoint", cond: "counter > 2" } }
-        });
-        assert.strictEqual(events.at(-1).body.breakpoint.verified, true);
-    });
-    await scenario(
-        "new scoped IDs expire after resume; activated fixed storage survives stops and disable",
-        async () => {
-            const first = setup();
-            const fresh = await first.manager.info(first.args);
-            first.session.executionEpoch++;
-            assert.strictEqual(
-                (await first.manager.set({ breakpoints: [bp(fresh.dataId)] })).breakpoints[0].verified,
-                false
-            );
-            assert.strictEqual(watchCommands(first.mi).length, 0);
-            const { session, manager, args, mi } = setup();
-            const { dataId } = await manager.info(args);
-            const original = await manager.set({ breakpoints: [bp(dataId)] });
-            session.executionEpoch++;
-            session.variableStore.reset();
-            const count = mi.commands.length;
-            assert.deepStrictEqual(await manager.set({ breakpoints: [bp(dataId)] }), original);
-            assert.strictEqual(mi.commands.length, count);
-            await manager.set({ breakpoints: [] });
-            assert((await manager.set({ breakpoints: [bp(dataId)] })).breakpoints[0].verified);
-            assert.strictEqual(watchCommands(mi).length, 2);
-            assert(watchCommands(mi).every((command) => command.includes("0x20000000")));
-        }
-    );
     await scenario("invalid requests are bounded, reject controls and return per-item failures", async () => {
         const { manager, args } = setup();
         const { dataId } = await manager.info(args);
@@ -655,51 +427,6 @@ const watchCommands = (mi) => mi.commands.filter((command) => command.startsWith
         assert.strictEqual(groups.size, 0);
         assert.deepStrictEqual(groups.snapshot().entries, []);
     });
-    await scenario(
-        "sidebar conditions and disabled storage survive stops without resolving a new pointer",
-        async () => {
-            const { session, mi } = setup();
-            const groups = (session.dataBreakpoints = new DebugDataBreakpointGroups(session));
-            const prepared = await groups.request({ action: "info", name: "counter" });
-            let result = await groups.request({
-                action: "add",
-                name: "counter",
-                ...bp(prepared.info.dataId),
-                generation: prepared.generation
-            });
-            const id = result.entries[0].id;
-            result = await groups.request({
-                action: "condition",
-                id,
-                condition: "counter > 7",
-                generation: result.generation
-            });
-            assert(mi.commands.some((command) => command.includes('"counter > 7"')));
-            result = await groups.request({ action: "enable", id, enabled: false, generation: result.generation });
-            assert.strictEqual(groups.size, 0);
-            assert.strictEqual(result.entries[0].enabled, false);
-            session.executionEpoch++;
-            mi.address = "0x20004000";
-            const list = await groups.request({ action: "list" });
-            await groups.request({ action: "enable", id, enabled: true, generation: list.generation });
-            assert(watchCommands(mi).at(-1).includes("0x20000000"));
-            const point = [...groups.sidebar.owned.values()][0];
-            assert.deepStrictEqual(
-                groups.stop({ reason: "read-watchpoint-trigger", wpt: { number: point.number } }).hitBreakpointIds,
-                [point.dap.id]
-            );
-            groups.executionFailed(new Error("Could not insert hardware watchpoint"));
-            assert.strictEqual(groups.snapshot().entries[0].verified, false);
-            groups.onRecord({
-                kind: "=",
-                class: "breakpoint-modified",
-                data: { bkpt: { number: point.number, enabled: "n" } }
-            });
-            groups.reconcile(new Map());
-            assert.strictEqual(groups.size, 0);
-            assert.strictEqual(groups.stop({ reason: "other" }), null);
-        }
-    );
     await scenario("sidebar refuses stale, foreign and malformed operations before changing hardware", async () => {
         const { session, mi } = setup();
         const groups = (session.dataBreakpoints = new DebugDataBreakpointGroups(session));

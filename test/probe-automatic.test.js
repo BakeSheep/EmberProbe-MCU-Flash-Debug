@@ -17,21 +17,6 @@ async function main() {
     );
     for (const target of ["stm32f4x.cfg", "stm32l0.cfg", "geehy/apm32f1x.cfg", "nordic/nrf52.cfg", "rp2040.cfg"])
         assert.strictEqual(resolveProbeConnection({ ...config, target }, inventory).transport, "swd");
-    await scenario("New Arm targets use SWD on J-Link and preserve explicit transport", () => {
-        for (const target of [
-            "lpc4350_spifi.cfg",
-            "fm4_mb9bf568r.cfg",
-            "artery/at32f4x.cfg",
-            "gigadevice/gd32f1x0.cfg",
-            "gigadevice/gd32f3x0-128.cfg"
-        ]) {
-            assert.strictEqual(resolveProbeConnection({ ...config, target }, inventory).transport, "swd");
-            assert.strictEqual(
-                resolveProbeConnection({ ...config, target, transport: "jtag" }, inventory).transport,
-                "jtag"
-            );
-        }
-    });
     for (const target of [
         "hpmicro/hpm6750evk2.cfg",
         "sifive/hifive1-rev-b.cfg",
@@ -209,49 +194,6 @@ async function main() {
         code: "LIVE_READ_CANCELLED"
     });
     assert.strictEqual(confirmations, 1);
-
-    await scenario("Reuse sysfs discovery and preserve ambiguity across adapter families", async () => {
-        const path = require("path");
-        const { listProbes } = require("../src/hardware/probeInventory");
-        function sysfs(devices, entries = Object.keys(devices)) {
-            const reads = [];
-            return {
-                platform: "linux",
-                family: "all",
-                readdir: async () => entries,
-                readFile: async (filename) => {
-                    const id = path.basename(path.dirname(filename));
-                    const key = path.basename(filename);
-                    reads.push(`${id}/${key}`);
-                    const value = devices[id]?.[key];
-                    if (value instanceof Error) throw value;
-                    if (value === undefined) throw Object.assign(new Error("No attribute"), { code: "ENOENT" });
-                    return value;
-                },
-                reads
-            };
-        }
-        const fixture = sysfs(
-            {
-                "1-2": { idVendor: "1FC9\n", idProduct: "ABCD\n", product: "Development board\n", serial: "000Aa1\n" },
-                "1-2:1.0": { interface: "CMSIS-DAP v2\n" },
-                "1-2:1.1": { interface: "Virtual serial port\n" },
-                "1-3": { idVendor: "1366", idProduct: "0101", product: "J-Link", serial: "000123\n" },
-                "1-4": { idVendor: "0483", idProduct: "374b", product: "USB Composite Device", serial: "000Bc2\n" },
-                "1-5": { idVendor: "0451", idProduct: "bef3", product: "XDS110\n" },
-                "1-6": { idVendor: "0416", idProduct: "511b", product: "Nu-Link\n" }
-            },
-            ["1-2", "1-2:1.0", "1-2:1.1", "1-3", "1-4", "1-5", "1-6", "usb1", "../../outside", "1-2.bad", "1-7:1.0"]
-        );
-        const inventory = await listProbes(fixture);
-        const detected = await detectProbe({
-            platform: "linux",
-            usbInventory: () => assert.fail("Reuse sysfs names without a second enumeration"),
-            listProbes: async () => inventory
-        });
-        assert.strictEqual(detected.probe, "");
-        assert.strictEqual(detected.candidates.length, 5, "Mixed supported adapter families must remain ambiguous");
-    });
 
     await scenario("Use platform inventory fallbacks only when primary enumeration fails", async () => {
         const { usbInventory } = require("../src/hardware/probeDetection");

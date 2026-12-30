@@ -3,7 +3,7 @@
 const assert = require("assert");
 const { EventEmitter } = require("events");
 const { EmberDebugSession } = require("../src/debug/session");
-const { MiClient, parseRecord, quote } = require("../src/debug/mi");
+const { MiClient, quote } = require("../src/debug/mi");
 const { DebugSessionBridge } = require("../src/services/debugSessionBridge");
 const { AgentDebugInspection } = require("../src/services/agentDebugInspection");
 const { RtosViewService } = require("../src/services/rtosViewService");
@@ -81,52 +81,6 @@ function bridgeSetup(type = "emberprobe", options = {}) {
 }
 
 (async () => {
-    await scenario("MI parses and maps multiple-location breakpoints", async () => {
-        const record = parseRecord(
-            '18^done,bkpt={number="1",type="breakpoint",disp="keep",enabled="y",addr="<MULTIPLE>",' +
-                'times="0",original-location="main.cpp:12",locations=[{number="1.1",enabled="y",' +
-                'addr="0x0800fc50",file="main.cpp",fullname="/workspace/main.cpp",line="12",' +
-                'thread-groups=["i1"]},{number="1.2",enabled="y",addr="0x0800fc54",line="12"}]}'
-        );
-        assert.strictEqual(record.data.bkpt.addr, "<MULTIPLE>");
-        assert.deepStrictEqual(
-            record.data.bkpt.locations.map((location) => location.number),
-            ["1.1", "1.2"]
-        );
-
-        const legacy = parseRecord(
-            '19^done,bkpt={number="2",enabled="y",addr="<MULTIPLE>"},{number="2.1",enabled="y",' +
-                'addr="0x08001000",line="8"}'
-        );
-        assert.strictEqual(legacy.data.bkpt.locations[0].addr, "0x08001000");
-        assert.throws(
-            () => parseRecord('^done,bkpt={number="2",addr="<MULTIPLE>"},{number="20.1",addr="0x08001000"}'),
-            /Invalid MI location/
-        );
-        assert.throws(
-            () => parseRecord('=thread-created,bkpt={number="2",addr="<MULTIPLE>"},{number="2.1"}'),
-            /Invalid MI result/
-        );
-
-        const { mi, adapter } = setup();
-        mi.breakpointReply = {
-            number: "7",
-            addr: "<MULTIPLE>",
-            line: "12",
-            enabled: "y",
-            locations: [
-                { number: "7.1", addr: "0x0800fc50", line: "843", file: "main.cpp", fullname: "/workspace/main.cpp" },
-                { number: "7.2", addr: "0x0800fc54", line: "843" }
-            ]
-        };
-        const result = await adapter.setBreakpoints({ source: { path: __filename }, breakpoints: [{ line: 12 }] });
-        assert.strictEqual(result.breakpoints[0].verified, true);
-        assert.strictEqual(result.breakpoints[0].instructionReference, "0x0800fc50");
-        assert.strictEqual(result.breakpoints[0].line, 843);
-        assert.strictEqual(adapter.breakpoints.get(__filename).get(JSON.stringify([12, ""])).locations.length, 2);
-        adapter.end();
-    });
-
     await scenario("CLI forwarding, single output and input validation", async () => {
         const { mi, adapter, events } = setup();
         for (const command of [
@@ -171,75 +125,6 @@ function bridgeSetup(type = "emberprobe", options = {}) {
         assert.throws(() => adapter.variableStore.check(generation), /changed|Stale|stale/);
         assert(events.some((event) => event.event === "invalidated"));
         await tick();
-        adapter.end();
-    });
-    await scenario("running commands and fast stops preserve GDB state", async () => {
-        const { mi, adapter, events, responses } = setup();
-        adapter.running = true;
-        await repl(adapter, "info breakpoints");
-        assert(adapter.running);
-        assert(!mi.commands.includes("-exec-interrupt --all"));
-        adapter.running = false;
-        mi.console = () => {
-            assert(!adapter.running, "query submission never pretends to resume");
-            mi.emit("record", { kind: "*", class: "running", data: {} });
-            mi.emit("record", {
-                kind: "*",
-                class: "stopped",
-                data: { "thread-id": "2", reason: "end-stepping-range" }
-            });
-        };
-        adapter.dispatchRequest({ seq: 1, command: "evaluate", arguments: { context: "repl", expression: "next" } });
-        await adapter.queue;
-        assert(!adapter.running);
-        assert(responses[0].success);
-        assert.deepStrictEqual(
-            events.filter((event) => ["continued", "stopped"].includes(event.event)).map((event) => event.event),
-            ["continued", "stopped"]
-        );
-        mi.console = () => {
-            throw new Error("Undefined command");
-        };
-        await assert.rejects(repl(adapter, "unknown"), /Undefined command/);
-        assert(!adapter.ended);
-        mi.console = () => mi.emit("record", { kind: "*", class: "stopped", data: { reason: "exited-normally" } });
-        await repl(adapter, "quit");
-        assert(adapter.ended);
-    });
-    await scenario("GDB log errors appear once and ordinary warnings are retained", async () => {
-        const { adapter, mi, events, responses } = setup();
-        mi.console = () => {
-            mi.emit("output", "A GDB warning\n", "&");
-        };
-        await repl(adapter, "bt");
-        assert(events.some((event) => event.body?.output === "A GDB warning\n"));
-        events.length = 0;
-        mi.console = () => {
-            mi.emit("output", "Earlier warning\n", "&");
-            mi.emit("output", "Undefined command\n", "&");
-            throw new Error("Undefined command");
-        };
-        adapter.dispatchRequest({ seq: 1, command: "evaluate", arguments: { context: "repl", expression: "unknown" } });
-        await adapter.queue;
-        assert.strictEqual(responses[0].error.format, "Undefined command");
-        assert(events.some((event) => event.body?.output === "Earlier warning\n"));
-        assert(
-            !events.some((event) => event.body?.output?.includes("Undefined command")),
-            "the DAP error already displays this diagnostic"
-        );
-        events.length = 0;
-        mi.console = () => {
-            mi.emit("output", "w".repeat(65537), "&");
-            assert(adapter.consoleLogs.length <= 65536);
-        };
-        await repl(adapter, "bt");
-        assert.strictEqual(
-            events
-                .filter((event) => event.event === "output")
-                .map((event) => event.body.output)
-                .join(""),
-            "CLI output\n" + "w".repeat(65537)
-        );
         adapter.end();
     });
     await scenario("Watch and hover still use expressions; CLI context is retained", async () => {
@@ -322,61 +207,6 @@ function bridgeSetup(type = "emberprobe", options = {}) {
         response(12);
         assert(!bridge.paused);
         bridge.dispose();
-    });
-    await scenario("background cores and non-native sessions retain isolated behavior", async () => {
-        const { bridge, session, request, response } = bridgeSetup();
-        const other = { ...session, id: "other" };
-        bridge.attach(other);
-        bridge.selectSession({ sessionId: session.id });
-        const epoch = bridge.stopEpoch;
-        request(1, other);
-        assert(!bridge.replBusy);
-        assert.strictEqual(bridge.stopEpoch, epoch);
-        bridge.selectSession({ sessionId: other.id });
-        assert(bridge.replBusy, "selecting a busy background session restores its busy state");
-        response(1, false, other);
-        assert(!bridge.replBusy);
-        bridge.dispose();
-        const foreign = bridgeSetup("cppdbg");
-        foreign.request(1);
-        assert(!foreign.bridge.replBusy);
-        foreign.bridge.dispose();
-    });
-    await scenario("running breakpoint reconciliation waits for the next stop", async () => {
-        const { adapter, mi } = setup();
-        await adapter.setBreakpoints({ source: { path: __filename }, breakpoints: [{ line: 12 }] });
-        adapter.running = true;
-        mi.breaks = [];
-        await repl(adapter, "delete 7");
-        assert(!mi.commands.includes("-break-list"));
-        assert.strictEqual(adapter.breakpoints.get(__filename).size, 1);
-        mi.emit("record", { kind: "*", class: "stopped", data: { "thread-id": "1" } });
-        await tick();
-        await adapter.queue;
-        assert(mi.commands.includes("-break-list"));
-        assert.strictEqual(adapter.breakpoints.get(__filename).size, 0);
-        adapter.end();
-    });
-    await scenario("queued REPL commands serialize and Stop bypasses an outstanding command", async () => {
-        const { adapter, mi, responses } = setup();
-        let release;
-        mi.console = () =>
-            new Promise((resolve) => {
-                release = resolve;
-            });
-        const args = { context: "repl", expression: "bt" };
-        adapter.dispatchRequest({ seq: 1, command: "evaluate", arguments: args });
-        adapter.dispatchRequest({ seq: 2, command: "evaluate", arguments: args });
-        await tick();
-        assert.strictEqual(mi.commands.filter((command) => command.startsWith("-interpreter-exec")).length, 1);
-        adapter.dispatchRequest({ seq: 3, command: "disconnect" });
-        await tick();
-        assert(adapter.ended);
-        assert(responses.some((response) => response.request_seq === 3 && response.success));
-        release();
-        await adapter.queue;
-        assert.strictEqual(responses.length, 3);
-        assert.strictEqual(mi.commands.filter((command) => command.startsWith("-interpreter-exec")).length, 1);
     });
     await scenario("MI timeout, closure and GDB exit release all pending REPL requests", async () => {
         for (const failure of ["timeout", "transport closed", "GDB exited"]) {

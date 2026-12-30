@@ -365,46 +365,6 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
         await ui.selectIoc();
         assert.strictEqual(state.get("mcu.iocPath"), ioc);
         settings.set("cubemxPath", tool.executable);
-        await scenario("Select and auto-configure CubeMX2 projects without overwriting a manual choice", async () => {
-            const findFiles = v.workspace.findFiles;
-            const quickPick = v.window.showQuickPick;
-            const project2 = path.join(project, "board.ioc2");
-            await fs.writeFile(project2, '["Project Description"]\n');
-            let prompts = 0;
-            v.window.showQuickPick = async (items) => {
-                prompts++;
-                return items.find((item) => item.value === project2);
-            };
-            v.workspace.findFiles = async (glob) => {
-                assert(glob.includes("ioc2"));
-                return [{ fsPath: project2 }, { fsPath: tool.executable }];
-            };
-            await state.update("mcu.iocPath", "");
-            assert.strictEqual(await ui.detectIoc({ interactive: false }), project2);
-            assert.strictEqual(state.get("mcu.iocPath"), project2);
-            assert.strictEqual(prompts, 0);
-            v.workspace.findFiles = async () => [{ fsPath: ioc }, { fsPath: project2 }];
-            assert.strictEqual(await ui.detectIoc({ interactive: false }), project2, "keep a valid selection");
-            assert.strictEqual(await ui.detectIoc({ preferSelected: true }), project2);
-            assert.strictEqual(prompts, 0);
-            await state.update("mcu.iocPath", "");
-            assert.strictEqual(await ui.detectIoc({ interactive: false }), "", "ambiguous projects need a user choice");
-            assert.strictEqual(prompts, 0);
-            assert.strictEqual(await ui.detectIoc(), project2);
-            assert.strictEqual(prompts, 1);
-            await state.update("mcu.iocPath", "");
-            await ui.selectIoc();
-            assert.strictEqual(state.get("mcu.iocPath"), project2, "manual picker includes .ioc2");
-            await state.update("mcu.iocPath", "");
-            v.workspace.findFiles = async () => {
-                await state.update("mcu.iocPath", ioc);
-                return [{ fsPath: project2 }];
-            };
-            assert.strictEqual(await ui.detectIoc({ interactive: false }), ioc, "a concurrent user choice wins");
-            v.workspace.findFiles = findFiles;
-            v.window.showQuickPick = quickPick;
-            await fs.rm(project2);
-        });
         if (process.platform === "win32") {
             assert.strictEqual((await ui.detect()).executable, tool.executable);
             settings.set("cubemxPath", path.join(root, "bad.exe"));

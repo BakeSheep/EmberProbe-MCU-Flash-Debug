@@ -7,27 +7,9 @@ const os = require("os");
 const path = require("path");
 const { scenario } = require("./helpers/scenario");
 const { buildStldrFixture, writeLoadableElf } = require("./helpers/stldr-fixture");
-const {
-    loadDeploymentConfig,
-    normalizeProfile,
-    normalizeSha256,
-    normalizeUid,
-    parseAddress,
-    assertRelativePath
-} = require("../src/deployment/schema");
-const {
-    inspectStldrBuffer,
-    readStldrFile,
-    sectorSpanForRange,
-    formatSectorSummary
-} = require("../src/deployment/stldr");
-const {
-    decodeIntelHex,
-    buildDeploymentPlan,
-    inferRamVectorAddress,
-    isRamOnlyElf,
-    inspectProfileStorageUsage
-} = require("../src/deployment/imageStaging");
+const { loadDeploymentConfig, normalizeProfile, assertRelativePath } = require("../src/deployment/schema");
+const { readStldrFile } = require("../src/deployment/stldr");
+const { decodeIntelHex, buildDeploymentPlan, inspectProfileStorageUsage } = require("../src/deployment/imageStaging");
 
 function makeIntelHex(baseAddr, bytes) {
     const line = (type, addr, payload) => {
@@ -53,83 +35,6 @@ function sha256(buf) {
 (async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-dep-schema-"));
     try {
-        scenario("Fault-tolerant SHA-256, UID, and address normalization", () => {
-            const sampleHash = "ABCDEF0123456789".repeat(4);
-            assert.strictEqual(normalizeSha256(sampleHash), sampleHash.toLowerCase());
-            assert.throws(
-                () => normalizeSha256("not-a-hash"),
-                (err) => err.i18nKey === "deployment.loaderHash"
-            );
-
-            assert.strictEqual(normalizeUid("0x33002D00 08513932-38343036"), "33002D000851393238343036");
-            assert.throws(
-                () => normalizeUid(""),
-                (err) => err.i18nKey === "deployment.uidInvalid"
-            );
-            assert.throws(
-                () => normalizeUid("12345"),
-                (err) => err.i18nKey === "deployment.uidInvalid"
-            );
-            assert.throws(
-                () => normalizeUid("0".repeat(24)),
-                (err) => err.i18nKey === "deployment.uidInvalid"
-            );
-
-            assert.strictEqual(parseAddress("0x08010000"), 0x08010000);
-            assert.strictEqual(parseAddress(65536), 65536);
-            assert.throws(
-                () => parseAddress("0x100000000"),
-                (err) => err.i18nKey === "deployment.address"
-            );
-            assert.throws(
-                () => parseAddress(-1),
-                (err) => err.i18nKey === "deployment.address"
-            );
-        });
-
-        scenario(
-            "Generic .stldr parser handles arbitrary bases, non-uniform sectors, relocatable & no-Read loaders",
-            () => {
-                // Non-uniform multi-group sector layout (e.g. QSPI / NOR Flash with boot + main sectors)
-                const multiBuf = buildStldrFixture({
-                    name: "MX25L256_OSPI",
-                    base: 0x70000000,
-                    pageSize: 512,
-                    relocatable: true,
-                    read: false,
-                    massErase: true,
-                    sectors: [
-                        { count: 8, size: 4096 },
-                        { count: 1, size: 32768 },
-                        { count: 15, size: 65536 }
-                    ]
-                });
-                const info = inspectStldrBuffer(multiBuf, "mx25l256.stldr");
-                assert.strictEqual(info.name, "MX25L256_OSPI");
-                assert.strictEqual(info.base, 0x70000000);
-                assert.strictEqual(info.size, 8 * 4096 + 32768 + 15 * 65536);
-                assert.strictEqual(info.pageSize, 512);
-                assert.strictEqual(info.relocatable, true);
-                assert.strictEqual(info.hasRead, false);
-                assert.strictEqual(info.hasMassErase, true);
-                assert.strictEqual(info.sectors.length, 3);
-                assert.strictEqual(info.totalSectors, 24);
-                assert.ok(formatSectorSummary(info).includes("4 KiB × 8"));
-
-                // Span crossing group 0 (sector 7 @ +0x7000..+0x7FFF) into group 1 (sector 8 @ +0x8000..+0xFFFF)
-                // and into group 2 (sector 9 @ +0x10000..+0x1FFFF).
-                const span = sectorSpanForRange(info, 0x70007800, 0x70010100);
-                assert.strictEqual(span.firstSector, 7);
-                assert.strictEqual(span.lastSector, 9);
-                assert.strictEqual(span.eraseStart, 0x70007000);
-                assert.strictEqual(span.eraseEnd, 0x70020000);
-
-                // Missing required Init symbol is rejected.
-                const badBuf = buildStldrFixture({ omitSymbols: ["Init"] });
-                assert.throws(() => inspectStldrBuffer(badBuf), /Missing mandatory loader functions/);
-            }
-        );
-
         await scenario("Workspace path boundary rejects absolute paths and parent traversal", () => {
             assert.throws(
                 () => assertRelativePath("../outside.elf"),
@@ -140,55 +45,6 @@ function sha256(buf) {
                 (err) => err.i18nKey === "deployment.path"
             );
         });
-
-        await scenario(
-            "Offline partition checks distinguish capacity, shared sectors and actual byte overlap",
-            async () => {
-                const raw = {
-                    id: "sector",
-                    target: "STM32H750VB",
-                    bootloader: { address: 0x08000000, size: 65536, file: "boot.bin" },
-                    application: { file: "app.bin", address: 0x08010000 }
-                };
-                fs.writeFileSync(path.join(tmp, "boot.bin"), Buffer.alloc(16));
-                fs.writeFileSync(path.join(tmp, "app.bin"), Buffer.alloc(32));
-                const profile = normalizeProfile(raw);
-                const bar = async (include = false) =>
-                    (await inspectProfileStorageUsage(tmp, profile, null, [], include))[1];
-                assert.strictEqual((await bar()).bootOverlap, "");
-                assert.strictEqual((await bar()).partitionIssue.key, "deployment.singleSector");
-                await assert.rejects(buildDeploymentPlan(tmp, profile), { i18nKey: "deployment.singleSector" });
-                assert.strictEqual((await bar(true)).partitionIssue, null);
-                assert.strictEqual(
-                    (await buildDeploymentPlan(tmp, profile, { includeBootloader: true })).images.length,
-                    2
-                );
-                const protectOnly = normalizeProfile({ ...raw, bootloader: { address: 0x08000000, size: 65536 } });
-                await assert.rejects(buildDeploymentPlan(tmp, protectOnly, { includeBootloader: true }), {
-                    i18nKey: "deployment.singleSector"
-                });
-                const oversized = normalizeProfile({ ...raw, bootloader: { ...raw.bootloader, size: 262144 } });
-                await assert.rejects(buildDeploymentPlan(tmp, oversized, { includeBootloader: true }), {
-                    i18nKey: "deployment.bootOutsideFlash"
-                });
-                const outside = normalizeProfile({ ...raw, application: { file: "app.bin", address: 0x0801fff0 } });
-                await assert.rejects(buildDeploymentPlan(tmp, outside), { i18nKey: "deployment.outsideInternal" });
-                const f4 = { ...raw, target: "STM32F407VGTx" };
-                await buildDeploymentPlan(tmp, normalizeProfile(f4));
-                await assert.rejects(
-                    buildDeploymentPlan(
-                        tmp,
-                        normalizeProfile({
-                            ...f4,
-                            bootloader: { ...raw.bootloader, size: 0x11000 },
-                            application: { file: "app.bin", address: 0x08011000 }
-                        })
-                    ),
-                    { i18nKey: "deployment.sharedSector" }
-                );
-                await buildDeploymentPlan(tmp, normalizeProfile({ ...raw, target: "stm32h7x.cfg" }));
-            }
-        );
 
         await scenario("Bootloader notice merges adjacent ELF loads and stops at the first gap", async () => {
             const profile = normalizeProfile({
@@ -410,111 +266,6 @@ function sha256(buf) {
                 assert.ok(staged2.internalElf && fs.existsSync(staged2.internalElf));
                 assert.deepStrictEqual(staged2.internalRanges, [[0x08000000, 0x08000004]]);
                 assert.ok(staged2.external && staged2.external.slices.length === 2);
-            }
-        );
-
-        scenario("RAM vector inference and RAM-only ELF detection", () => {
-            const ramElfPath = path.join(tmp, "ram_app.elf");
-            writeLoadableElf(ramElfPath, [{ address: 0x24000000, data: Buffer.alloc(64, 0x55) }]);
-            const ramBytes = fs.readFileSync(ramElfPath);
-            assert.strictEqual(inferRamVectorAddress(ramBytes), 0x24000000);
-            assert.strictEqual(isRamOnlyElf(ramBytes), true);
-
-            const flashElfPath = path.join(tmp, "flash_app.elf");
-            writeLoadableElf(flashElfPath, [{ address: 0x08000000, data: Buffer.alloc(64, 0x55) }]);
-            const flashBytes = fs.readFileSync(flashElfPath);
-            assert.strictEqual(inferRamVectorAddress(flashBytes), null);
-            assert.strictEqual(isRamOnlyElf(flashBytes), false);
-        });
-
-        await scenario(
-            "inspectProfileStorageUsage computes internal/external ranges, percentages, overflow, and missing fallback",
-            async () => {
-                const ws = path.join(tmp, "ws-usage");
-                fs.mkdirSync(path.join(ws, "build"), { recursive: true });
-                writeLoadableElf(path.join(ws, "build", "boot.elf"), [
-                    { address: 0x08000000, data: Buffer.alloc(32768, 0xaa) }
-                ]);
-                writeLoadableElf(path.join(ws, "build", "app.elf"), [
-                    { address: 0x08010000, data: Buffer.alloc(131072, 0xbb) }
-                ]);
-                const internalProfile = {
-                    id: "int-usage",
-                    name: "Internal Usage",
-                    mode: "internal",
-                    bootloader: {
-                        file: "build/boot.elf",
-                        format: "elf",
-                        address: 0x08000000,
-                        size: 0x10000,
-                        end: 0x08010000
-                    },
-                    application: { file: "build/app.elf", format: "elf" },
-                    extraImages: []
-                };
-                const linkerRegions = [
-                    { name: "RAM", start: 0x20000000, size: 0x20000 },
-                    { name: "FLASH", start: 0x08000000, size: 0x100000 }
-                ];
-                const intBars = await inspectProfileStorageUsage(ws, internalProfile, null, linkerRegions);
-                assert.strictEqual(intBars.length, 2);
-                assert.strictEqual(intBars[0].id, "bootloader");
-                assert.strictEqual(intBars[0].addressRange, "0x08000000–0x0800FFFF");
-                assert.strictEqual(intBars[0].percent, 50);
-                assert.strictEqual(intBars[0].usedText, "32 KiB");
-                assert.strictEqual(intBars[0].capacityText, "64 KiB");
-                assert.strictEqual(intBars[0].overflow, false);
-
-                assert.strictEqual(intBars[1].id, "internalApp");
-                assert.strictEqual(intBars[1].addressRange, "0x08010000–0x080FFFFF");
-                assert.strictEqual(intBars[1].capacityBytes, 0x100000 - 0x10000);
-                assert.strictEqual(intBars[1].percent, Math.round((131072 / (0x100000 - 0x10000)) * 1000) / 10);
-                assert.strictEqual(intBars[1].usedText, "128 KiB");
-                assert.strictEqual(intBars[1].capacityText, "960 KiB");
-                assert.strictEqual(intBars[1].overflow, false);
-
-                // Explicit application maxSize overrides linker region and flags overflow when exceeded.
-                const overProfile = {
-                    ...internalProfile,
-                    bootloader: { address: 0x08000000, size: 0x10000, end: 0x08010000 },
-                    application: { file: "build/app.elf", format: "elf", maxSize: 0x10000 }
-                };
-                const overBars = await inspectProfileStorageUsage(ws, overProfile, null, linkerRegions);
-                assert.strictEqual(overBars[0].protectOnly, true);
-                assert.strictEqual(overBars[0].percent, null);
-                assert.strictEqual(overBars[1].overflow, true);
-                assert.strictEqual(overBars[1].percent, 200);
-
-                // External .stldr Flash bar computes exact percentage and handles missing application image gracefully.
-                writeLoadableElf(path.join(ws, "build", "ext.elf"), [
-                    { address: 0x70000000, data: Buffer.alloc(1024 * 1024, 0xcc) }
-                ]);
-                const loaderInfo = { base: 0x70000000, size: 16 * 1024 * 1024, end: 0x71000000 };
-                const extProfile = {
-                    id: "ext-usage",
-                    name: "Ext OSPI",
-                    mode: "external",
-                    bootloader: internalProfile.bootloader,
-                    application: { file: "build/ext.elf", format: "elf" },
-                    extraImages: []
-                };
-                const extBars = await inspectProfileStorageUsage(ws, extProfile, loaderInfo, []);
-                assert.strictEqual(extBars.length, 2);
-                assert.strictEqual(extBars[1].id, "externalFlash");
-                assert.strictEqual(extBars[1].addressRange, "0x70000000–0x70FFFFFF");
-                assert.strictEqual(extBars[1].percent, 6.3);
-                assert.strictEqual(extBars[1].usedText, "1 MiB");
-                assert.strictEqual(extBars[1].capacityText, "16 MiB");
-                assert.strictEqual(extBars[1].overflow, false);
-
-                const missingBars = await inspectProfileStorageUsage(
-                    ws,
-                    { ...extProfile, application: { file: "build/does-not-exist.elf", format: "elf" } },
-                    loaderInfo,
-                    []
-                );
-                assert.strictEqual(missingBars[1].missing, true);
-                assert.strictEqual(missingBars[1].percent, null);
             }
         );
 

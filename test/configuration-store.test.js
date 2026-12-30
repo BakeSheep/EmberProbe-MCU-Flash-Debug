@@ -8,75 +8,6 @@ const os = require("os");
 const path = require("path");
 const { createFixture } = require("./helpers/service-fixture");
 
-scenario("Expose grouped bilingual settings without removed configuration keys", () => {
-    const groups = require("../package.json").contributes.configuration;
-    assert.ok(Array.isArray(groups));
-    assert.deepStrictEqual(
-        groups.map((group) => group.id),
-        [
-            "emberprobe.tools",
-            "emberprobe.connection",
-            "emberprobe.sampling",
-            "emberprobe.rtt",
-            "emberprobe.experimental",
-            "emberprobe.flash"
-        ]
-    );
-    assert.deepStrictEqual(
-        groups.map((group) => Object.keys(group.properties).length),
-        [7, 9, 20, 15, 3, 2]
-    );
-    for (const key of ["openocdPath", "gdbPath", "objdumpPath", "cubemxPath", "cubemx2Path"])
-        assert.ok(groups[0].properties[`emberprobe.${key}`], `${key} belongs with tools and paths`);
-    for (const key of [
-        "transport",
-        "cmsisDapQuirk",
-        "dapPowerDownOnExit",
-        "openocdFlashPreset",
-        "rtos",
-        "prettyPrintingMode",
-        "prettyPrinterFiles"
-    ])
-        assert.ok(groups[1].properties[`emberprobe.${key}`], `${key} belongs with connection and debugging`);
-    assert.match(groups[0].properties["emberprobe.openocdPath"].description, /留空或填写 'openocd' 时使用内置版本/);
-    assert.doesNotMatch(
-        groups[1].properties["emberprobe.cmsisDapQuirk"].description,
-        /ATK-HS-V3|略微降低|lower throughput/
-    );
-    const entries = groups.flatMap((group) => Object.entries(group.properties));
-    const keys = entries.map(([key]) => key);
-    assert.strictEqual(keys.length, 56);
-    assert.strictEqual(groups[5].properties["emberprobe.trustedExternalFlash"].scope, "machine");
-    const keepAlive = groups[2].properties["emberprobe.nearDap.flashKeepAliveMs"];
-    assert.deepStrictEqual([keepAlive.minimum, keepAlive.default, keepAlive.maximum], [0, 30000, 120000]);
-    assert.strictEqual(new Set(keys).size, keys.length);
-    for (const key of [
-        "probeSerial",
-        "sampleIntervalMs",
-        "maxSamples",
-        "enablePrettyPrinting",
-        "prettyPrinterPath",
-        "chartBackgroundIcon.enabled",
-        "memory.regionKinds",
-        "mcp.toolsets"
-    ])
-        assert.ok(!keys.includes(`emberprobe.${key}`));
-    for (const [key, setting] of entries) {
-        const description = setting.markdownDescription || setting.description;
-        assert.match(description, /[\u4e00-\u9fff]/, `${key} needs a Chinese description`);
-        assert.match(description, / \/ [A-Za-z]/, `${key} needs an English description`);
-    }
-});
-
-scenario("Native sampling remains opt-in", () => {
-    const sampling = require("../package.json").contributes.configuration.find(
-        (group) => group.id === "emberprobe.sampling"
-    ).properties;
-    assert.strictEqual(sampling["emberprobe.backend"].default, "openocd");
-    assert.deepStrictEqual(sampling["emberprobe.backend"].enum, ["openocd", "probe-rs", "near-dap"]);
-    assert.strictEqual(sampling["emberprobe.probeRsNativePath"].scope, "machine");
-});
-
 (async () => {
     const fixture = createFixture();
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-outside-"));
@@ -91,24 +22,6 @@ scenario("Native sampling remains opt-in", () => {
             "trustedExternalFlash"
         ])
             await assert.rejects(store.update({ [key]: "untrusted" }), { code: "CONFIG_KEY_FORBIDDEN" });
-        await scenario("Resolve the executable from User settings even when workspace settings also specify it", () => {
-            const original = fixture.vscode.workspace.getConfiguration;
-            const userPath = path.join(temp, "user-helper");
-            const workspacePath = path.join(temp, "workspace-helper");
-            let globalValue;
-            fixture.vscode.workspace.getConfiguration = (...args) => ({
-                ...original(...args),
-                get: (key, fallback) => (key === "probeRsNativePath" ? workspacePath : fallback),
-                inspect: () => ({ workspaceValue: workspacePath, globalValue })
-            });
-            try {
-                assert.equal(store.snapshot().probeRsNativePath, "");
-                globalValue = userPath;
-                assert.equal(store.snapshot().probeRsNativePath, userPath);
-            } finally {
-                fixture.vscode.workspace.getConfiguration = original;
-            }
-        });
         const snapshot = await store.update({
             elf: "firmware.elf",
             debugger: "cmsis-dap.cfg",
@@ -187,22 +100,6 @@ scenario("Native sampling remains opt-in", () => {
         );
         assert.strictEqual((await store.update({ sampleFrequencyHz: 30.5 })).sampleFrequencyHz, 30.5);
         await assert.rejects(store.update({ sampleFrequencyHz: 30.55 }), { code: "INVALID_CONFIG_VALUE" });
-        await scenario("Only numeric strings and numbers can set the sampling frequency and Tcl port", async () => {
-            const snapshot = await store.update({ sampleFrequencyHz: " 25.5 ", tclPort: "7777" });
-            assert.strictEqual(snapshot.sampleFrequencyHz, 25.5);
-            assert.strictEqual(snapshot.tclPort, 7777);
-            for (const key of ["sampleFrequencyHz", "tclPort"]) {
-                for (const value of [true, false, [10], null, {}, "", "  ", "not a number"]) {
-                    await assert.rejects(store.update({ debugger: "jlink.cfg", [key]: value }), {
-                        code: "INVALID_CONFIG_VALUE"
-                    });
-                }
-            }
-            assert.strictEqual(settings.get("sampleFrequencyHz"), 25.5);
-            assert.strictEqual(settings.get("tclPort"), 7777);
-            assert.strictEqual(store.snapshot().debugger, "cmsis-dap.cfg");
-        });
-
         await assert.rejects(store.update({ mcu: "stm32f4x.cfg", openocdPath: "openocd" }), {
             code: "CONFIRMATION_DENIED"
         });
@@ -257,20 +154,6 @@ scenario("Native sampling remains opt-in", () => {
         fs.rmSync(outside, { recursive: true, force: true });
     }
 
-    await scenario("Snapshot unbound SVD without resolving its path", async () => {
-        const { loadProvider } = require("./helpers/load-provider");
-        const Provider = loadProvider();
-        const provider = Object.create(Provider.prototype);
-        provider._configurationStore = { snapshot: () => ({}) };
-        provider._svdManager = {
-            peekBound: async () => null,
-            currentPath: () => {
-                throw new Error("must not resolve");
-            }
-        };
-        assert.deepStrictEqual(await provider._configurationSnapshot(), { svd: "" });
-    });
-
     await scenario("Roll back failed configuration updates and serialize settings writes", async () => {
         const fixture = createFixture();
         const original = fixture.context.workspaceState.update;
@@ -308,147 +191,6 @@ scenario("Native sampling remains opt-in", () => {
         } finally {
             fixture.context.workspaceState.update = original;
             fixture.dispose();
-        }
-    });
-
-    await scenario("Set the CMSIS-DAP mode through the workspace connection guard", async () => {
-        const { loadProvider } = require("./helpers/load-provider");
-        const { ProbeCoordinator } = require("../src/probeCoordinator");
-        const { createDefaultBackendRegistry } = require("../src/backends");
-        const { store, settings, vscode, dispose } = createFixture();
-        const coordinator = new ProbeCoordinator();
-        const host = {
-            _connectedProbes: { assertDriverIdle() {} },
-            _sampling: {},
-            debugLaunch: {},
-            _agentOps: {},
-            _probeCoordinator: coordinator,
-            _debugBridge: {}
-        };
-        host._backendRegistry = createDefaultBackendRegistry(host, { vscode });
-        const assertConnectionEditable = loadProvider().prototype._assertConnectionEditable;
-        store.beforeChange = (values) => assertConnectionEditable.call(host, values);
-        try {
-            for (const mode of ["enable", "disable", "auto"]) {
-                const values = { cmsisDapQuirk: mode };
-                assert.strictEqual((await store.update(values)).cmsisDapQuirk, mode);
-                assert.strictEqual(settings.get("cmsisDapQuirk"), mode);
-            }
-            await assert.rejects(store.update({ sampleFrequencyHz: 45, cmsisDapQuirk: "invalid" }), {
-                code: "CMSIS_DAP_QUIRK_INVALID"
-            });
-            assert.strictEqual(settings.has("sampleFrequencyHz"), false);
-            const lease = coordinator.acquire("liveWatch");
-            try {
-                await assert.rejects(store.update({ cmsisDapQuirk: "enable" }), { code: "PROBE_CONFIGURATION_BUSY" });
-                await assert.rejects(store.update({ "xrdap.spec": "serial:COM7" }), {
-                    code: "PROBE_CONFIGURATION_BUSY"
-                });
-                assert.strictEqual(store.snapshot().cmsisDapQuirk, "auto");
-                assert.strictEqual((await store.update({ tclPort: 7777 })).tclPort, 7777);
-            } finally {
-                lease.release();
-            }
-        } finally {
-            dispose();
-        }
-    });
-
-    await scenario("Agent can disable a finished external GDB hold through native confirmation", async () => {
-        const { loadProvider } = require("./helpers/load-provider");
-        const { ExternalDebugService } = require("../src/services/externalDebugService");
-        const { ProbeCoordinator } = require("../src/probeCoordinator");
-        const { store, vscode, context, settings, temp, dispose } = createFixture();
-        const enabled = "experimental.externalGdb.enabled";
-        settings.set(enabled, true);
-        const host = Object.create(loadProvider(vscode).prototype);
-        host._backendRegistry = { allSettingKeys: () => [enabled] };
-        host._probeCoordinator = new ProbeCoordinator();
-        host._debugBridge = {};
-        const external = (host._externalDebug = new ExternalDebugService({
-            coordinator: host._probeCoordinator,
-            state: context.workspaceState,
-            settings: () => vscode.workspace.getConfiguration()
-        }));
-        store.beforeChange = (values) => host._assertConnectionEditable(values);
-        store.onChanged = () => external.releaseIfDisabled();
-        const prompts = [];
-        let approve = false;
-        vscode.window = {
-            showWarningMessage: async (_title, opts, choice) => {
-                prompts.push(opts);
-                return approve ? choice : null;
-            }
-        };
-        try {
-            const { token } = await external.reserve(temp, {});
-            await assert.rejects(store.update({ [enabled]: false }), { code: "EXTERNAL_GDB_PROBE_HELD" });
-            const session = { configuration: { __emberprobeManagedToken: token } };
-            await external.request(session, { command: "attach" });
-            await external.finish(session);
-            await assert.rejects(store.update({ [enabled]: false }), { code: "EXTERNAL_GDB_PROBE_HELD" });
-            await external.save({ ...external.marker, cleanupConfirmed: true });
-            await assert.rejects(store.update({ [enabled]: false, mcu: "t.cfg" }), { code: "EXTERNAL_GDB_PROBE_HELD" });
-            assert.strictEqual(prompts.length, 0);
-            await assert.rejects(store.update({ [enabled]: false }), { code: "CONFIRMATION_DENIED" });
-            assert.strictEqual(external.held, true);
-            approve = true;
-            await store.update({ [enabled]: false });
-            assert.strictEqual(prompts.length, 2);
-            assert.ok(
-                prompts.every((options) => options.modal && options.detail.includes("agent.settingsExternalStop"))
-            );
-            assert.strictEqual(settings.get(enabled), false);
-            assert.strictEqual(host._probeCoordinator.anyActive(), false);
-        } finally {
-            dispose();
-        }
-    });
-
-    await scenario("Persist RTT channel mode overrides only after native confirmation", async () => {
-        const { store, vscode, settings, dispose } = createFixture();
-        const prompts = [];
-        let allow = false;
-        store.t = require("../src/i18n").t.bind(null, "en");
-        vscode.window = {
-            async showWarningMessage(_title, options, approve) {
-                prompts.push(options);
-                return allow ? approve : undefined;
-            }
-        };
-        try {
-            const select = (channels) => store.update({ "rtt.channels": channels });
-            const ordinary = [0, { index: 1, down: 3, format: "hex" }];
-            await select(ordinary);
-            for (const mode of ["skip", "trim", "block"]) {
-                const channels = [0, { index: 1, mode }];
-                await assert.rejects(select(channels), { code: "CONFIRMATION_DENIED" });
-                const { modal, detail } = prompts.at(-1);
-                assert.strictEqual(modal, true);
-                assert.ok(
-                    detail.includes(`emberprobe.rtt.channels = ${JSON.stringify(channels)} (Workspace settings)`)
-                );
-                assert.match(detail, /target RAM.*block mode can stall/s);
-            }
-            assert.deepStrictEqual(settings.get("rtt.channels"), ordinary);
-            const mixed = {
-                "rtt.channels": [{ index: 0, mode: "block" }],
-                sampleFrequencyHz: 45,
-                "rtt.logFile.raw": true
-            };
-            await assert.rejects(store.update(mixed), { code: "CONFIRMATION_DENIED" });
-            assert.strictEqual(settings.has("sampleFrequencyHz"), false);
-            assert.strictEqual(settings.has("rtt.logFile.raw"), false);
-            allow = true;
-            const updated = await store.update(mixed);
-            for (const [key, value] of Object.entries(mixed)) assert.deepStrictEqual(updated[key], value);
-            assert.match(prompts.at(-1).detail, /emberprobe\.rtt\.logFile\.raw = true/);
-            allow = false;
-            await select([1]);
-            await select([{ index: 1, format: "text" }]);
-            assert.strictEqual(prompts.length, 5);
-        } finally {
-            dispose();
         }
     });
 

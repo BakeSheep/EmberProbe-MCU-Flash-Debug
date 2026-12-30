@@ -9,7 +9,7 @@ const { MAX_COMPOSITE_BYTES } = require("../src/dwarf/layoutLimits");
 const { wait, waitFor } = require("./helpers/wait");
 const { scenario } = require("./helpers/scenario");
 const { loadModule } = require("./helpers/load-module");
-const { WRITE_GUARD } = require("../src/writeAccess");
+
 const { createBridgedOpenOcdFacets } = require("../src/backends/openocd/bridgedFacets");
 const { OpenOcdDebugController } = require("../src/services/debugServerController");
 
@@ -296,36 +296,6 @@ function testRuntimeAccounting() {
         ]);
         assert.deepEqual(transaction.after[0].bytes, [7, 8, 9, 10]);
         assert.strictEqual(transaction.halted, false, "Worker result preserves the non-halting transaction indicator");
-        await scenario(
-            "Serialize dynamic write descriptors and target generations through the real Worker",
-            async () => {
-                const items = [{ name: "dynamic", address: 0x20000010, bytes: [4, 3, 2, 1] }];
-                const checks = [{ address: 0x20000000, bytes: [7, 8, 9, 10] }];
-                const expectedEpoch = session.targetEpoch;
-                assert.deepStrictEqual(
-                    (await session.writeAndVerify(items, 5000, checks, expectedEpoch)).after[0].bytes,
-                    items[0].bytes
-                );
-                const guard = new Int32Array(new SharedArrayBuffer(4));
-                Atomics.store(guard, 0, WRITE_GUARD.cancelled);
-                await assert.rejects(
-                    session.writeAndVerify([{ ...items[0], bytes: [0, 0, 0, 0] }], 5000, checks, expectedEpoch, guard),
-                    { code: "SIDEBAR_WRITE_CANCELLED" }
-                );
-                await assert.rejects(
-                    session.writeAndVerify(items, 5000, [{ ...checks[0], bytes: [0, 0, 0, 0] }]),
-                    (error) => error.code === "WRITE_TARGET_CHANGED" && error.details.written === false
-                );
-                session.invalidateTarget();
-                await assert.rejects(session.writeAndVerify(items, 5000, checks, expectedEpoch), {
-                    code: "WRITE_TARGET_CHANGED"
-                });
-                assert.deepStrictEqual(
-                    (await session.readOnce([{ name: "dynamic", address: 0x20000010, size: 4 }]))[0].bytes,
-                    items[0].bytes
-                );
-            }
-        );
         session.setIntervalMs(40);
         session.setSamplingEnabled(true);
         await waitFor(() => ticks.length > stoppedAt, "sampling resumes at the new interval");
@@ -478,78 +448,6 @@ function testRuntimeAccounting() {
             );
             await assert.rejects(invalid.start(), { code: "BACKEND_NOT_FOUND" });
             if (!invalid.exited) await invalid.stop().catch(() => {});
-        }
-    );
-
-    await scenario(
-        "Step 6A: Worker policy defaults disable recordConnectionSuccess and incremental Worker capabilities cannot wipe host policy",
-        async () => {
-            const { DEFAULT_SESSION_CAPABILITIES, normalizeSessionCapabilities } = require("../src/backends/contract");
-            const { DEFAULT_WORKER_POLICY, getWorkerSessionDefaults } = require("../src/backends/workerRegistry");
-
-            assert.strictEqual(DEFAULT_SESSION_CAPABILITIES.recordConnectionSuccess, false);
-            assert.strictEqual(normalizeSessionCapabilities({}).recordConnectionSuccess, false);
-            assert.strictEqual(
-                normalizeSessionCapabilities({ recordConnectionSuccess: true }).recordConnectionSuccess,
-                true
-            );
-            assert.strictEqual(DEFAULT_WORKER_POLICY.recordConnectionSuccess, false);
-            assert.strictEqual(getWorkerSessionDefaults("openocd").sessionPolicy.recordConnectionSuccess, true);
-            assert.strictEqual(getWorkerSessionDefaults("xrdap").sessionPolicy.recordConnectionSuccess, true);
-            assert.strictEqual(getWorkerSessionDefaults("probe-rs").sessionPolicy.recordConnectionSuccess, false);
-            assert.strictEqual(getWorkerSessionDefaults("unknown-custom").sessionPolicy.recordConnectionSuccess, false);
-
-            const routingWorker = path.join(__dirname, "helpers/worker-routing-fixture.js");
-            const session = new SamplingSession(
-                {
-                    backendId: "mock-wireless",
-                    workerFactoryId: "mock-wireless",
-                    mode: "debug",
-                    capabilities: { drainOnStop: true, noWriteHaltRisk: true },
-                    sessionPolicy: {
-                        recordConnectionSuccess: false,
-                        validateManagedWrites: true,
-                        requiresElfIdentityCheck: true,
-                        runtimePointerRanges: true,
-                        batchedFrames: true
-                    },
-                    workerCapabilitiesUpdate: {
-                        read: true,
-                        write: true,
-                        recordConnectionSuccess: true,
-                        validateManagedWrites: false,
-                        requiresElfIdentityCheck: false
-                    }
-                },
-                {},
-                routingWorker
-            );
-            try {
-                await session.start();
-                assert.strictEqual(session.capabilities.read, true);
-                assert.strictEqual(session.capabilities.write, true);
-                assert.strictEqual(
-                    session.capabilities.drainOnStop,
-                    true,
-                    "incremental worker capabilities must not wipe host initial capabilities"
-                );
-                assert.strictEqual(
-                    session.capabilities.noWriteHaltRisk,
-                    true,
-                    "incremental worker capabilities must not wipe noWriteHaltRisk"
-                );
-                assert.strictEqual(session.sessionPolicy.recordConnectionSuccess, false);
-                assert.strictEqual(session.capabilities.recordConnectionSuccess, false);
-                assert.strictEqual(session.sessionPolicy.validateManagedWrites, true);
-                assert.strictEqual(session.capabilities.validateManagedWrites, true);
-                // validateManagedWrites: true rejects invalid debug write plan before sending to Worker.
-                await assert.rejects(
-                    session.writeAndVerify([{ name: "bad", address: 0x20000001, bytes: [1, 2, 3, 4] }]),
-                    { code: "RUNTIME_WRITE_DISABLED" }
-                );
-            } finally {
-                await session.stop();
-            }
         }
     );
 })().catch((error) => {

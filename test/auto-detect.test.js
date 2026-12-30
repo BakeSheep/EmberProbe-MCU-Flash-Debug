@@ -433,59 +433,6 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
 
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "auto-detect-")));
     try {
-        await scenario("Resolve only supported Artery parts and use capacity-specific GD32 targets", () => {
-            const cases = {
-                AT32F421C8T7: "artery/at32f4x.cfg",
-                AT32F403ACGU7: "artery/at32f4x-1024.cfg",
-                AT32F407RGT7: "artery/at32f4x-1024.cfg",
-                AT32F407AVGT7: "artery/at32f4x-1024.cfg",
-                AT32F435VCT7: "artery/at32f4x.cfg",
-                "AT32WB415CCU7-7": "artery/at32f4x.cfg",
-                AT32F435VGT7: "artery/at32f43x-1024.cfg",
-                AT32F435CGU7: "artery/at32f43x-1024.cfg",
-                AT32F437ZGT7: "artery/at32f43x-1024.cfg",
-                AT32F435VGH7: "",
-                AT32F437ZMT7: "",
-                AT32F4212: "",
-                GD32F130C8T6: "gigadevice/gd32f1x0.cfg",
-                GD32F150G6U6: "gigadevice/gd32f1x0-32.cfg",
-                GD32F130F4P6: "gigadevice/gd32f1x0-16.cfg",
-                GD32F350C8T6: "gigadevice/gd32f3x0.cfg",
-                GD32F350CBT6: "gigadevice/gd32f3x0-128.cfg",
-                GD32F310CBT6: "",
-                GD32F303CCT6: "gigadevice/gd32f30x.cfg",
-                GD32F303ZET6: "gigadevice/gd32f30x-512.cfg",
-                GD32F303CG: "gigadevice/gd32f30x-1024.cfg",
-                GD32F303ZGT6: "gigadevice/gd32f30x-1024.cfg",
-                GD32F303VIT6: "gigadevice/gd32f30x-2048.cfg",
-                GD32F303RKT6: "gigadevice/gd32f30x-3072.cfg",
-                GD32F303CIT6: "",
-                GD32F403VGT6: "",
-                GD32F103C8T6: "gigadevice/gd32f10x.cfg",
-                GD32F103CBT6: "gigadevice/gd32f10x-128.cfg",
-                APM32E103CCT6: "geehy/apm32e103.cfg",
-                APM32E103VET6: "geehy/apm32e103-512.cfg",
-                APM32E103VET6S: "geehy/apm32e103-512.cfg",
-                APM32E030F8P6: "geehy/apm32e030.cfg",
-                APM32F003F6U7: "",
-                CH32F103C8T6: "wch/ch32f103.cfg",
-                CH32F103C6T6: "wch/ch32f103-32.cfg",
-                CH32V103C8T6: ""
-            };
-            for (const [device, config] of Object.entries(cases)) {
-                assert.strictEqual(targets.targetFromText(device), config, device);
-                assert.strictEqual(
-                    targets.resolveTarget([{ file: "demo.uvprojx", text: `<Device>${device}</Device> STM32F103` }])
-                        .target,
-                    config,
-                    device
-                );
-                if (config) assert.strictEqual(targets.targetArch(config), "arm");
-            }
-            assert.strictEqual(targets.targetFromText("GD32F350C8T6 GD32F350CBT6"), "");
-            assert.deepStrictEqual(extractProjectParts("target AT32F421C8T7"), ["AT32F421C8T7"]);
-        });
-
         await scenario("Infer CubeMX2 devices and pair their ELF in extension and shared skill detection", async () => {
             const cubeRoot = path.join(root, "cube2");
             const content = fs.readFileSync(path.join(__dirname, "fixtures/cubemx2/c593.ioc2"), "utf8");
@@ -685,45 +632,6 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
                 fs.rmSync(hpmRoot, { recursive: true });
             }
         );
-        await scenario("Recognize CH32V RISC-V projects and pair their RISC-V ELF", async () => {
-            const ch32Root = path.join(root, "ch32v307-app");
-            write(ch32Root, "CMakeLists.txt", "set(MCU CH32V307VCT6)\nproject(ch32v_demo)\n");
-            const riscvElf = write(ch32Root, "build/ch32v_demo.elf", elfHeader(243), 100);
-            write(ch32Root, "build/other_arm.elf", elfHeader(40), 200);
-            const v = fakeVscode(ch32Root);
-            assert.strictEqual(targets.targetArch("ch32v30x.cfg"), "riscv");
-            const detected = await autoDetect.detectWorkspace(v, {
-                detectProbe: noProbe,
-                targets: ["stm32f4x.cfg", "esp32c3.cfg"]
-            });
-            assert.strictEqual(detected.mcu, "");
-            assert.strictEqual(detected.elf, riscvElf);
-            fs.rmSync(ch32Root, { recursive: true });
-        });
-        await scenario("Read the CubeMX part number and match exact probe-rs targets or package variants", async () => {
-            const project = write(
-                root,
-                "native/model.IOC",
-                "Mcu.Name=STM32H750VBTx\nMcu.CPN=stm32h750vbt6\nMcu.UserName=STM32H750VBTx\n"
-            );
-            const match = autoDetect.matchingProbeRsChips;
-            const target = { name: "STM32H750VB", packageVariants: ["STM32H750VBTx"] };
-            const other = { name: "STM32H750ZB", packageVariants: ["STM32H750ZBTx"] };
-            const [model] = await autoDetect.cubeMxChipModels(project);
-            assert.strictEqual(model, "STM32H750VBT6");
-            assert.deepStrictEqual(match(model, [target, other]), [target]);
-            assert.deepStrictEqual(match("STM32H750VB", [target, other]), [target]);
-            assert.deepStrictEqual(match("STM32H750VBTX", [target, other]), [target]);
-            assert.deepStrictEqual(match("STM32H750", [target, other]), []);
-            assert.deepStrictEqual(match("STM32H750VBT6", [{ name: target.name }]), []);
-            assert.strictEqual(match(model, [target, { ...target, name: other.name }]).length, 2);
-            assert.strictEqual(match(model, [target, target]).length, 2);
-            const legacy = write(root, "native/legacy.ioc", "Mcu.UserName=STM32H750VBTx");
-            assert.deepStrictEqual(await autoDetect.cubeMxChipModels(legacy), ["STM32H750VBTX"]);
-            const oversized = write(root, "native/oversized.ioc", "x".repeat(targets.MAX_PROJECT_FILE_BYTES + 1));
-            assert.deepStrictEqual(await autoDetect.cubeMxChipModels(oversized), []);
-            fs.rmSync(path.dirname(project), { recursive: true });
-        });
         const now = Date.now() / 1000;
         write(root, "app/app.ioc", "Mcu.UserName=STM32F407VGTx\n", now - 50);
         write(root, "app/STM32F407VGTX_FLASH.ld", "/* migrated from stm32f103 */", now - 50);

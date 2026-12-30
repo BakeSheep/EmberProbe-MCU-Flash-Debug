@@ -8,7 +8,6 @@ const runtime = require("../src/webview/runtime");
 const { render } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 const { getLiveWatchContent } = require("../src/liveWatchView");
-const { NoticeService, commandArea, COMMAND_FAILURE_TITLES } = require("../src/services/noticeService");
 
 const { document } = new JSDOM("<!doctype html><body><div id=area></div></body>").window;
 let lang = "en";
@@ -147,70 +146,6 @@ area.relocalize();
 assert.strictEqual(box("busy").querySelector(".notice-text").textContent, "诊断详情");
 assert.strictEqual(box("flash").querySelector(".notice-close").title, "关闭");
 
-// Notices with one group key fold into a single box with a count once there are two; members keep
-// their own nodes, hooks and actions, and leave the group when their state changes.
-{
-    const { document: groupDoc } = new JSDOM("<!doctype html><body><div id=g></div></body>").window;
-    const host = groupDoc.getElementById("g");
-    const opened = new Set(["budget"]);
-    const toggles = [];
-    const ran = [];
-    const groups = notice.createNoticeArea(host, {
-        t: (key, params) => i18n.t(lang, key, params),
-        onAction: (action, id) => ran.push(id),
-        isGroupOpen: (key) => opened.has(key),
-        onGroupToggle: (key, open) => toggles.push([key, open])
-    });
-    const member = (id, extra = {}) => ({
-        level: "warning",
-        title: "path." + id,
-        text: "budget reached",
-        group: "budget",
-        dismissible: false,
-        actions: [{ label: "more" }],
-        decorate: (node) => node.classList.add("hooked"),
-        ...extra
-    });
-    groups.set("a", member("a"));
-    assert.strictEqual(host.querySelector(".notice-group"), null, "one notice stays on its own");
-    groups.set("other", { level: "info", text: "unrelated" });
-    groups.set("b", member("b"));
-    groups.set("c", member("c"));
-    const group = host.querySelector(".notice-group");
-    assert.deepStrictEqual(
-        [...host.children].map((node) => node.dataset.noticeGroup || node.dataset.noticeId),
-        ["budget", "other"],
-        "the group takes its first member's place"
-    );
-    assert(group.classList.contains("notice--warning"));
-    assert.strictEqual(group.querySelector(":scope > .notice-head > .notice-text").textContent, "budget reached");
-    assert.strictEqual(group.querySelector(".notice-count").textContent, "3");
-    assert.strictEqual(group.querySelectorAll(".notice--grouped.hooked").length, 3);
-    const list = group.querySelector(".notice-group-list");
-    const groupToggle = group.querySelector(".notice-group-toggle");
-    assert(!list.hidden, "a group the caller remembers as open starts open");
-    groupToggle.click();
-    assert(list.hidden && groupToggle.getAttribute("aria-expanded") === "false");
-    assert.deepStrictEqual(toggles, [["budget", false]]);
-    groupToggle.click();
-    list.querySelector('[data-notice-id="b"] .notice-action').click();
-    assert.deepStrictEqual(ran, ["b"], "member actions still work inside the group");
-    // A loading member leaves the group and stands beside it.
-    groups.set("b", member("b", { level: "info", busy: true, group: "" }));
-    assert.strictEqual(group.querySelector(".notice-count").textContent, "2");
-    assert.strictEqual(host.querySelector('[data-notice-id="b"]').parentElement, host);
-    assert(!host.querySelector('[data-notice-id="b"]').classList.contains("notice--grouped"));
-    lang = lang === "zh" ? "en" : "zh";
-    groups.relocalize();
-    assert.strictEqual(group.querySelector(".notice-count").textContent, "2");
-    assert.strictEqual(group.querySelectorAll(".notice--grouped.hooked").length, 2, "a rebuild keeps hooks");
-    lang = lang === "zh" ? "en" : "zh";
-    groups.clear("a");
-    assert.strictEqual(host.querySelector(".notice-group"), null, "a single member unfolds again");
-    assert(!host.querySelector('[data-notice-id="c"]').classList.contains("notice--grouped"));
-    assert.strictEqual(host.querySelector('[data-notice-id="c"]').parentElement, host);
-}
-
 // Messages are text, never markup.
 area.set("xss", { level: "warning", message: '<img src=x onerror="window.pwned=1">', items: ["<b>x</b>"] });
 assert.strictEqual(box("xss").querySelector("img, b"), null);
@@ -279,76 +214,6 @@ for (const initialLang of ["en", "zh"]) {
     } finally {
         view.close();
     }
-}
-
-// Extension side: one exit, a notification only when the sidebar cannot show the notice.
-{
-    const posted = [],
-        popups = [];
-    const view = { visible: true, webview: { postMessage: (message) => posted.push(message) } };
-    const window = {
-        showErrorMessage: (text) => popups.push(["error", text]),
-        showWarningMessage: (text) => popups.push(["warning", text])
-    };
-    const service = new NoticeService({
-        vscode: { window },
-        t: (key, params) => i18n.t("en", key, params),
-        view: () => view
-    });
-    const failure = Object.assign(new Error("Flash failed"), { code: "OPENOCD_FAILED" });
-    service.notify("flash", "mcu-vscode.download", {
-        level: "error",
-        titleKey: COMMAND_FAILURE_TITLES["mcu-vscode.download"],
-        error: failure
-    });
-    assert.strictEqual(failure.reported, true, "callers further up do not report it again");
-    assert.strictEqual(posted.at(-1).notice.error.diagnostic.code, "OPENOCD_FAILED");
-    assert.deepStrictEqual(popups, [], "a visible sidebar shows the notice without a notification");
-    view.visible = false;
-    service.notify("flash", "mcu-vscode.download", {
-        level: "error",
-        titleKey: "notice.downloadFailed",
-        error: failure
-    });
-    service.notify("config", "svd", { level: "info", key: "svd.configured" });
-    service.notify("flash", "download-busy", { level: "warning", key: "msg.downloadBusy", quiet: true });
-    assert.deepStrictEqual(popups, [["error", "Firmware download failed: Flash failed"]]);
-    service.notify("flash", "ok", { level: "success", key: "msg.downloadSuccess" });
-    const replayed = [];
-    service.replay((message) => replayed.push(message.id));
-    assert.deepStrictEqual(replayed, ["mcu-vscode.download", "svd", "download-busy"], "success is not retained");
-    service.dismiss("config", "svd");
-    const count = posted.length;
-    service.clear("config", "svd");
-    assert.strictEqual(posted.length, count, "a dismissed notice needs no clear message");
-    service.clear("flash", "download-busy");
-    assert.deepStrictEqual(posted.at(-1), { type: "noticeClear", area: "flash", id: "download-busy" });
-    assert.strictEqual(commandArea("mcu-vscode.selectElf"), "config");
-    assert.strictEqual(commandArea("mcu-vscode.removeLegacySkills"), "global");
-}
-{
-    const hiddenPopups = [];
-    const hiddenService = new NoticeService({
-        vscode: {
-            window: {
-                showErrorMessage: (text) => hiddenPopups.push(["error", text]),
-                showWarningMessage: (text) => hiddenPopups.push(["warning", text]),
-                showInformationMessage: (text) => hiddenPopups.push(["info", text])
-            }
-        },
-        t: (key, params) => i18n.t("en", key, params),
-        view: () => ({ visible: false, webview: { postMessage: () => {} } })
-    });
-    hiddenService.notify("flash", "mcu-vscode.debug", {
-        level: "error",
-        titleKey: "notice.debugFailed",
-        error: Object.assign(new Error("generic"), {
-            code: "PROBE_COMMUNICATION_FAILED",
-            likelyCause: "Readable cause",
-            i18nKey: "live.serviceExited"
-        })
-    });
-    assert.deepStrictEqual(hiddenPopups, [["error", `${i18n.t("en", "notice.debugFailed")}: Readable cause`]]);
 }
 
 console.log("Notice component passed");

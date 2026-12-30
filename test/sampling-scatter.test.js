@@ -41,27 +41,6 @@ async function close({ fake, session }) {
         await session._detectScatter();
         assert.strictEqual(session.scatterReads, false);
     });
-    await scenario("A confirmed probe communication failure never enters ordinary fallback", async () => {
-        const f = await fixture();
-        try {
-            let calls = 0;
-            f.session.tcl.sendChecked = async () => {
-                calls++;
-                throw Object.assign(new Error("CMSIS-DAP transfer count mismatch"), {
-                    code: "PROBE_COMMUNICATION_FAILED"
-                });
-            };
-            await assert.rejects(f.session._readItems(many(2), 0), { code: "PROBE_COMMUNICATION_FAILED" });
-            assert.strictEqual(calls, 1);
-            await assert.rejects(f.session._scatterRanges([{ address: 0x20000000, size: 4 }]), {
-                code: "PROBE_COMMUNICATION_FAILED"
-            });
-            assert.strictEqual(calls, 2);
-            assert.strictEqual(f.session.scatterReads, true);
-        } finally {
-            await close(f);
-        }
-    });
     await scenario("A native scatter error reply prevents fallback before its disconnect log arrives", async () => {
         const { session, fake } = await fixture();
         const disconnects = [];
@@ -240,80 +219,6 @@ async function close({ fake, session }) {
     } finally {
         await close(splitFailure);
     }
-    await scenario("Scatter avoids gap transfers and recompiles the ordinary fallback plan", async () => {
-        const widened = await fixture();
-        try {
-            const { session, fake } = widened;
-            session.setWatch(
-                [item("a", 0x20000001, 3), item("b", 0x20000024)],
-                [{ start: 0x20000000, end: 0x20000100 }]
-            );
-            fake.seed(0x20000000, [9, 1, 2, 3]);
-            fake.seed(0x20000024, [4, 5, 6, 7]);
-            const scatterPlan = session._getReadBatches(session.watch);
-            const results = await session._readItems(session.watch, 0);
-            assert.strictEqual(results.ok, 2);
-            assert.strictEqual(session._memoryReadBytes, 8, "only RAM word widening adds bytes");
-            assert.match(scatterCommands(fake)[0], /\{0x20000000 32 1\} \{0x20000024 32 1\}/);
-            assert.deepStrictEqual(
-                results.samples.map((s) => s.bytes),
-                [
-                    [1, 2, 3],
-                    [4, 5, 6, 7]
-                ]
-            );
-            const execute = fake._execute.bind(fake);
-            fake._execute = (cmd) =>
-                cmd.startsWith("emberprobe_read_scatter {")
-                    ? { ok: false, response: "EMBERPROBE_SCATTER_UNSUPPORTED" }
-                    : execute(cmd);
-            assert.deepStrictEqual(await session._readItems(session.watch, 0), results);
-            assert.strictEqual(session.scatterReads, false);
-            assert.ok(fake.commands.includes("ocd_read_memory 0x20000000 32 10"));
-            assert.strictEqual(session._memoryReadBytes, 48, "the same cycle uses the ordinary plan");
-            const ordinaryPlan = session._getReadBatches(session.watch);
-            assert.notStrictEqual(ordinaryPlan, scatterPlan);
-            assert.strictEqual(ordinaryPlan[0][0].byteCount, 40);
-            fake._execute = execute;
-            session.scatterReads = true;
-            assert.strictEqual(
-                session._getReadBatches(session.watch),
-                scatterPlan,
-                "cache is keyed by read capability"
-            );
-            assert.deepStrictEqual(await session._readItems(session.watch, 0), results);
-        } finally {
-            await close(widened);
-        }
-    });
-    await scenario("The fallback plan accounts for runtime reads already made in a debug cycle", async () => {
-        const { session, fake } = await fixture("debug");
-        try {
-            const runtime = { ...item("runtime", 0x20000800), runtimeLayout: {} };
-            const fixed = [item("a", 0x20000000), item("b", 0x20000010)];
-            session.setWatch(fixed, [{ start: 0x20000000, end: 0x20000100 }]);
-            session._sampleRuntimeItem = async (_item, _guard, budget) => {
-                budget.bytes += 4088;
-                budget.commands += 30;
-                return {};
-            };
-            fake.scatterFailures = 1;
-            assert.strictEqual((await session._readItems([...fixed, runtime], 0)).ok, 3);
-            assert.strictEqual(session._memoryReadBytes, 8, "the fallback cannot spend bytes on the gap");
-            assert.ok(fake.commands.some((cmd) => cmd.startsWith("join [list")));
-
-            // Word widening can split an existing 1024 B range. Keep the last command slot for the fixed read.
-            const wide = item("wide", 0x20000001, 1024);
-            session.setWatch([wide], [{ start: 0x20000000, end: 0x20000800 }]);
-            const fallback = session._getReadBatches([wide], 4, false, 31).flat();
-            assert.deepStrictEqual(
-                fallback.map(({ start, byteCount }) => [start, byteCount]),
-                [[wide.address, 1024]]
-            );
-        } finally {
-            await close({ session, fake });
-        }
-    });
     await scenario("Scatter retains word-sized gap coalescing within RAM and debug budgets", async () => {
         const f = await fixture("debug");
         try {

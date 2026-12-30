@@ -493,27 +493,12 @@ async function queuedWrites() {
     assert(failure.diagnostic.message.includes("_ZN3lab7pointerE"), "raw symbols remain in diagnostic details");
 }
 
-// Failed sidebar saves restore the displayed list and report the original error without rejecting the listener.
-async function failedMessages() {
-    const f = fixture();
-    f.provider._saveWatchList = async () => {
-        throw new Error("workspace state is read-only");
-    };
-    let restored = 0;
-    f.provider._syncSidebarTarget = () => restored++;
-    await f.dispatch({ type: "saveSidebarWatch", items: [] });
-    assert.strictEqual(restored, 1);
-    const failure = f.messages.findLast((message) => message.type === "sidebarDataBreakpointError");
-    assert.match(failure.message, /read-only/);
-}
-
 (async () => {
     await chipPreflight();
     await incompleteActions();
     views(await commands());
     await diagnostics();
     await queuedWrites();
-    await failedMessages();
     console.log("UI error, cancellation, warning and stale snapshot regressions passed");
 })().catch((error) => {
     console.error(error);

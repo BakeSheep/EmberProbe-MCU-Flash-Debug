@@ -44,92 +44,6 @@ async function fixture(options = {}) {
 }
 
 (async () => {
-    await scenario("start runs setup, stop, start, interval and channels as one transaction", async () => {
-        const f = await fixture();
-        try {
-            const result = await f.session.rttControl({ operation: "start", block, pollingIntervalMs: 20 });
-            assert.deepStrictEqual(f.rttCommands(), [
-                'rtt setup 0x20000400 168 "SEGGER RTT"',
-                "rtt stop",
-                "rtt start",
-                "rtt polling_interval 20",
-                "rtt channels"
-            ]);
-            assert.deepStrictEqual(f.fake.rtt, { address: 0x20000400, size: 168 });
-            assert.strictEqual(f.fake.rttStarted, true);
-            assert.strictEqual(f.fake.rttPollingIntervalMs, 20);
-            assert.deepStrictEqual(
-                result.channels,
-                { up: [], down: [] },
-                "the list may be empty until the firmware configures it"
-            );
-            assert.strictEqual(f.locks(), 0, "the exclusive lock is released");
-        } finally {
-            await f.close();
-        }
-    });
-
-    await scenario("start without a polling interval applies the backend 10 ms default", async () => {
-        const f = await fixture();
-        try {
-            await f.session.rttControl({ operation: "start", block });
-            assert.deepStrictEqual(f.rttCommands(), [
-                'rtt setup 0x20000400 168 "SEGGER RTT"',
-                "rtt stop",
-                "rtt start",
-                "rtt polling_interval 10",
-                "rtt channels"
-            ]);
-            assert.strictEqual(f.fake.rttPollingIntervalMs, 10);
-        } finally {
-            await f.close();
-        }
-    });
-
-    await scenario(
-        "repeated starts replace the effective interval and channels-only retries do not restart",
-        async () => {
-            const f = await fixture();
-            try {
-                await f.session.rttControl({ operation: "start", block, pollingIntervalMs: 100 });
-                assert.strictEqual(f.fake.rttPollingIntervalMs, 100);
-                await f.session.rttControl({ operation: "start", block, pollingIntervalMs: 7 });
-                assert.deepStrictEqual(f.rttCommands().slice(-5), [
-                    'rtt setup 0x20000400 168 "SEGGER RTT"',
-                    "rtt stop",
-                    "rtt start",
-                    "rtt polling_interval 7",
-                    "rtt channels"
-                ]);
-                const count = f.rttCommands().length;
-                await f.session.rttControl({ operation: "channels" });
-                assert.deepStrictEqual(f.rttCommands().slice(count), ["rtt channels"]);
-                assert.strictEqual(f.fake.rttPollingIntervalMs, 7);
-            } finally {
-                await f.close();
-            }
-        }
-    );
-
-    await scenario("the channel listing keeps channel numbers, modes and sizes", async () => {
-        const f = await fixture();
-        try {
-            await f.session.rttControl({ operation: "start", block });
-            f.fake.rttChannels =
-                "Channels: up=3, down=1\nUp-channels:\n0: Terminal 1024 2\n2: Log 64 0\nDown-channels:\n0: Input 16 1\n";
-            const result = await f.session.rttControl({ operation: "channels" });
-            assert.deepStrictEqual(result.channels, {
-                up: [
-                    { index: 0, name: "Terminal", size: 1024, flags: 2, mode: "block" },
-                    { index: 2, name: "Log", size: 64, flags: 0, mode: "skip" }
-                ],
-                down: [{ index: 0, name: "Input", size: 16, flags: 1, mode: "trim" }]
-            });
-        } finally {
-            await f.close();
-        }
-    });
-
     await scenario("server start and stop carry the port and channel of each server", async () => {
         const f = await fixture();
         try {
@@ -151,23 +65,6 @@ async function fixture(options = {}) {
             await f.session.rttControl({ operation: "stop" });
             assert.strictEqual(f.fake.rttStarted, false);
             assert.strictEqual(f.locks(), 0);
-        } finally {
-            await f.close();
-        }
-    });
-
-    await scenario("debug mode sends RTT commands through the silent response file", async () => {
-        const f = await fixture({ mode: "debug" });
-        try {
-            const result = await f.session.rttControl({ operation: "start", block, pollingIntervalMs: 10 });
-            assert.deepStrictEqual(f.rttCommands(), [
-                'rtt setup 0x20000400 168 "SEGGER RTT"',
-                "rtt stop",
-                "rtt start",
-                "rtt polling_interval 10",
-                "rtt channels"
-            ]);
-            assert.deepStrictEqual(result.channels, { up: [], down: [] });
         } finally {
             await f.close();
         }

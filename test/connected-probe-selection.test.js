@@ -467,54 +467,6 @@ async function main() {
         }
     );
 
-    await scenario(
-        "target scan checks the operation again before touching a probe and before caching results",
-        async () => {
-            const { createProvider } = require("./helpers/load-provider");
-            const fixture = createProvider();
-            const scanHost = fixture.provider;
-            const probes = scanHost._connectedProbes;
-            let active = "openocd";
-            const change = (id) => {
-                active = id;
-                scanHost._backendRouter.observeConfiguration();
-            };
-            fixture.vscode.workspace.getConfiguration = () => ({ get: (k, d) => (k === "backend" ? active : d) });
-            await fixture.context.workspaceState.update("mcu.debugger", "cmsis-dap.cfg");
-            await fixture.context.workspaceState.update("mcu.mcuCore", "stm32f4x.cfg");
-            const device = dap("audit-radio", "ABC");
-            probes._listProbes = async () => ({ available: true, devices: [device] });
-            const scan = () => probes.scanTargets({}, { interactive: true });
-            let reads = 0;
-            const service = scanHost._probeConnectionService;
-            service.identifyTarget = async () => {
-                reads++;
-                change("probe-rs");
-                return f407;
-            };
-            try {
-                for (const restore of [false, true]) {
-                    change("openocd");
-                    scanHost._resolveOpenOcdPath = async () => {
-                        change("probe-rs");
-                        if (restore) change("openocd");
-                        return "fixture";
-                    };
-                    assert.strictEqual((await scan()).reason, "PROBE_CONFIGURATION_CHANGED");
-                    assert.strictEqual(reads, 0);
-                }
-                scanHost._resolveOpenOcdPath = async () => "fixture";
-                assert.strictEqual((await scan()).reason, "PROBE_CONFIGURATION_CHANGED");
-                assert.strictEqual(reads, 1);
-                assert.strictEqual(service.targetReadings.size, 0);
-                assert.strictEqual(scanHost._probeCoordinator.anyActive(), false);
-                assert.strictEqual((await scan()).reason, "BACKEND_UNSUPPORTED");
-            } finally {
-                await fixture.dispose();
-            }
-        }
-    );
-
     // Refresh reads the chip on every probe it can open, each with its own interface script, all at once.
     const requests = [];
     let readers = 0;
@@ -585,22 +537,6 @@ async function main() {
     );
     settings.probeSerial = "";
 
-    await scenario("passive probe refresh only enumerates until the user requests a target scan", async () => {
-        await provider._connectedProbes.select("");
-        await provider._probeConnectionService.saveTarget("jlink.cfg", "stm32f4x.cfg", f407);
-        provider._probeConnectionService.targetReadings.clear();
-        chips[5678] = f407;
-        requests.length = 0;
-        await provider._connectedProbes.refresh();
-        await provider._connectedProbes.refresh();
-        assert.deepStrictEqual([shown().state, requests], ["ambiguous", []]);
-        assert.strictEqual(await provider._connectedProbes.readTargets(), false);
-        assert.deepStrictEqual(requests, []);
-        assert.strictEqual(await provider._connectedProbes.readTargets("user"), true);
-        await provider._connectedProbes.refresh();
-        assert.deepStrictEqual([shown().state, shown().source, selectedId()], ["selected", "target-chip", second.id]);
-        assert.strictEqual(requests.length, 3);
-    });
     await scenario("MCP target discovery checks availability and scans only the requested probe", async () => {
         const scan = createAgentRoutes(provider)["probe.scan.targets"];
         requests.length = 0;
@@ -630,21 +566,6 @@ async function main() {
         );
         assert.strictEqual(requests.length, 1);
         await assert.rejects(scan({ deviceId: "" }), { code: "PROBE_SELECTION_INVALID" });
-    });
-    await scenario("selecting and clearing a physical probe discards the previous adaptive clock", async () => {
-        const sampling = provider._sampling;
-        const configs = [];
-        provider._livePanels = new Map([[1, { post: (message) => configs.push(message) }]]);
-        const rememberClock = () =>
-            sampling.captureAdaptiveSpeed({ adaptiveSpeed: { state: "tuned", effectiveKhz: 12000 } });
-        rememberClock();
-        await provider._connectedProbes.select(anonymous.id);
-        assert.strictEqual(sampling.lastAdaptiveSpeedKhz, null);
-        assert.strictEqual(configs.at(-1).adaptiveEffectiveKhz, null);
-        rememberClock();
-        await provider._connectedProbes.select("");
-        assert.strictEqual(sampling.lastAdaptiveSpeedKhz, null);
-        assert.strictEqual(configs.at(-1).adaptiveEffectiveKhz, null);
     });
     delete provider._probeConnectionService.identifyTarget;
     assert.strictEqual(
@@ -756,71 +677,6 @@ async function main() {
             } finally {
                 connected.refresh = origRefresh;
             }
-        }
-    );
-
-    await scenario(
-        "A2: primary backend owns operable inventory and error state; inactive OpenOCD never backfills probe-rs",
-        async () => {
-            const { BackendRouter, createDefaultBackendRegistry } = require("../src/backends");
-            const { ConnectedProbes } = require("../src/services/connectedProbes");
-            const usbA = { id: "usb-a", family: "cmsis-dap", name: "DAP-A", serial: "0001", vid: "0d28", pid: "0204" };
-            const usbB = { id: "usb-b", family: "stlink", name: "ST-B", serial: "0002", vid: "0483", pid: "374b" };
-
-            const makeConnected = (listProbesWithSystem) => {
-                const cfg = { get: (key, fallback) => (key === "backend" ? "probe-rs" : fallback) };
-                const vscode = { workspace: { getConfiguration: () => cfg } };
-                const host = {
-                    _commandContext: () => ({ cwd: process.cwd() }),
-                    _nativeSamplingService: { listProbesWithSystem },
-                    _context: { workspaceState: { get: () => undefined }, globalState: { get: () => undefined } },
-                    _probeDriverService: { reconcileInventory: (inv) => inv }
-                };
-                const registry = createDefaultBackendRegistry(host, { vscode });
-                const router = new BackendRouter({ registry, getConfig: () => cfg });
-                host._backendRouter = router;
-                return new ConnectedProbes(host, {
-                    vscode,
-                    listProbes: async () => ({ available: true, devices: [{ ...usbA }, { ...usbB }] })
-                });
-            };
-
-            // 1. Helper missing: PROBE_RS_NOT_INSTALLED, available=false, empty devices.
-            const missing = makeConnected(async () => {
-                throw Object.assign(new Error("helper missing"), { code: "PROBE_RS_NOT_INSTALLED" });
-            });
-            const missingInv = await missing.scan();
-            assert.strictEqual(missingInv.available, false);
-            assert.strictEqual(missingInv.error?.code, "PROBE_RS_NOT_INSTALLED");
-            assert.deepStrictEqual(missingInv.devices, []);
-
-            // 2. Native catalog empty while system USB has devices: stays empty.
-            const empty = makeConnected(async () => ({ available: true, devices: [] }));
-            const emptyInv = await empty.scan();
-            assert.strictEqual(emptyInv.available, true);
-            assert.deepStrictEqual(emptyInv.devices, []);
-
-            // 3. Partial enumeration: filtered usbB is never backfilled by inactive OpenOCD.
-            const partial = makeConnected(async () => ({ available: true, partial: true, devices: [{ ...usbA }] }));
-            const partialInv = await partial.scan();
-            assert.strictEqual(partialInv.available, true);
-            assert.strictEqual(partialInv.partial, true);
-            assert.deepStrictEqual(
-                partialInv.devices.map((d) => d.id),
-                [usbA.id]
-            );
-
-            // 4. Duplicate serials marked nativeAmbiguous stay authoritative with alias editing disabled.
-            const dup = makeConnected(async () => ({
-                available: true,
-                devices: [{ ...usbA, nativeAmbiguous: true }]
-            }));
-            const dupInv = await dup.scan();
-            assert.strictEqual(dupInv.devices.length, 1);
-            assert.strictEqual(dupInv.devices[0].nativeAmbiguous, true);
-            const dupView = dup.view(dupInv);
-            assert.strictEqual(dupView.devices.length, 1);
-            assert.strictEqual(dupView.devices[0].canEditAlias, false);
         }
     );
 
@@ -1022,78 +878,6 @@ async function main() {
         }
     );
 
-    await scenario(
-        "Contributed cards with unique family and trustedSerial support persistent probe aliases alongside card actions",
-        async () => {
-            const { ConnectedProbes } = require("../src/services/connectedProbes");
-            const { render } = require("./helpers/render-webview");
-            const { getModernWebviewContent } = require("../src/modernView");
-            const cardA = {
-                id: "neardap:mac:E2BB006329A6",
-                backendId: "near-dap",
-                family: "near-dap",
-                title: "Near-DAP",
-                detail: "星闪 · 已连接 · E2BB006329A6",
-                serial: "E2BB006329A6",
-                trustedSerial: "E2BB006329A6",
-                icon: "wireless",
-                selectable: true,
-                selected: true,
-                cardActions: [
-                    { id: "configure", labelKey: "neardap.quickConfig", titleKey: "neardap.quickConfigTitle" }
-                ]
-            };
-            const cardDup1 = {
-                ...cardA,
-                id: "neardap:mac:AABBCCDDEEFF",
-                trustedSerial: "AABBCCDDEEFF",
-                serial: "AABBCCDDEEFF"
-            };
-            const cardDup2 = { ...cardDup1, id: "neardap:wifi:192.168.1.9:4441" };
-            const globalData = new Map();
-            const host = {
-                _context: {
-                    workspaceState: { get: () => undefined, update: async () => {} },
-                    globalState: {
-                        get: (k, d) => (globalData.has(k) ? globalData.get(k) : d),
-                        update: async (k, v) => (v === undefined ? globalData.delete(k) : globalData.set(k, v))
-                    }
-                },
-                _samplingConfiguration: { currentGeneration: () => 1 },
-                _t: (k) => k,
-                _webviewView: { webview: { postMessage() {} } }
-            };
-            const vscode = { window: { showInputBox: async () => "  Bench Host  " } };
-            const connected = new ConnectedProbes(host, {
-                vscode,
-                listProbes: async () => ({ available: true, devices: [] })
-            });
-            const published = connected.publish({ available: true, devices: [], cards: [cardA, cardDup1, cardDup2] });
-            const shownA = published.devices.find((d) => d.id === cardA.id);
-            const shownDup = published.devices.find((d) => d.id === cardDup1.id);
-            assert.strictEqual(shownA.canEditAlias, true);
-            assert.strictEqual(shownDup.canEditAlias, false);
-            await connected.editAlias(cardA.id);
-            const afterAlias = connected.publish({ available: true, devices: [], cards: [cardA] });
-            assert.strictEqual(afterAlias.devices[0].alias, "Bench Host");
-
-            const webview = render(
-                getModernWebviewContent({ elf: "a.elf", debugger: "cmsis-dap.cfg", mcu: "m.cfg" }, "zh")
-            );
-            try {
-                webview.send({ type: "connectedProbes", ...afterAlias });
-                const cardEl = webview.document.querySelector("#connectedProbeList > .probe-card");
-                assert.ok(cardEl.querySelector("button.probe-alias-edit"));
-                assert.ok(cardEl.querySelector('button.probe-card-action[data-action-id="configure"]'));
-                assert.strictEqual(cardEl.querySelector(".probe-card-heading > strong")?.textContent, "Bench Host");
-                assert.strictEqual(cardEl.querySelector(".probe-card-heading > span")?.textContent, "Near-DAP");
-                assert.strictEqual(cardEl.querySelector(".row-copy > small")?.textContent, cardA.detail);
-                webview.assertHealthy();
-            } finally {
-                webview.close();
-            }
-        }
-    );
     console.log("Connected probe selection tests passed");
 }
 

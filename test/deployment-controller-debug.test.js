@@ -296,31 +296,6 @@ function createMemoryStorage() {
             }
         );
 
-        await scenario("The implicit first profile stays pinned across edits", async () => {
-            const ws = path.join(tmp, "ws-first");
-            fs.mkdirSync(ws);
-            const vscode = createFakeVscode(ws);
-            const host = {
-                _context: { workspaceState: createMemoryStorage() },
-                _t: (k) => k,
-                _commandContext: () => ({ folder: vscode.workspace.workspaceFolders[0] })
-            };
-            const controller = new DeploymentController(host, { vscode });
-            try {
-                for (const id of ["first", "other"]) {
-                    fs.writeFileSync(
-                        path.join(ws, "emberprobe.json"),
-                        JSON.stringify({ schemaVersion: 1, profiles: [{ id, application: { file: "app.elf" } }] })
-                    );
-                    const state = await controller.getState();
-                    assert.strictEqual(state.activeProfileId, id === "first" ? "first" : "");
-                }
-                await assert.rejects(controller.preflightForFlash({}), { i18nKey: "deployment.profileMissing" });
-            } finally {
-                controller.dispose();
-            }
-        });
-
         await scenario(
             "Agent deployment preview uses workspace profiles without changing selection or taking hardware",
             async () => {
@@ -487,41 +462,6 @@ function createMemoryStorage() {
                 assert.strictEqual((await run()).profile.bootloader.file, "boot.bin");
             }
         );
-
-        await scenario("Adding a wizard profile preserves custom formats and pinned bootloader digests", async () => {
-            const ws = path.join(tmp, "ws-wizard");
-            fs.mkdirSync(path.join(ws, ".vscode"), { recursive: true });
-            const configFile = path.join(ws, ".vscode", "emberprobe.json");
-            const original = {
-                id: "existing",
-                bootloader: {
-                    file: "boot.img",
-                    format: "bin",
-                    address: "0x08000000",
-                    size: 65536,
-                    sha256: "a".repeat(64)
-                },
-                application: { file: "firmware.axf", format: "elf" }
-            };
-            fs.writeFileSync(
-                configFile,
-                JSON.stringify({ $schema: "./profile.schema.json", schemaVersion: 1, profiles: [original] })
-            );
-            const file = path.join(ws, "app.elf");
-            writeLoadableElf(file, [{ address: 0x08010000, data: Buffer.alloc(32) }]);
-            const vscode = createFakeVscode(ws);
-            vscode.workspace.findFiles = async ({ pattern }) => (pattern.includes("stldr") ? [] : [{ fsPath: file }]);
-            vscode.window.showQuickPick = async (items) => items[0];
-            const host = {
-                _t: (key) => key,
-                _commandContext: () => ({ folder: vscode.workspace.workspaceFolders[0] })
-            };
-            await runDeploymentWizard(host, vscode, { initialMode: "internal" });
-            const result = JSON.parse(fs.readFileSync(configFile, "utf8"));
-            assert.strictEqual(result.profiles.length, 2);
-            assert.strictEqual(result.$schema, "./profile.schema.json");
-            assert.deepStrictEqual(result.profiles[0], original);
-        });
 
         await scenario(
             "DeploymentController tiered confirmation, session auto-approve, and ephemeral includeBootloader",

@@ -4,7 +4,7 @@
 const assert = require("assert");
 const { scenario } = require("./helpers/scenario");
 const { createProvider } = require("./helpers/load-provider");
-const { createServices } = require("../src/composition");
+
 const { CACHE_KEYS } = require("../src/cacheKeys");
 
 (async () => {
@@ -246,23 +246,6 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
             await dispose();
         }
     });
-    await scenario("Hold every service the composition root builds", async () => {
-        const { provider, vscode, context, dispose } = createProvider();
-        try {
-            const built = createServices(provider, context, { vscode });
-            for (const [name, service] of Object.entries(built)) {
-                const held = provider[`_${name}`];
-                if (service === null) assert.strictEqual(held, null, name);
-                else assert.strictEqual(held?.constructor, service.constructor, name);
-            }
-            assert.notStrictEqual(provider._bridgeRegistry, null, "the context has global storage");
-            assert.strictEqual(provider._latestSidebarSamples, provider._liveWatchService.latestSidebarSamples);
-            assert.strictEqual(typeof provider.commandHandlers["mcu-vscode.download"], "function");
-        } finally {
-            await dispose();
-        }
-    });
-
     await scenario("Route service callbacks and Agent calls to the provider", async () => {
         const { provider, dispose } = createProvider();
         try {

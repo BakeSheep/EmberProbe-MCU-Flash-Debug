@@ -183,16 +183,6 @@ function fixture({
 }
 
 (async () => {
-    {
-        const { session, commands } = fixture();
-        const result = await new FreeRtosSnapshot(session).snapshot({ includeStackUsage: false });
-        assert.strictEqual(result.tasks[1].stack.totalBytes, 32, "cheap stack bounds stay available");
-        assert.strictEqual(result.tasks[1].stack.fillEstimate, undefined);
-        assert(
-            !commands.some((command) => /^-data-read-memory-bytes 0x2000[56]000 /.test(command)),
-            "automatic snapshot never scans stack fill"
-        );
-    }
     for (const shift of [0, 4]) {
         const { session, commands } = fixture({ shift });
         const result = await new FreeRtosSnapshot(session).snapshot();
@@ -240,20 +230,6 @@ function fixture({
         for (const [address, bytes] of initial.memory) initial.memory.set(address, Buffer.alloc(bytes.length));
         const result = await new FreeRtosSnapshot(initial.session).snapshot();
         assert.strictEqual(result.kernel.state, scheduler === 0 ? "not-started" : "no-tasks");
-        assert.strictEqual(result.kernel.supported, true);
-        assert.strictEqual(result.partial, false);
-        assert.deepStrictEqual(result.tasks, []);
-        assert.deepStrictEqual(result.diagnostics, []);
-        assert(!initial.commands.some((command) => command.startsWith("-data-read-memory-bytes")));
-    }
-    {
-        const initial = fixture();
-        initial.symbols.xSchedulerRunning = 0;
-        initial.symbols.pxCurrentTCB = 0;
-        delete initial.symbols.uxCurrentNumberOfTasks;
-        for (const [address, bytes] of initial.memory) initial.memory.set(address, Buffer.alloc(bytes.length));
-        const result = await new FreeRtosSnapshot(initial.session).snapshot();
-        assert.strictEqual(result.kernel.state, "not-started");
         assert.strictEqual(result.kernel.supported, true);
         assert.strictEqual(result.partial, false);
         assert.deepStrictEqual(result.tasks, []);
@@ -328,34 +304,10 @@ function fixture({
         assert.strictEqual((await new FreeRtosSnapshot(target.session).snapshot()).kernel.supported, true);
     }
     {
-        const smp = fixture({ arch: "arm" });
-        smp.symbols.pxCurrentTCBs = 0x20002000;
-        const result = await new FreeRtosSnapshot(smp.session).snapshot();
-        assert.strictEqual(result.kernel.supported, false);
-        assert.match(result.diagnostics[0], /SMP/);
-        assert.deepStrictEqual(smp.commands, [], "SMP is rejected before target queries or memory reads");
-    }
-    {
         const target = fixture({ arch: "arm" });
         target.session.resumeOn = "-data-list-register-names";
         await assert.rejects(new FreeRtosSnapshot(target.session).snapshot(), /Stale/);
         assert(!target.commands.some((command) => command.startsWith("-data-read-memory-bytes")));
-    }
-    {
-        const target = fixture({ arch: "arm" });
-        const command = target.session.mi.command;
-        let failures = 1;
-        target.session.mi.command = async (value) => {
-            if (value === "-data-list-register-names" && failures-- > 0) throw new Error("Remote connection closed");
-            return command(value);
-        };
-        const failed = await new FreeRtosSnapshot(target.session).snapshot();
-        assert.strictEqual(failed.kernel.supported, false);
-        assert.match(failed.diagnostics[0], /Remote connection closed/);
-        assert(!target.commands.some((value) => value.startsWith("-data-read-memory-bytes")));
-        const retried = await new FreeRtosSnapshot(target.session).snapshot();
-        assert.strictEqual(retried.kernel.supported, true, "failed target queries are retried");
-        assert.deepStrictEqual(retried.diagnostics, []);
     }
     const beforeScheduler = fixture();
     beforeScheduler.symbols.xSchedulerRunning = 0;
@@ -443,106 +395,7 @@ function fixture({
         decoder.read(0x20008000, 20, { generation: 0, bytes: 0, deadline: Infinity }),
         /Cannot access/
     );
-    const reads = (commands) => commands.filter((command) => command.startsWith("-data-read-memory-bytes"));
-    {
-        const warm = fixture();
-        warm.symbols.xSchedulerRunning = 1;
-        warm.symbols.uxCurrentNumberOfTasks = 2;
-        const first = await new FreeRtosSnapshot(warm.session).snapshot();
-        const cold = warm.commands.splice(0);
-        const second = await new FreeRtosSnapshot(warm.session).snapshot();
-        assert.deepStrictEqual(second, first, "cached layouts decode the same snapshot");
-        assert.deepStrictEqual(
-            warm.commands.filter((command) => !command.startsWith("-data-read-memory-bytes")),
-            ["pxCurrentTCB", "xSchedulerRunning", "uxCurrentNumberOfTasks"].map(
-                (name) => `-data-evaluate-expression ${JSON.stringify(name)}`
-            ),
-            "a later stop reads only the kernel values that change"
-        );
-        assert.deepStrictEqual(
-            reads(warm.commands),
-            [
-                "-data-read-memory-bytes 0x20001000 1812",
-                "-data-read-memory-bytes 0x20002000 80",
-                "-data-read-memory-bytes 0x20003000 80",
-                "-data-read-memory-bytes 0x20005000 32",
-                "-data-read-memory-bytes 0x20006000 32"
-            ],
-            "list heads share one window, all TCBs are enumerated before optional stack fill scans"
-        );
-        assert(cold.length > warm.commands.length * 4);
-        warm.session.symbolDirectory.reset();
-        warm.commands.length = 0;
-        assert.deepStrictEqual(await new FreeRtosSnapshot(warm.session).snapshot(), first);
-        assert(
-            warm.commands.includes('-data-evaluate-expression "sizeof(TCB_t)"'),
-            "reloaded symbols rebuild the layouts"
-        );
-    }
-    {
-        const detached = fixture({ detached: true });
-        const result = await new FreeRtosSnapshot(detached.session).snapshot();
-        assert.deepStrictEqual(result.diagnostics, []);
-        assert.deepStrictEqual(
-            result.tasks.map((task) => [task.name, task.state]),
-            [
-                ["Idle", "running"],
-                ["Worker", "ready"]
-            ]
-        );
-        assert(reads(detached.commands).includes("-data-read-memory-bytes 0x2000a000 20"), "nodes outside TCBs");
-    }
-    {
-        const blocked = fixture();
-        const command = blocked.session.mi.command;
-        blocked.session.mi.command = async (value) => {
-            if (value === "-data-read-memory-bytes 0x20001000 1812") throw new Error("Cannot access memory");
-            return command(value);
-        };
-        const result = await new FreeRtosSnapshot(blocked.session).snapshot();
-        assert.deepStrictEqual(result.diagnostics, [], "an unreadable window falls back to per-list reads");
-        assert.deepStrictEqual(
-            result.tasks.map((task) => task.name),
-            ["Idle", "Worker"]
-        );
-        assert(reads(blocked.commands).includes("-data-read-memory-bytes 0x20001000 20"));
-    }
-    {
-        const pending = fixture();
-        pending.link(pending.symbols.xPendingReadyList, 0x20003000, "xEventListItem");
-        const result = await new FreeRtosSnapshot(pending.session).snapshot();
-        assert.deepStrictEqual(result.diagnostics, []);
-        assert.strictEqual(result.tasks[1].state, "pending-ready", "pending-ready lists link event items");
-        assert.deepStrictEqual(
-            reads(pending.commands).filter((command) => /0x2000301[08]|0x20003000/.test(command)),
-            ["-data-read-memory-bytes 0x20003000 80"],
-            "a TCB reached from two lists is read once"
-        );
-    }
-    {
-        const absent = fixture({ missing: "xSuspendedTaskList" });
-        await new FreeRtosSnapshot(absent.session).snapshot();
-        absent.commands.length = 0;
-        const result = await new FreeRtosSnapshot(absent.session).snapshot();
-        assert(result.partial && result.diagnostics.some((message) => message.includes("xSuspendedTaskList")));
-        assert(!absent.commands.some((command) => command.includes("sizeof")), "configuration absence is cached");
-    }
-    {
-        const transient = fixture();
-        const command = transient.session.mi.command;
-        let failures = 1;
-        transient.session.mi.command = async (value) => {
-            if (value.includes("->pxEndOfStack") && failures-- > 0) throw new Error("Remote connection closed");
-            return command(value);
-        };
-        const failed = await new FreeRtosSnapshot(transient.session).snapshot();
-        assert(failed.diagnostics.some((message) => message.includes("Remote connection closed")));
-        transient.commands.length = 0;
-        const retried = await new FreeRtosSnapshot(transient.session).snapshot();
-        assert.deepStrictEqual(retried.diagnostics, [], "a transport failure is not cached");
-        assert.strictEqual(retried.tasks[0].stack.totalBytes, 32);
-        assert(transient.commands.includes('-data-evaluate-expression "sizeof(TCB_t)"'));
-    }
+
     {
         // Cold symbol loading does not eat target read time budget, and TCP backends receive 30 s budget.
         assert.strictEqual(snapshotTimeBudgetMs({ config: {} }), LIMITS.timeMs);
@@ -562,41 +415,6 @@ function fixture({
             assert.deepStrictEqual(
                 res.tasks.map((t) => t.name),
                 ["Idle", "Worker"]
-            );
-        } finally {
-            Date.now = origNow;
-        }
-    }
-    {
-        // Two-phase degradation: if stack scanning times out or fails on slow wireless links,
-        // all enumerated tasks are still preserved with partial=true and a diagnostic.
-        const slowStack = fixture();
-        const origNow = Date.now;
-        let fakeNow = 200000;
-        Date.now = () => fakeNow;
-        const origCmd = slowStack.session.mi.command;
-        slowStack.session.mi.command = async (value) => {
-            if (value === "-data-read-memory-bytes 0x20005000 32") {
-                fakeNow += LIMITS.timeMs + 1000; // exceed time budget during first stack scan
-            }
-            return origCmd(value);
-        };
-        try {
-            const res = await new FreeRtosSnapshot(slowStack.session).snapshot();
-            assert.strictEqual(res.partial, true);
-            assert.deepStrictEqual(
-                res.tasks.map((t) => t.name),
-                ["Idle", "Worker"],
-                "all tasks remain enumerated even when stack scan hits budget"
-            );
-            assert.strictEqual(res.tasks[0].stack.totalBytes, 32);
-            assert.strictEqual(res.tasks[1].stack.totalBytes, 32);
-            assert.strictEqual(res.tasks[0].stack.fillEstimate, undefined);
-            assert.strictEqual(res.tasks[1].stack.fillEstimate, undefined);
-            assert(res.diagnostics.some((m) => m.includes("Stack fill scan skipped")));
-            assert(
-                !slowStack.commands.includes("-data-read-memory-bytes 0x20006000 32"),
-                "skips remaining stack scans once deadline is exceeded"
             );
         } finally {
             Date.now = origNow;

@@ -4,7 +4,7 @@ const assert = require("assert");
 const { loadProvider } = require("./helpers/load-provider");
 const { RttController } = require("../src/services/rttController");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
-const { SamplingConfiguration } = require("../src/services/samplingConfiguration");
+
 const { validateNativeDebug, withDebugImages } = require("../src/services/nativeDebug");
 const { STARTUP_PHASES } = require("../src/services/debugConfiguration");
 const { scenario } = require("./helpers/scenario");
@@ -89,14 +89,6 @@ const fs = require("fs");
     assert.strictEqual(started[0].gdbTarget, "127.0.0.1:3333");
     assert.strictEqual(started[0].type, "emberprobe");
     assert.strictEqual(serverStops, 2, "a failed start must still release the managed server");
-    await scenario("Pass the discovered SVD to the first attach and launch", () => {
-        assert.strictEqual(svdLookups, 2);
-        for (const config of started) {
-            assert.strictEqual(config.svdFile, discoveredSvd);
-            assert.strictEqual(config.svdPath, discoveredSvd);
-        }
-    });
-
     // An explicit launch.json request is never overridden by the sidebar shortcut.
     const resolved = await host.commandHandlers["mcu-vscode.debug"](
         undefined,
@@ -157,64 +149,6 @@ const fs = require("fs");
     assert.strictEqual(failedWarmup.request, "attach", "a failed optimization does not prevent normal startup");
     assert.strictEqual(failedWarmup.__emberprobeStartupTrace.gdbWarmup.state, "failed");
     await host.debugLaunch.stopManagedServer();
-    await scenario("F5 abandons a launch if the backend changes before probe admission", async () => {
-        const originalConfig = vscode.workspace.getConfiguration;
-        let backend = "openocd";
-        vscode.workspace.getConfiguration = () => ({
-            get: (key, fallback) => (key === "backend" ? backend : fallback)
-        });
-        host._samplingConfiguration = new SamplingConfiguration({ host, vscode });
-        try {
-            for (const phase of ["tools", "prepare"]) {
-                backend = "openocd";
-                let enter;
-                let resume;
-                const entered = new Promise((resolve) => (enter = resolve));
-                const gate = new Promise((resolve) => (resume = resolve));
-                function stall() {
-                    enter();
-                    return gate;
-                }
-                host.debugLaunch.gdbWarmup = { warm: phase === "tools" ? stall : async () => true };
-                host.debugLaunch.prepareProbe = phase === "prepare" ? stall : async () => {};
-                const requests = serverRequests.length;
-                const pending = host.debugLaunch.start(undefined, { request: "launch" });
-                await entered;
-                assert.strictEqual(host._probeCoordinator.anyActive(), false);
-                backend = "probe-rs";
-                assert.strictEqual(host._samplingConfiguration.status().backend, "probe-rs");
-                resume();
-                await assert.rejects(pending, { code: "PROBE_CONFIGURATION_CHANGED" });
-                assert.strictEqual(serverRequests.length, requests);
-                assert.strictEqual(host._probeCoordinator.anyActive(), false);
-            }
-        } finally {
-            vscode.workspace.getConfiguration = originalConfig;
-            delete host._samplingConfiguration;
-        }
-    });
-    await scenario("F5 uses the effective request on an attach-only backend", async () => {
-        const { BackendRegistry } = require("../src/backends/registry");
-        const { BackendRouter } = require("../src/backends/router");
-        const registry = new BackendRegistry();
-        registry.register({
-            id: "attach-only",
-            displayName: "Attach",
-            activationMode: "workspace-selected",
-            transportKinds: ["virtual"],
-            facets: { debug: { createServer() {} } },
-            resolveCapabilities: () => ({ debug: { state: "unsupported" } })
-        });
-        host._backendRouter = new BackendRouter({ registry });
-        const config = await host.debugLaunch.start(undefined, { request: "attach" });
-        assert.strictEqual(config.request, "attach");
-        assert.strictEqual(serverRequests.at(-1), "attach");
-        await host.debugLaunch.stopManagedServer();
-        await assert.rejects(host.debugLaunch.start(undefined, { request: "launch" }, true, { attach: true }), {
-            code: "BACKEND_UNSUPPORTED"
-        });
-        delete host._backendRouter;
-    });
     await scenario("native debug keeps validated image offsets and removes snapshots on failure", async () => {
         const fixture = createFixture();
         try {

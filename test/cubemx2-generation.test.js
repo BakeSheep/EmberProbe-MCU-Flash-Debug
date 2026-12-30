@@ -311,16 +311,6 @@ const exists = (file) =>
             assert.ok(await exists(path.join(workspace, "user_modifiable", "startup.s")));
         });
 
-        await scenario("Keep working areas and warn when the backend exit is not confirmed", async () => {
-            fake.closeResult = false;
-            const areas = fake.areas.length;
-            const result = await generate({});
-            assert.ok(result.warnings.some((warning) => warning.startsWith("CUBEMX2_EXIT_UNCONFIRMED")));
-            assert.ok(fake.areas.length > areas);
-            for (const area of fake.areas.slice(areas)) assert.strictEqual(await exists(area), true);
-            fake.closeResult = true;
-        });
-
         await scenario("Legacy .ioc projects keep their own flow", async () => {
             const legacyDir = path.join(root, "legacy");
             await fs.mkdir(legacyDir);

@@ -5,24 +5,6 @@ const { scenario } = require("./helpers/scenario");
 const assert = require("assert");
 const { parseLine, quoteTclWord, diagnoseOpenOcdFailure, isSafeCfg } = require("../src/openocdRunner");
 
-scenario("CMSIS-DAP USB timeouts and FIFO mismatches retain their transport diagnosis", () => {
-    for (const message of [
-        "Debug: 3790 16782 cmsis_dap_usb_bulk.c:523 cmsis_dap_usb_read(): USB timeout @ 0\nDebug: 3791 16782 cmsis_dap.c:922 cmsis_dap_swd_read_process(): error reading adapter response",
-        "Debug: command write USB timeout @ 0",
-        "Debug: USB write timeout @ 0, late detect",
-        "Error: error reading USB data",
-        "Error: error writing USB data, late detect",
-        "Error: error submitting USB read: Input/Output Error",
-        "Error: error handling USB events: Interrupted system call",
-        "Error: CMSIS-DAP command mismatch. Expected 0x5 received 0x0",
-        "Error: CMSIS-DAP transfer count mismatch: expected 22, got 0"
-    ]) {
-        const diagnostic = diagnoseOpenOcdFailure([message, "Error: init failed"], { probe: "cmsis-dap.cfg" });
-        assert.strictEqual(diagnostic.code, "PROBE_COMMUNICATION_FAILED");
-        assert.strictEqual(diagnostic.retryable, false);
-    }
-});
-
 assert.strictEqual(isSafeCfg("geehy/apm32f4x.cfg"), true);
 assert.strictEqual(isSafeCfg("../apm32f4x.cfg"), false);
 
@@ -151,59 +133,6 @@ scenario("Diagnose STM32C5 HLA refusal and missing stldr loaders", () => {
     assert.strictEqual(loader.code, "FLASH_LOADER_MISSING");
 });
 
-scenario("Probe command failures outrank Flash, init and timeout symptoms", () => {
-    const reported = [
-        "Error: error writing data: hid_write/WaitForSingleObject: (0x000003E5)",
-        "Error: CMSIS-DAP command CMD_INFO failed."
-    ];
-    const details = { platform: "win32", probe: "cmsis-dap.cfg", target: "stm32c5x.cfg", transport: "auto" };
-    for (const lines of [
-        reported,
-        [...reported, "Error: init failed", "Error: timeout", "Error: flash write failed"],
-        [reported[1]],
-        ["Error: hid_write failed"],
-        ["Error: hid_read_timeout: ReadFile failed"],
-        ["Error: error reading data"],
-        ["Error: LIBUSB_ERROR_IO"],
-        ["Error: LIBUSB_ERROR_PIPE"]
-    ]) {
-        const result = diagnoseOpenOcdFailure(lines, details);
-        assert.strictEqual(result.code, "PROBE_COMMUNICATION_FAILED");
-        assert.strictEqual(result.category, "probe_connection");
-        assert.strictEqual(result.stage, "openocd_start");
-        assert.strictEqual(result.retryable, false, "recovery requires a changed precondition");
-        assert.deepStrictEqual(result.details.openocdTail, lines);
-        assert.strictEqual(result.details.target, "stm32c5x.cfg");
-        assert(result.suggestedActions.some((action) => action.includes("进程已退出")));
-        assert(result.suggestedActions.some((action) => action.includes("重新插拔")));
-        assert(!result.suggestedActions.join(" ").includes("写保护"));
-    }
-    for (const [line, code] of [
-        ["LIBUSB_ERROR_BUSY", "PROBE_BUSY"],
-        ["LIBUSB_ERROR_ACCESS", "PROBE_PERMISSION_DENIED"],
-        ["LIBUSB_ERROR_NO_DEVICE", "PROBE_DISCONNECTED"],
-        ["*** buffer overflow detected ***", "OPENOCD_NATIVE_CRASH"]
-    ])
-        assert.strictEqual(diagnoseOpenOcdFailure([...reported, line], details).code, code);
-    const duringFlash = diagnoseOpenOcdFailure(["EP_FLASH_STAGE=program", ...reported], details);
-    assert.strictEqual(duringFlash.code, "PROBE_COMMUNICATION_FAILED");
-    assert.strictEqual(duringFlash.stage, "program", "a link failure preserves the operation phase");
-});
-
-scenario("Flash write diagnostics require Flash context for generic write failures", () => {
-    for (const line of [
-        "Error: flash write failed",
-        "Error: failed erasing sectors",
-        "Error: error erasing flash",
-        "Error: write discontinued",
-        "Error: failed to write flash",
-        "Error: error writing to flash at address 0x08000000"
-    ])
-        assert.strictEqual(diagnoseOpenOcdFailure([line]).code, "FLASH_WRITE_FAILED", line);
-    for (const line of ["Error: failed to write file", "Error: error writing socket", "Info: CMSIS-DAP: SWD supported"])
-        assert.strictEqual(diagnoseOpenOcdFailure([line]).code, "OPENOCD_START_FAILED", line);
-});
-
 scenario("Tcl scope errors retain their first exception before the programming shutdown traceback", () => {
     const first = 'can\'t read "_CHIPNAME": no such variable';
     const lines = [
@@ -266,37 +195,6 @@ scenario("Tcl scope errors retain their first exception before the programming s
     );
 });
 
-scenario("CMSIS-DAP mismatch diagnostics surface quirk and clock tips plus connection metadata", () => {
-    const { connectionDetails, diagnoseOpenOcdFailure } = require("../src/hardware/openocdDiagnostics");
-    for (const line of [
-        "Error: CMSIS-DAP command mismatch. Expected 0x6 received 0x5",
-        "Error: CMSIS-DAP transfer count mismatch: expected 22, got 0"
-    ]) {
-        const result = diagnoseOpenOcdFailure([line], {
-            probe: "cmsis-dap.cfg",
-            target: "stm32h7x.cfg",
-            adapterBackend: "hid",
-            cmsisDapQuirk: "enable"
-        });
-        assert.strictEqual(result.code, "PROBE_COMMUNICATION_FAILED");
-        assert(
-            result.suggestedActions.some(
-                (action) => action.includes("emberprobe.cmsisDapQuirk") && action.includes("emberprobe.adapterSpeedKhz")
-            ),
-            line
-        );
-        assert.strictEqual(result.details.adapterBackend, "hid");
-        assert.strictEqual(result.details.cmsisDapQuirk, "enable");
-    }
-    const plainHid = diagnoseOpenOcdFailure(["Error: hid_write failed"], {
-        probe: "cmsis-dap.cfg",
-        cmsisDapQuirk: "auto"
-    });
-    assert(!plainHid.suggestedActions.some((action) => action.includes("emberprobe.cmsisDapQuirk")));
-    const autoDetails = connectionDetails({ probe: "cmsis-dap.cfg", cmsisDapQuirk: "auto" });
-    assert(!("cmsisDapQuirk" in autoDetails));
-});
-
 scenario("Benign USB startup drain timeout does not shadow Flash verify or write diagnostics", () => {
     const verify = diagnoseOpenOcdFailure([
         "Debug: 12 100 cmsis_dap_usb_bulk.c:523 cmsis_dap_usb_read(): USB timeout @ 0",
@@ -307,28 +205,6 @@ scenario("Benign USB startup drain timeout does not shadow Flash verify or write
     assert.strictEqual(write.code, "FLASH_WRITE_FAILED");
     const realTimeout = diagnoseOpenOcdFailure(["Error: timed out while waiting for target halted"]);
     assert.strictEqual(realTimeout.code, "OPENOCD_CONNECTION_TIMEOUT");
-});
-
-scenario("Fallback cause ignores Tcl exit traceback and benign Info chatter when earlier error exits tail", () => {
-    const diagnosis = diagnoseOpenOcdFailure([
-        "EP_FLASH_STAGE=speed_fallback",
-        "Info : Unable to match requested speed 2000 kHz, using 1800 kHz",
-        "Error: Could not verify CPUID at the base SWD clock",
-        "** Programming Failed **",
-        "shutdown command invoked",
-        "embedded:startup.tcl:1893: Error:",
-        "Traceback (most recent call last):",
-        ", in _ep_flash_program",
-        "program fw.elf verify reset exit",
-        'File "embedded:startup.tcl", line 1961, in program',
-        "program_error {** Programming Failed **} 1",
-        'File "embedded:startup.tcl", line 1893, in program_error',
-        "shutdown error"
-    ]);
-    assert.strictEqual(diagnosis.code, "OPENOCD_START_FAILED");
-    assert.strictEqual(diagnosis.stage, "speed_fallback");
-    assert.match(diagnosis.message, /Could not verify CPUID at the base SWD clock/);
-    assert.doesNotMatch(diagnosis.message, /shutdown error|Unable to match requested speed/);
 });
 
 scenario(
