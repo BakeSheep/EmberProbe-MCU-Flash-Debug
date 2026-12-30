@@ -2,7 +2,7 @@
 
 const assert = require("assert");
 const path = require("path");
-const { scenario } = require("./helpers/scenario");
+const { scenario, withConnection } = require("./helpers/scenario");
 const { ManagedOpenOcdSession } = require("../src/liveWatch");
 const { SamplingSession } = require("../src/samplingSession");
 const { FakeOpenOcdServer } = require("./helpers/fake-openocd-server");
@@ -45,8 +45,7 @@ async function fixture(options = {}) {
 
 (async () => {
     await scenario("server start and stop carry the port and channel of each server", async () => {
-        const f = await fixture();
-        try {
+        await withConnection(fixture(), async (f) => {
             await f.session.rttControl({ operation: "start", block });
             await f.session.rttControl({
                 operation: "serverStart",
@@ -65,14 +64,11 @@ async function fixture(options = {}) {
             await f.session.rttControl({ operation: "stop" });
             assert.strictEqual(f.fake.rttStarted, false);
             assert.strictEqual(f.locks(), 0);
-        } finally {
-            await f.close();
-        }
+        });
     });
 
     await scenario("commands before the control block is found are retryable Tcl errors", async () => {
-        const f = await fixture();
-        try {
+        await withConnection(fixture(), async (f) => {
             await assert.rejects(f.session.rttControl({ operation: "channels" }), (error) => {
                 assert.strictEqual(error.code, "OPENOCD_TCL_ERROR");
                 assert.strictEqual(error.retryable, true);
@@ -88,9 +84,7 @@ async function fixture(options = {}) {
                 return true;
             });
             assert.strictEqual(f.locks(), 0, "failed transactions release the lock");
-        } finally {
-            await f.close();
-        }
+        });
     });
 
     await scenario("a start that fails without a Tcl message is reported as a search miss", async () => {
@@ -128,8 +122,7 @@ async function fixture(options = {}) {
     });
 
     await scenario("an OpenOCD without the rtt commands is not retryable", async () => {
-        const f = await fixture();
-        try {
+        await withConnection(fixture(), async (f) => {
             f.fake.rttSupported = false;
             await assert.rejects(f.session.rttControl({ operation: "start", block }), (error) => {
                 assert.strictEqual(error.code, "OPENOCD_TCL_ERROR");
@@ -137,14 +130,11 @@ async function fixture(options = {}) {
                 assert.strictEqual(error.details.executed, 0, "the sequence stops at the first command");
                 return true;
             });
-        } finally {
-            await f.close();
-        }
+        });
     });
 
     await scenario("invalid requests are rejected before any command is sent", async () => {
-        const f = await fixture();
-        try {
+        await withConnection(fixture(), async (f) => {
             const cases = [
                 [{ operation: "bogus" }, { code: "RTT_INVALID_OPERATION" }],
                 [{ operation: "start" }, { code: "RTT_INVALID_CONTROL_BLOCK" }],
@@ -170,14 +160,11 @@ async function fixture(options = {}) {
             for (const [request, expected] of cases) await assert.rejects(f.session.rttControl(request), expected);
             assert.deepStrictEqual(f.rttCommands(), [], "no RTT command left the host");
             assert.strictEqual(f.locks(), 0, "invalid requests never take the lock");
-        } finally {
-            await f.close();
-        }
+        });
     });
 
     await scenario("a target invalidation cancels the transaction before its first command", async () => {
-        const f = await fixture();
-        try {
+        await withConnection(fixture(), async (f) => {
             const pending = f.session.rttControl({ operation: "start", block });
             f.session.invalidateTarget();
             await assert.rejects(pending, (error) => {
@@ -187,14 +174,11 @@ async function fixture(options = {}) {
                 return true;
             });
             assert.deepStrictEqual(f.rttCommands(), []);
-        } finally {
-            await f.close();
-        }
+        });
     });
 
     await scenario("the transaction budget stops the sequence between commands", async () => {
-        const f = await fixture();
-        try {
+        await withConnection(fixture(), async (f) => {
             const pending = f.session.rttControl({ operation: "start", block }, 100);
             // The deadline was captured synchronously; pushing the clock past it fails the next check.
             f.clock.time += 5000;
@@ -206,9 +190,7 @@ async function fixture(options = {}) {
             });
             assert.deepStrictEqual(f.rttCommands(), []);
             assert.strictEqual(f.locks(), 0);
-        } finally {
-            await f.close();
-        }
+        });
     });
 
     await scenario("rtt control crosses the sampling worker boundary", async () => {

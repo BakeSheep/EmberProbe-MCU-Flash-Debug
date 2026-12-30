@@ -5,7 +5,7 @@ const { JSDOM } = require("jsdom");
 const i18n = require("../src/i18n");
 const notice = require("../src/webview/notice");
 const runtime = require("../src/webview/runtime");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 
@@ -154,19 +154,15 @@ assert.match(box("xss").querySelector(".notice-text").textContent, /<img/);
 // Both webviews ship the component and its styles.
 for (const html of [getModernWebviewContent({}, "en"), getLiveWatchContent({}, "en")]) {
     assert.match(html, /\.notice--warning/);
-    const view = render(html);
-    try {
+    withView(html, (view) => {
         assert.strictEqual(typeof view.window.EmberProbeNotice.createNoticeArea, "function");
         view.assertHealthy();
-    } finally {
-        view.close();
-    }
+    });
 }
 
 // Write notices use readable labels while write requests keep canonical symbol identities.
 for (const initialLang of ["en", "zh"]) {
-    const view = render(getModernWebviewContent({}, initialLang));
-    try {
+    withView(getModernWebviewContent({}, initialLang), (view) => {
         view.send({ type: "liveStatus", running: true, canRead: true, canWrite: true });
         for (const [name, displayName, symbol, cachedName] of [
             ["_ZN4demo7counterE", "demo::counter", { name: "_ZN4demo7counterE", displayName: "demo::counter" }],
@@ -211,9 +207,7 @@ for (const initialLang of ["en", "zh"]) {
             }
         }
         view.assertHealthy();
-    } finally {
-        view.close();
-    }
+    });
 }
 
 console.log("Notice component passed");

@@ -6,7 +6,7 @@ const path = require("path");
 const { Linter } = require("eslint");
 const backendBoundariesConfig = require("../scripts/backend-boundaries");
 const { scenario } = require("./helpers/scenario");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 const { CACHE_KEYS } = require("../src/cacheKeys");
@@ -808,53 +808,50 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
     await scenario(
         "Sidebar configuration renders dynamic backend configFields and Live Watch renders generic watchLimitNotice",
         () => {
-            const sidebar = render(
-                getModernWebviewContent({ elf: "app.elf", debugger: "stlink.cfg", mcu: "stm32f4x.cfg" }, "en")
+            withView(
+                getModernWebviewContent({ elf: "app.elf", debugger: "stlink.cfg", mcu: "stm32f4x.cfg" }, "en"),
+                (sidebar) => {
+                    sidebar.send({
+                        type: "backendStatus",
+                        backend: "mock-wireless",
+                        displayName: "Mock Wireless",
+                        autoDetectDescriptionKey: "sb.autoDetectDesc",
+                        configFields: [
+                            {
+                                id: "debugger",
+                                labelKey: "sb.selectDebugger",
+                                value: "",
+                                required: false,
+                                selectCommand: "mcu-vscode.selectDebugger"
+                            },
+                            {
+                                id: "mcu",
+                                labelKey: "sb.selectMcu",
+                                value: "stm32h7x.cfg",
+                                required: true,
+                                selectCommand: "mcu-vscode.selectMcuCore"
+                            },
+                            {
+                                id: "endpoint",
+                                label: "Wireless Endpoint",
+                                value: "COM7",
+                                required: true,
+                                selectCommand: "mcu-vscode.selectMockEndpoint"
+                            }
+                        ],
+                        capabilities: {}
+                    });
+                    const dynamicBtn = sidebar.document.querySelector('[data-command="mcu-vscode.selectMockEndpoint"]');
+                    assert.ok(dynamicBtn, "custom backend configField must render a button");
+                    assert.ok(dynamicBtn.textContent.includes("COM7"));
+                    dynamicBtn.click();
+                    assert.strictEqual(sidebar.messages.at(-1).cmd, "mcu-vscode.selectMockEndpoint");
+                    assert.ok(sidebar.document.getElementById("mcuConfigSummary").textContent.includes("STM32H7x"));
+                    sidebar.assertHealthy();
+                }
             );
-            try {
-                sidebar.send({
-                    type: "backendStatus",
-                    backend: "mock-wireless",
-                    displayName: "Mock Wireless",
-                    autoDetectDescriptionKey: "sb.autoDetectDesc",
-                    configFields: [
-                        {
-                            id: "debugger",
-                            labelKey: "sb.selectDebugger",
-                            value: "",
-                            required: false,
-                            selectCommand: "mcu-vscode.selectDebugger"
-                        },
-                        {
-                            id: "mcu",
-                            labelKey: "sb.selectMcu",
-                            value: "stm32h7x.cfg",
-                            required: true,
-                            selectCommand: "mcu-vscode.selectMcuCore"
-                        },
-                        {
-                            id: "endpoint",
-                            label: "Wireless Endpoint",
-                            value: "COM7",
-                            required: true,
-                            selectCommand: "mcu-vscode.selectMockEndpoint"
-                        }
-                    ],
-                    capabilities: {}
-                });
-                const dynamicBtn = sidebar.document.querySelector('[data-command="mcu-vscode.selectMockEndpoint"]');
-                assert.ok(dynamicBtn, "custom backend configField must render a button");
-                assert.ok(dynamicBtn.textContent.includes("COM7"));
-                dynamicBtn.click();
-                assert.strictEqual(sidebar.messages.at(-1).cmd, "mcu-vscode.selectMockEndpoint");
-                assert.ok(sidebar.document.getElementById("mcuConfigSummary").textContent.includes("STM32H7x"));
-                sidebar.assertHealthy();
-            } finally {
-                sidebar.close();
-            }
 
-            const lw = render(getLiveWatchContent({}, "en"), {});
-            try {
+            withView(getLiveWatchContent({}, "en"), {}, (lw) => {
                 lw.send({
                     type: "watchList",
                     items: Array.from({ length: 10 }, (_, i) => ({
@@ -880,9 +877,7 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                     null
                 );
                 lw.assertHealthy();
-            } finally {
-                lw.close();
-            }
+            });
         }
     );
 
@@ -892,8 +887,7 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
             const { createSidebarHandler } = require("../src/controllers/sidebarRoutes");
             const { createProvider } = require("./helpers/load-provider");
             // 1. Sidebar configuration with configFields omitting `debugger` and empty debugger value must be complete.
-            const sidebar = render(getModernWebviewContent({ elf: "app.elf", debugger: "", mcu: "" }, "en"));
-            try {
+            withView(getModernWebviewContent({ elf: "app.elf", debugger: "", mcu: "" }, "en"), (sidebar) => {
                 sidebar.send({
                     type: "backendStatus",
                     backend: "mock-wireless",
@@ -1005,9 +999,7 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                     false
                 );
                 sidebar.assertHealthy();
-            } finally {
-                sidebar.close();
-            }
+            });
 
             // 2. Empty configFields: [] in MainViewProvider.resolveWebviewView must not trigger auto-detect when ELF is set.
             const { provider, context, vscode, dispose } = createProvider();
@@ -1637,8 +1629,7 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                 // Sidebar & Live Watch Webviews consume mock-wireless metadata, structured notice actions, and custom config command.
                 mockPairBlocked = true;
                 const wlStatus = provider._samplingConfiguration.status();
-                const sidebar = render(getModernWebviewContent({ elf: "app.elf", ...wlStatus }, "en"));
-                try {
+                await withView(getModernWebviewContent({ elf: "app.elf", ...wlStatus }, "en"), async (sidebar) => {
                     sidebar.send(wlStatus);
                     assert.strictEqual(sidebar.document.querySelector(".debugger-config-row").hidden, true);
                     const noticeBtn = sidebar.document.querySelector("#noticeConfig .notice-action");
@@ -1654,9 +1645,7 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                     await handleMsg({ type: "executeCommand", cmd: "mcu-vscode.selectMockEndpoint" });
                     assert.strictEqual(tracker.configCommandCalls, 1);
                     sidebar.assertHealthy();
-                } finally {
-                    sidebar.close();
-                }
+                });
 
                 // Switch back to openocd and verify clean restoration + probe-rs/external-gdb invariants.
                 mockPairBlocked = false;

@@ -2,7 +2,7 @@
 
 const assert = require("assert");
 const { scenario } = require("./helpers/scenario");
-const { render } = require("./helpers/render-webview");
+const { render, withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 
 const configured = { elf: "app.elf", debugger: "interface/stlink.cfg", mcu: "stm32f4x.cfg" };
@@ -16,7 +16,7 @@ scenario("Show installed CubeMX versions inline and mismatched requirements in t
         ["installed", ["1.12.1", "1.13.0"]]
     ]) {
         const required = "1.12.1";
-        const page = render(
+        withView(
             getModernWebviewContent(
                 {
                     ...configured,
@@ -26,53 +26,54 @@ scenario("Show installed CubeMX versions inline and mismatched requirements in t
                 "zh"
             ),
             {},
-            { keepStyles: true }
-        );
-        try {
-            const row = page.document.querySelector(".cubemx-config-row");
-            assert.strictEqual(row.parentElement, page.document.querySelector("#otherConfig > .tree"));
-            assert.strictEqual(row.previousElementSibling.dataset.command, "mcu-vscode.selectIoc");
-            assert.strictEqual(row.querySelector(".cubemx-firmware-label").textContent, "CubeMX / 固件包");
-            assert.strictEqual(row.querySelector(".cubemx-package-name").textContent, "STM32Cube H7");
-            assert.strictEqual(row.querySelector(".cubemx-current-version").textContent, versions.join(", ") || "—");
-            assert.ok(!row.textContent.includes("需求") && !row.textContent.includes("已就绪"));
-            assert.strictEqual(row.querySelector("details, select"), null);
-            assert.strictEqual(row.querySelectorAll("button").length, 1);
-            assert.strictEqual(row.querySelector(".tag").textContent, "可选");
-
-            const notice = page.document.querySelector('[data-notice-id="cubemx-firmware"]');
-            if (state === "version-mismatch") {
-                assert.strictEqual(notice.closest("details").id, "otherConfig");
-                assert.ok(page.document.getElementById("noticeConfig").hidden);
-                assert.ok(notice.classList.contains("notice--warning"));
-                assert.strictEqual(notice.querySelector(".notice-title").textContent, "固件包版本不匹配");
+            { keepStyles: true },
+            (page) => {
+                const row = page.document.querySelector(".cubemx-config-row");
+                assert.strictEqual(row.parentElement, page.document.querySelector("#otherConfig > .tree"));
+                assert.strictEqual(row.previousElementSibling.dataset.command, "mcu-vscode.selectIoc");
+                assert.strictEqual(row.querySelector(".cubemx-firmware-label").textContent, "CubeMX / 固件包");
+                assert.strictEqual(row.querySelector(".cubemx-package-name").textContent, "STM32Cube H7");
                 assert.strictEqual(
-                    notice.querySelector("li").textContent,
-                    `STM32Cube H7 需要 ${required}，已安装 ${versions.join(", ")}。`
+                    row.querySelector(".cubemx-current-version").textContent,
+                    versions.join(", ") || "—"
                 );
-            } else assert.strictEqual(notice, null);
+                assert.ok(!row.textContent.includes("需求") && !row.textContent.includes("已就绪"));
+                assert.strictEqual(row.querySelector("details, select"), null);
+                assert.strictEqual(row.querySelectorAll("button").length, 1);
+                assert.strictEqual(row.querySelector(".tag").textContent, "可选");
 
-            const refresh = row.querySelector(".cubemx-refresh");
-            assert.strictEqual(page.window.getComputedStyle(refresh).borderRadius, "4px");
-            refresh.click();
-            assert.strictEqual(page.messages.at(-1).cmd, "mcu-vscode.refreshCubeMxFirmware");
-            page.send({ type: "setLang", lang: "en" });
-            assert.strictEqual(refresh.title, "Recheck firmware");
-            assert.strictEqual(
-                page.document.getElementById(refresh.getAttribute("aria-labelledby")).textContent,
-                "Recheck firmware"
-            );
-            assert.strictEqual(row.querySelector(".tag").textContent, "Optional");
-            if (notice) {
+                const notice = page.document.querySelector('[data-notice-id="cubemx-firmware"]');
+                if (state === "version-mismatch") {
+                    assert.strictEqual(notice.closest("details").id, "otherConfig");
+                    assert.ok(page.document.getElementById("noticeConfig").hidden);
+                    assert.ok(notice.classList.contains("notice--warning"));
+                    assert.strictEqual(notice.querySelector(".notice-title").textContent, "固件包版本不匹配");
+                    assert.strictEqual(
+                        notice.querySelector("li").textContent,
+                        `STM32Cube H7 需要 ${required}，已安装 ${versions.join(", ")}。`
+                    );
+                } else assert.strictEqual(notice, null);
+
+                const refresh = row.querySelector(".cubemx-refresh");
+                assert.strictEqual(page.window.getComputedStyle(refresh).borderRadius, "4px");
+                refresh.click();
+                assert.strictEqual(page.messages.at(-1).cmd, "mcu-vscode.refreshCubeMxFirmware");
+                page.send({ type: "setLang", lang: "en" });
+                assert.strictEqual(refresh.title, "Recheck firmware");
                 assert.strictEqual(
-                    page.document.querySelector("#noticeFirmware li").textContent,
-                    `STM32Cube H7 requires ${required}. Installed versions ${versions.join(", ")}.`
+                    page.document.getElementById(refresh.getAttribute("aria-labelledby")).textContent,
+                    "Recheck firmware"
                 );
+                assert.strictEqual(row.querySelector(".tag").textContent, "Optional");
+                if (notice) {
+                    assert.strictEqual(
+                        page.document.querySelector("#noticeFirmware li").textContent,
+                        `STM32Cube H7 requires ${required}. Installed versions ${versions.join(", ")}.`
+                    );
+                }
+                page.assertHealthy();
             }
-            page.assertHealthy();
-        } finally {
-            page.close();
-        }
+        );
     }
 });
 
@@ -84,16 +85,13 @@ scenario("Keep tool failures visible without repeating successful CubeMX detecti
         ["未找到 CubeMX", "", "未找到 CubeMX"],
         ["CubeMX 已就绪", '<invalid path>"', "固件包待确认"]
     ]) {
-        const page = render(getModernWebviewContent({ cubemxStatus: status, cubemxFirmwareError: error }, "zh"));
-        try {
+        withView(getModernWebviewContent({ cubemxStatus: status, cubemxFirmwareError: error }, "zh"), (page) => {
             const message = page.document.querySelector(".cubemx-status");
             assert.strictEqual(message.textContent, expected);
             if (error) assert.strictEqual(message.title, error);
             assert.strictEqual(page.document.querySelector('[data-command="mcu-vscode.installCubeMxFirmware"]'), null);
             page.assertHealthy();
-        } finally {
-            page.close();
-        }
+        });
     }
 });
 
@@ -104,8 +102,7 @@ scenario("List all installed CubeMX2 pack versions and warn only for incompatibl
         { name: "hal", requiredVersion: "1.0.0", versions: ["1.1.0"], state: "version-mismatch" },
         { name: "conditional", requiredVersion: "${VERSION}", versions: ["2.0.0"], state: "unknown" }
     ];
-    const page = render(getModernWebviewContent({ cubemxFirmware: { generator: "cubemx2", packs } }, "en"));
-    try {
+    withView(getModernWebviewContent({ cubemxFirmware: { generator: "cubemx2", packs } }, "en"), (page) => {
         const row = page.document.querySelector(".cubemx-config-row");
         assert.strictEqual(row.querySelector(".cubemx-firmware-label").textContent, "CubeMX2 / Packs");
         assert.strictEqual(row.querySelector("details, select"), null);
@@ -125,14 +122,11 @@ scenario("List all installed CubeMX2 pack versions and warn only for incompatibl
             ]
         );
         page.assertHealthy();
-    } finally {
-        page.close();
-    }
+    });
 });
 
 scenario("A backend settings notification updates the chip row and summary in place", () => {
-    const page = render(getModernWebviewContent(configured, "en"));
-    try {
+    withView(getModernWebviewContent(configured, "en"), (page) => {
         const chip = page.document.querySelector('[data-command="mcu-vscode.selectProbeRsChip"] .row-copy > small');
         const summary = page.document.getElementById("mcuConfigSummary");
         const probeRsFields = (chip) => [
@@ -168,14 +162,11 @@ scenario("A backend settings notification updates the chip row and summary in pl
         assert.equal(chip.dataset.i18n, "common.notSelected");
         assert.equal(summary.textContent, "");
         page.assertHealthy();
-    } finally {
-        page.close();
-    }
+    });
 });
 
 scenario("Explain unavailable hardware actions and offer a switch when the probe is idle", () => {
-    const page = render(getModernWebviewContent(configured, "zh"));
-    try {
+    withView(getModernWebviewContent(configured, "zh"), (page) => {
         const status = {
             type: "backendStatus",
             backend: "probe-rs",
@@ -201,14 +192,11 @@ scenario("Explain unavailable hardware actions and offer a switch when the probe
         assert.equal(card(), null);
         assert.equal(download.hasAttribute("aria-disabled"), false);
         page.assertHealthy();
-    } finally {
-        page.close();
-    }
+    });
 });
 
 scenario("Explain blocked sampling in the sidebar and keep its stop control available during a backend switch", () => {
-    const page = render(getModernWebviewContent(configured, "en"));
-    try {
+    withView(getModernWebviewContent(configured, "en"), (page) => {
         const toggle = page.document.getElementById("liveToggle");
         const status = { type: "backendStatus", backend: "probe-rs" };
         for (const [reason, action] of [
@@ -235,9 +223,7 @@ scenario("Explain blocked sampling in the sidebar and keep its stop control avai
         page.send({ ...status, pending: false, capabilities: { sampling: { state: "available" } } });
         assert.equal(page.document.getElementById("noticeConfig").hidden, true);
         page.assertHealthy();
-    } finally {
-        page.close();
-    }
+    });
 });
 
 scenario("Keep CubeMX executable paths in machine-wide User settings rather than the sidebar", () => {
@@ -250,15 +236,12 @@ scenario("Keep CubeMX executable paths in machine-wide User settings rather than
         assert.strictEqual(properties[key].type, "string");
         assert.strictEqual(properties[key].default, "");
     }
-    const sidebar = render(getModernWebviewContent(configured, "zh"));
-    try {
+    withView(getModernWebviewContent(configured, "zh"), (sidebar) => {
         sidebar.assertHealthy();
         assert.strictEqual(sidebar.document.querySelector('[data-command="mcu-vscode.selectCubeMx"]'), null);
         assert.strictEqual(sidebar.document.querySelector('[data-command="mcu-vscode.selectCubeMx2"]'), null);
         assert.ok(sidebar.document.querySelector('#otherConfig [data-command="mcu-vscode.selectIoc"]'));
-    } finally {
-        sidebar.close();
-    }
+    });
 });
 
 // MCU configuration is a folded card above flash/debug whose row names the chip family and probe.
@@ -427,8 +410,7 @@ try {
     view.close();
 }
 scenario("Workspace access stays first, follows host state and can retry failed changes", () => {
-    const page = render(getModernWebviewContent({}, "zh"));
-    try {
+    withView(getModernWebviewContent({}, "zh"), (page) => {
         const doc = page.document;
         const control = doc.getElementById("agentWorkspaceAccess");
         const row = doc.querySelector("#agentConfigSection .agent-block > :first-child");
@@ -473,13 +455,10 @@ scenario("Workspace access stays first, follows host state and can retry failed 
         assert.strictEqual(doc.getElementById("agentWorkspaceAccessLabel").textContent, "Workspace Agent access");
         assert.strictEqual(control.getAttribute("aria-checked"), "true", "language changes preserve host state");
         page.assertHealthy();
-    } finally {
-        page.close();
-    }
+    });
 });
 scenario("Offer workspace Skill cleanup in the global notice and clear it after removal", () => {
-    const page = render(getModernWebviewContent({}, "zh"));
-    try {
+    withView(getModernWebviewContent({}, "zh"), (page) => {
         const cmd = "mcu-vscode.removeLegacySkills";
         const notice = () => page.document.querySelector(`#noticeGlobal [data-notice-id="${cmd}"]`);
         page.send({
@@ -510,13 +489,10 @@ scenario("Offer workspace Skill cleanup in the global notice and clear it after 
         page.send({ type: "noticeClear", area: "global", id: cmd });
         assert.strictEqual(notice(), null);
         page.assertHealthy();
-    } finally {
-        page.close();
-    }
+    });
 });
 scenario("Full-access switch uses confirmed host state and reports failure without retaining a grant", () => {
-    const page = render(getModernWebviewContent({}, "zh"));
-    try {
+    withView(getModernWebviewContent({}, "zh"), (page) => {
         const control = page.document.getElementById("agentFullAccess");
         assert.strictEqual(control.disabled, true);
         assert.ok(page.messages.some((message) => message.type === "getAgentPermissions"));
@@ -542,15 +518,12 @@ scenario("Full-access switch uses confirmed host state and reports failure witho
             "Allow all Agent operations"
         );
         page.assertHealthy();
-    } finally {
-        page.close();
-    }
+    });
 });
 scenario(
     "Deployment status distinguishes pending, missing and overlapping profiles without relabeling the selector",
     () => {
-        const page = render(getModernWebviewContent(configured, "zh"));
-        try {
+        withView(getModernWebviewContent(configured, "zh"), (page) => {
             const block = page.document.getElementById("bootloaderBlock");
             const bar = page.document.getElementById("deploymentBar");
             const profiles = ["internal-app", "internal-app-2"].map((id) => ({
@@ -643,15 +616,12 @@ scenario(
             assert.strictEqual(block.querySelector("#deploymentEnabledToggle").getAttribute("aria-checked"), "false");
             assert.strictEqual(bar.hidden, true);
             page.assertHealthy();
-        } finally {
-            page.close();
-        }
+        });
     }
 );
 
 scenario("Deployment scopes and shared notice actions follow the selected application and one-shot switch", () => {
-    const page = render(getModernWebviewContent(configured, "zh"));
-    try {
+    withView(getModernWebviewContent(configured, "zh"), (page) => {
         const block = page.document.getElementById("bootloaderBlock");
         const flash = page.document.getElementById("noticeFlash");
         const status = () => page.document.querySelector("#deploymentBar .deployment-bar-state").textContent;
@@ -706,14 +676,11 @@ scenario("Deployment scopes and shared notice actions follow the selected applic
         page.send({ type: "deploymentState", enabled: false, profiles: [] });
         assert.strictEqual(flash.hidden, true);
         page.assertHealthy();
-    } finally {
-        page.close();
-    }
+    });
 });
 
 scenario("Bootloader multi-image controls live under Flash -> Other and drive the active status bar", () => {
-    const page = render(getModernWebviewContent(configured, "zh"), {}, { keepStyles: true });
-    try {
+    withView(getModernWebviewContent(configured, "zh"), {}, { keepStyles: true }, (page) => {
         const block = page.document.getElementById("bootloaderBlock");
         const bar = page.document.getElementById("deploymentBar");
         const other = page.document.getElementById("memoryAnalysisSection");
@@ -777,7 +744,5 @@ scenario("Bootloader multi-image controls live under Flash -> Other and drive th
         assert.deepStrictEqual(page.messages.at(-1), { type: "deploymentSetEnabled", enabled: false });
 
         page.assertHealthy();
-    } finally {
-        page.close();
-    }
+    });
 });

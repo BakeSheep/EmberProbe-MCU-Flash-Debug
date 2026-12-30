@@ -4,7 +4,7 @@ const assert = require("assert");
 const { SidebarDataBreakpoints } = require("../src/services/sidebarDataBreakpoints");
 const { SIDEBAR_ROUTES } = require("../src/controllers/sidebarRoutes");
 const { scenario } = require("./helpers/scenario");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 
 function serviceFixture() {
@@ -217,8 +217,7 @@ function serviceFixture() {
         assert.strictEqual(f.calls.length, 1);
     });
     await scenario("variable menu handles paused creation, marks, keyboard navigation and stale replies", async () => {
-        const view = render(getModernWebviewContent({}, "zh"));
-        try {
+        await withView(getModernWebviewContent({}, "zh"), async (view) => {
             const status = {
                 type: "sidebarDataBreakpoints",
                 sessionId: "one",
@@ -356,9 +355,7 @@ function serviceFixture() {
             assert.strictEqual(view.document.querySelector('[role="menu"]'), null);
             assert.strictEqual(row.querySelector(".data-breakpoint-mark"), null);
             view.assertHealthy();
-        } finally {
-            view.close();
-        }
+        });
     });
     console.log("sidebar data breakpoint tests passed");
 })().catch((error) => {

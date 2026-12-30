@@ -18,7 +18,7 @@ const { SamplingArchive } = require("../src/services/samplingArchive");
 const { decodeRecords } = require("../src/services/samplingArchiveFormat");
 const { encodeViewport, decodeViewport } = require("../src/webview/liveWatch/chartTransport");
 const { loadProvider } = require("./helpers/load-provider");
-const { render } = require("./helpers/render-webview");
+const { render, withView } = require("./helpers/render-webview");
 const { scenario } = require("./helpers/scenario");
 const { createAgentRoutes } = require("../src/services/agentRoutes");
 const { createLivePanelHandler } = require("../src/controllers/livePanelRoutes");
@@ -920,8 +920,7 @@ async function restore() {
     // A newly opened chart adopts the host's saved curves and reports changes back, but never
     // overwrites the host's copy before it has arrived.
     {
-        const view = render(getLiveWatchContent({ panelId: 1 }, "en"), {});
-        try {
+        withView(getLiveWatchContent({ panelId: 1 }, "en"), {}, (view) => {
             view.send({ type: "watchList", items });
             assert.deepStrictEqual(curveSaves(view), [], "no visibility is saved before the host's copy arrives");
             view.send({ type: "curveVisibility", hidden: { speed: true } });
@@ -932,9 +931,7 @@ async function restore() {
             swatch(view, "count").click();
             assert.deepStrictEqual(curveSaves(view).at(-1).hidden, { speed: true, count: true });
             view.assertHealthy();
-        } finally {
-            view.close();
-        }
+        });
     }
 
     console.log("Chart restore curve visibility and narrow sidebar alignment tests passed");
@@ -1266,8 +1263,7 @@ async function recording() {
         await fs.rm(restoreDir, { recursive: true, force: true });
     }
 
-    const page = render(getLiveWatchContent({}, "en"));
-    try {
+    withView(getLiveWatchContent({}, "en"), (page) => {
         page.send({
             type: "chartHistoryStatus",
             revision: 1,
@@ -1296,9 +1292,7 @@ async function recording() {
         assert.strictEqual(page.window.eval("state").remoteHistory.view, null);
         assert.strictEqual(page.window.eval("state").remoteHistory.overview, null);
         page.assertHealthy();
-    } finally {
-        page.close();
-    }
+    });
     console.log("Huge composite memory/queue pressure preserves sampling, full disk archive and once-only warning");
 }
 

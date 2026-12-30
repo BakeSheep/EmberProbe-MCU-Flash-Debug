@@ -14,7 +14,7 @@ const { ArchiveChartHistoryStore } = require("../src/services/archiveChartHistor
 const { ChartHistoryStore, WINDOW_MS, MAX_POINTS } = require("../src/services/chartHistoryStore");
 const { ChartHistoryService } = require("../src/services/chartHistoryService");
 const { decodeViewport } = require("../src/webview/liveWatch/chartTransport");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 
 const { scenario } = require("./helpers/scenario");
@@ -1205,8 +1205,7 @@ async function main() {
             await service.dispose();
         }
 
-        const page = render(getLiveWatchContent({}, "en"));
-        try {
+        withView(getLiveWatchContent({}, "en"), (page) => {
             const w = page.window;
             Object.defineProperties(page.document.getElementById("chart"), {
                 clientWidth: { value: 800 },
@@ -1248,9 +1247,7 @@ async function main() {
                 live.status("p").bounds
             );
             page.assertHealthy();
-        } finally {
-            page.close();
-        }
+        });
         await assert.rejects(restarted.progress({ dataPath: "different", bytes: 1 }), /path changed/);
         await assert.rejects(restarted.progress({ dataPath, bytes: -1 }), /Invalid archive/);
         const notifications = [],

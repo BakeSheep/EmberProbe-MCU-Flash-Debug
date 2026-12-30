@@ -8,7 +8,7 @@ const elf = require("../src/elfSymbols");
 const { ElfService } = require("../src/services/elfService");
 const { normalizeWatchList } = require("../src/validation");
 const runtime = require("../src/webview/runtime");
-const { render } = require("./helpers/render-webview");
+const { render, withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 const { loadProvider } = require("./helpers/load-provider");
@@ -136,8 +136,7 @@ function openVariables(view, sidebar, symbols, version = "selection") {
         );
         assert.deepStrictEqual(runtime.runtimeSelection(vector).entries, []);
         for (const sidebar of [true, false]) {
-            const view = render(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"));
-            try {
+            withView(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"), (view) => {
                 openVariables(view, sidebar, symbols);
                 const selector = sidebar ? "#availableVars .av-arrow" : "#impList .imp-arrow";
                 [...view.document.querySelectorAll(selector)].forEach((arrow) => arrow.click());
@@ -245,9 +244,7 @@ function openVariables(view, sidebar, symbols, version = "selection") {
                 assert.deepStrictEqual(member.runtimeSegments, [{ kind: "index", index: 0 }]);
                 assert.strictEqual(member.address, vector.address, "persist the root identity, never a heap address");
                 view.assertHealthy();
-            } finally {
-                view.close();
-            }
+            });
         }
         // Normal structures remain available through the static path.
         const plain = {

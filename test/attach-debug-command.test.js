@@ -10,7 +10,7 @@ const { STARTUP_PHASES } = require("../src/services/debugConfiguration");
 const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
 const { DebugLifecycle } = require("../src/services/debugLifecycle");
-const { createFixture } = require("./helpers/service-fixture");
+const { withService } = require("./helpers/service-fixture");
 const { minimalElf } = require("./helpers/elf-fixture");
 const { inspectElf } = require("../src/elfFile");
 const fs = require("fs");
@@ -216,8 +216,7 @@ const fs = require("fs");
         delete host._backendRouter;
     });
     await scenario("native debug keeps validated image offsets and removes snapshots on failure", async () => {
-        const fixture = createFixture();
-        try {
+        await withService(async (fixture) => {
             fs.writeFileSync(fixture.elf, minimalElf());
             const { sha256 } = await inspectElf(fixture.elf);
             const base = { cwd: fixture.temp, elf: fixture.elf, request: "launch", elfSha256: sha256 };
@@ -253,13 +252,10 @@ const fs = require("fs");
             assert.throws(() => validateNativeDebug({ preLaunchCommands: ["print sample"] }, {}, "", "launch"), {
                 i18nKey: "backend.debugPreLaunch"
             });
-        } finally {
-            fixture.dispose();
-        }
+        });
     });
     await scenario("native commands prepare a single session without resolving OpenOCD", async () => {
-        const fixture = createFixture();
-        try {
+        await withService(async (fixture) => {
             fs.writeFileSync(fixture.elf, minimalElf());
             const { sha256 } = await inspectElf(fixture.elf);
             const operations = [];
@@ -388,9 +384,7 @@ const fs = require("fs");
                 await host.debugLaunch.stopManagedServer();
                 host.debugLaunch.startLease?.release();
             }
-        } finally {
-            fixture.dispose();
-        }
+        });
     });
     console.log("attach-debug-command tests passed");
 })().catch((error) => {

@@ -1,10 +1,9 @@
 "use strict";
 const assert = require("assert");
 const { FaultService } = require("../src/services/faultService");
-const { createFixture } = require("./helpers/service-fixture");
+const { withService } = require("./helpers/service-fixture");
 (async () => {
-    const fixture = createFixture();
-    try {
+    await withService(async (fixture) => {
         const fault = new FaultService(
             {
                 readFaultInfo: async () => ({
@@ -76,9 +75,7 @@ const { createFixture } = require("./helpers/service-fixture");
         assert.strictEqual(sameFunction.stall.verdict, "sameFunction");
         const unsymbolized = await stuck({ pc: "0x08100000", xpsr: "0x01000000", pcSamples: ["0x08100400"] });
         assert.strictEqual(unsymbolized.stall.verdict, "unknown");
-    } finally {
-        fixture.dispose();
-    }
+    });
 })().catch((error) => {
     console.error(error);
     process.exitCode = 1;

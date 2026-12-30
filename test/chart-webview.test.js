@@ -15,7 +15,7 @@ const { getLiveWatchContent } = require("../src/liveWatchView");
 const { fmtExact } = require("../src/webview/valueTree");
 const { ChartHistoryStore } = require("../src/services/chartHistoryStore");
 const { encodeViewport } = require("../src/webview/liveWatch/chartTransport");
-const { render } = require("./helpers/render-webview");
+const { render, withView } = require("./helpers/render-webview");
 const { chartHistoryHost } = require("./helpers/chart-history-host");
 const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
@@ -271,8 +271,7 @@ async function activeStyles() {
         const state = { get: (key) => data.get(key), update: async (key, value) => data.set(key, value) };
         const store = new SeriesStyleStore(state);
         assert.deepEqual({ ...store.styles }, {});
-        const page = render(getLiveWatchContent({}, "en"));
-        try {
+        await withView(getLiveWatchContent({}, "en"), async (page) => {
             const sync = () => page.send({ type: "seriesStyles", styles: store.styles });
             sync();
             page.send({
@@ -297,9 +296,7 @@ async function activeStyles() {
             assert.equal(data.get("emberprobe.seriesStyles.v2").version, 2);
             assert.equal(legacy.styles.v13.line, "dashed");
             page.assertHealthy();
-        } finally {
-            page.close();
-        }
+        });
     });
     await scenario("Only the edited field persists and failed writes cannot hitchhike on later saves", async () => {
         let saved;
@@ -533,8 +530,7 @@ async function experience() {
     A.focus(analysis, hidden, ["x", "y", "z"], "y");
     assert.deepEqual(A.restore(analysis, ["x", "y", "z", "new"]), { x: false, y: false, z: true, new: false });
 
-    const graph = render(getLiveWatchContent({}, "en"));
-    try {
+    withView(getLiveWatchContent({}, "en"), (graph) => {
         const w = graph.window,
             doc = graph.document,
             host = chartHistoryHost(graph);
@@ -778,11 +774,8 @@ async function experience() {
         assert.ok(doc.querySelector(".comp-nest .comp-members").classList.contains("open"));
         assert.ok(w.eval("state").watch.some((item) => item.name === "outer.inner.x"));
         graph.assertHealthy();
-    } finally {
-        graph.close();
-    }
-    const timeline = render(getLiveWatchContent({}, "en"));
-    try {
+    });
+    withView(getLiveWatchContent({}, "en"), (timeline) => {
         const w = timeline.window;
         const host = chartHistoryHost(timeline);
         const doc = timeline.document;
@@ -854,9 +847,7 @@ async function experience() {
         assert.equal(w.chartState.x.max - origin, 77000, "both attached edges retain the full range");
         assert.equal(doc.getElementById("chartAxisEnd").textContent, "01:17");
         timeline.assertHealthy();
-    } finally {
-        timeline.close();
-    }
+    });
     console.log("Chart identity, inspection, snapshot and interaction tests passed");
 }
 
@@ -1046,8 +1037,7 @@ async function jitter() {
 
     // Toolbar: the gear ends the toolbar, opens a popover and persists the option.
     {
-        const page = render(getLiveWatchContent({}, "zh"));
-        try {
+        withView(getLiveWatchContent({}, "zh"), (page) => {
             const doc = page.document,
                 toggle = doc.getElementById("chartSettingsToggle"),
                 popup = doc.getElementById("chartSettingsPopup"),
@@ -1070,25 +1060,19 @@ async function jitter() {
             );
             assert.ok(popup.hidden);
             page.assertHealthy();
-        } finally {
-            page.close();
-        }
-        const restored = render(getLiveWatchContent({}, "en"), { jitterBands: false });
-        try {
+        });
+        withView(getLiveWatchContent({}, "en"), { jitterBands: false }, (restored) => {
             assert.equal(restored.document.getElementById("jitterBands").checked, false);
             assert.equal(restored.document.getElementById("chartSettingsToggle").title, "Chart settings");
             restored.assertHealthy();
-        } finally {
-            restored.close();
-        }
+        });
     }
 }
 
 // Per-variable number bases, exact values and persistence
 async function numberBases() {
     const html = getLiveWatchContent({}, "en");
-    const graph = render(html);
-    try {
+    withView(html, (graph) => {
         const w = graph.window;
         const doc = graph.document;
         const scalar = (name, type = "u32") => ({ name, type, address: 0x20000000, size: 4 });
@@ -1151,15 +1135,12 @@ async function numberBases() {
         ])
             w.chartAction("radix", { name, radix });
         assert.deepEqual(graph.getState().numberBases, saved.numberBases);
-        const restored = render(html, saved);
-        try {
+        withView(html, saved, (restored) => {
             restored.send({ type: "watchList", items });
             restored.send({ type: "chartValues", samples });
             restored.window.updateValues();
             assert.equal(restored.document.querySelector('[data-series-name="a"] .var-value').textContent, "0x1A");
-        } finally {
-            restored.close();
-        }
+        });
         open("a");
         base(10);
         assert.equal(value("a"), "26");
@@ -1167,9 +1148,7 @@ async function numberBases() {
         w.removeVar("b");
         assert.equal(graph.getState().numberBases.b, undefined);
         graph.assertHealthy();
-    } finally {
-        graph.close();
-    }
+    });
     const members = ["roll", "pitch"].map((name, index) => ({
         name,
         offset: index * 4,
@@ -1177,8 +1156,7 @@ async function numberBases() {
         byteSize: 4,
         value: 1.5
     }));
-    const nested = render(html);
-    try {
+    withView(html, (nested) => {
         nested.send({
             type: "watchList",
             items: [
@@ -1204,9 +1182,7 @@ async function numberBases() {
         nested.window.removeVar("imu.angle");
         assert.deepEqual(nested.getState().numberBases, {}, "removing a parent clears descendant preferences");
         nested.assertHealthy();
-    } finally {
-        nested.close();
-    }
+    });
     console.log("Per-variable waveform number bases, exact values and persistence tests passed");
 }
 
@@ -1339,13 +1315,10 @@ async function temporaryGain() {
         w.saveUi();
         const saved = graph.getState();
         assert.equal(saved.gain, undefined);
-        const restored = render(html, { ...saved, gain: { values: { a: 99 } } });
-        try {
+        withView(html, { ...saved, gain: { values: { a: 99 } } }, (restored) => {
             restored.send({ type: "watchList", items });
             assert.equal(restored.window.eval("seriesGain").get("a"), 1, "restoration ignores gain settings");
-        } finally {
-            restored.close();
-        }
+        });
         w.chartAction("hideAll");
         w.chartAction("showAll");
         assert.equal(w.eval("seriesGain").get("a"), 2, "hiding preserves transient gain");
@@ -1357,8 +1330,7 @@ async function temporaryGain() {
         other.close();
     }
 
-    const nested = render(html);
-    try {
+    withView(html, (nested) => {
         const members = ["x", "y"].map((name, i) => ({ name, offset: i * 4, watchType: "f32", byteSize: 4, value: 2 }));
         nested.send({
             type: "watchList",
@@ -1380,9 +1352,7 @@ async function temporaryGain() {
         );
         nested.window.removeVar("object");
         assert.equal(nested.window.eval("seriesGain").get("object.x"), 1, "removing parents clears child gains");
-    } finally {
-        nested.close();
-    }
+    });
 }
 
 // Translation geometry, exact axes, gaps, smooth follow and adaptive frame cadence
@@ -1880,8 +1850,7 @@ async function smoothRender() {
 
 // Viewport arithmetic
 async function zoomRegressions() {
-    const page = render(getLiveWatchContent({}, "en"));
-    try {
+    withView(getLiveWatchContent({}, "en"), (page) => {
         const w = page.window,
             canvas = page.document.getElementById("chart"),
             host = chartHistoryHost(page);
@@ -1947,14 +1916,12 @@ async function zoomRegressions() {
         const ticks = labels.filter((label) => /^\d\d:\d\d\.\d{3}$/.test(label));
         assert.equal(new Set(ticks).size, 5, "subsecond ticks show distinct millisecond labels");
         page.assertHealthy();
-    } finally {
-        page.close();
-    }
+    });
 }
 
 async function fitAndUndo() {
     const clock = new FakeClock();
-    const page = render(
+    await withView(
         getLiveWatchContent({}, "en"),
         {},
         {
@@ -1962,170 +1929,179 @@ async function fitAndUndo() {
             beforeParse(window) {
                 window.performance.now = () => clock.now();
             }
+        },
+        async (page) => {
+            const w = page.window,
+                doc = page.document,
+                host = chartHistoryHost(page);
+            const chart = w.chartState;
+            page.send({ type: "watchList", items: [{ name: "a", address: 0x20000000, size: 4, type: "u32" }] });
+            host.samples([
+                { name: "a", value: 1, t: 1000 },
+                { name: "a", value: 5, t: 2000 }
+            ]);
+            host.draw(100);
+            const initialX = { ...chart.x };
+            const fit = (mode, automatic) => {
+                doc.getElementById("chartFitToggle").click();
+                assert.equal(doc.getElementById("chartFitToggle").getAttribute("aria-expanded"), "true");
+                assert.equal(doc.activeElement, doc.querySelector("#chartFitMenu button"));
+                doc.querySelector(`#chartFitMenu [data-fit-mode=${mode}][data-automatic=${automatic}]`).click();
+                host.draw(200);
+                assert.equal(doc.activeElement.id, "chartFitToggle");
+                assert.equal(chart.autoY, automatic);
+                assert.equal(chart.fitMode, mode);
+                assert.deepEqual({ ...chart.x }, initialX, "fitting Y preserves the time viewport");
+            };
+            for (const automatic of [false, true]) {
+                fit("center", automatic);
+                assert.ok(Math.abs(4 / w.VP.span(chart.y) - 0.4) < 1e-9, "centered data occupies 40% of height");
+                assert.equal(doc.getElementById("chartViewStatus").textContent.includes("Y auto center"), false);
+                assert.equal(doc.getElementById("chartViewStatus").textContent.includes("Y manual"), false);
+                assert.equal(doc.getElementById("chartViewStatus").textContent.includes("Following latest"), false);
+                fit("fill", automatic);
+                assert.ok(
+                    Math.abs(w.VP.span(chart.y) - 4.64) < 1e-9,
+                    "filled fitting keeps 8% data padding on each side"
+                );
+            }
+            doc.getElementById("chart").dispatchEvent(
+                new w.KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true })
+            );
+            host.draw(210);
+            assert.equal(chart.fitMode, "center");
+            assert.equal(chart.autoY, true);
+            doc.getElementById("chartFitToggle").click();
+            doc.activeElement.dispatchEvent(new w.KeyboardEvent("keydown", { key: "End", bubbles: true }));
+            assert.equal(doc.activeElement, doc.querySelector("#chartFitMenu button:last-child"));
+            doc.activeElement.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            assert.equal(doc.activeElement.id, "chartFitToggle");
+            assert.equal(doc.getElementById("chartFitToggle").getAttribute("aria-expanded"), "false");
+
+            const canvas = doc.getElementById("chart"),
+                g = chart.geometry;
+            const wheel = () =>
+                canvas.dispatchEvent(
+                    new w.WheelEvent("wheel", {
+                        clientX: g.padL + g.pw / 2,
+                        clientY: g.padT + g.ph + 10,
+                        deltaY: -100,
+                        cancelable: true
+                    })
+                );
+            w.viewportController.reset();
+            const before = { ...chart.x };
+            wheel();
+            wheel();
+            assert.equal(chart.viewHistory.length, 1, "a wheel burst is one undo step");
+            assert.equal(chart.autoY, true, "X-axis zoom preserves automatic Y");
+            canvas.dispatchEvent(
+                new w.KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true })
+            );
+            assert.deepEqual({ ...chart.x }, before);
+            assert.equal(chart.viewHistory.length, 0);
+            const oldWindow = doc.getElementById("timeWindow").value;
+            const windowSelect = doc.getElementById("timeWindow");
+            windowSelect.value = "10";
+            windowSelect.dispatchEvent(new w.Event("change"));
+            w.viewportController.undo();
+            assert.equal(windowSelect.value, oldWindow, "undo restores the previous window preset");
+            assert.equal(page.getState().timeWindow, oldWindow, "restored presets are also saved for reload");
+            const oldRange = { ...chart.x };
+            const from = doc.getElementById("chartFromRange");
+            from.value = "300";
+            from.dispatchEvent(new w.Event("input"));
+            w.viewportController.undo();
+            assert.deepEqual({ ...chart.x }, oldRange, "keyboard timeline selection is undoable");
+            for (let i = 0; i < 25; i++) w.viewportController.fit(i % 2 ? "center" : "fill", true);
+            assert.equal(chart.viewHistory.length, 20, "undo memory is bounded independently of session length");
+
+            chart.autoY = false;
+            chart.y = { min: -10, max: 10 };
+            w.chartAction("gain", { name: "a", gain: -2 });
+            host.draw(220);
+            fit("center", false);
+            assert.ok(
+                Math.abs(chart.y.min + 16) < 1e-9 && Math.abs(chart.y.max - 4) < 1e-9,
+                "fit uses displayed negative gain"
+            );
+            assert.equal(w.eval("state").latest.a, 5, "fitting never changes raw readings");
+            const rawY = { ...chart.y };
+            doc.getElementById("norm").click();
+            host.draw(230);
+            fit("fill", true);
+            doc.getElementById("norm").click();
+            host.draw(240);
+            assert.deepEqual({ ...chart.y }, rawY, "raw and normalized Y modes stay independent");
+            assert.equal(chart.autoY, false);
+            assert.equal(chart.fitMode, "center");
+            assert.equal(chart.viewHistory.length, 0, "mode changes discard coordinate-incompatible undo entries");
+
+            w.chartAction("gain", { name: "a", gain: 1 });
+            host.draw(250);
+            w.viewportController.fit("fill", true);
+            assert.equal(chart.autoY, true, "auto fit is enabled after refreshing gain statistics");
+            chart.follow = false;
+            host.samples([{ name: "a", value: 100, t: 3000 }]);
+            await clock.advance(1100);
+            host.draw(300);
+            chart.x = { min: 2000, max: 3000 };
+            host.draw(310);
+            assert.ok(chart.y.max > 100, "a new committed spike expands auto Y immediately");
+            host.samples([
+                { name: "a", value: 4, t: 4000 },
+                { name: "a", value: 5, t: 5000 }
+            ]);
+            await clock.advance(1100);
+            host.draw(390);
+            chart.x = { min: 4000, max: 5000 };
+            host.draw(400);
+            assert.ok(chart.y.max > 100, "auto Y holds before shrinking");
+            host.draw(1500);
+            assert.ok(w.VP.span(chart.y) < 2, "auto Y shrinks after a second of spare space");
+            w.viewportController.fit("center", true);
+            host.draw(1510);
+            for (const [time, value] of [
+                [6000, 100],
+                [8000, 200],
+                [10000, 300]
+            ]) {
+                host.samples([
+                    { name: "a", value, t: time },
+                    { name: "a", value: value + 1, t: time + 1000 }
+                ]);
+                chart.x = { min: time, max: time + 1000 };
+                host.draw(1510 + time);
+                assert.equal(
+                    chart.y.min + chart.y.max,
+                    2 * value + 1,
+                    "auto center tracks a drifting curve immediately"
+                );
+                assert.equal(w.VP.span(chart.y), 2.5, "shifting the curve does not accumulate vertical range");
+            }
+            w.freezeChart();
+            host.pump();
+            host.draw(1600);
+            w.viewportController.fit("center", false);
+            host.draw(1700);
+            assert.equal(w.eval("state").frozen, true, "fit does not resume a frozen chart");
+            const frozenSteps = chart.viewHistory.length;
+            w.freezeChart();
+            assert.equal(
+                chart.viewHistory.length,
+                frozenSteps,
+                "inspecting an already frozen chart preserves view undo"
+            );
+            w.chartAction("hideAll");
+            host.draw(1800);
+            const noDataY = { ...chart.y };
+            assert.equal(doc.getElementById("chartFit").disabled, true);
+            w.viewportController.fit("fill", true);
+            host.draw(1900);
+            assert.deepEqual({ ...chart.y }, noDataY, "no-data fits preserve the view");
+            page.assertHealthy();
         }
     );
-    try {
-        const w = page.window,
-            doc = page.document,
-            host = chartHistoryHost(page);
-        const chart = w.chartState;
-        page.send({ type: "watchList", items: [{ name: "a", address: 0x20000000, size: 4, type: "u32" }] });
-        host.samples([
-            { name: "a", value: 1, t: 1000 },
-            { name: "a", value: 5, t: 2000 }
-        ]);
-        host.draw(100);
-        const initialX = { ...chart.x };
-        const fit = (mode, automatic) => {
-            doc.getElementById("chartFitToggle").click();
-            assert.equal(doc.getElementById("chartFitToggle").getAttribute("aria-expanded"), "true");
-            assert.equal(doc.activeElement, doc.querySelector("#chartFitMenu button"));
-            doc.querySelector(`#chartFitMenu [data-fit-mode=${mode}][data-automatic=${automatic}]`).click();
-            host.draw(200);
-            assert.equal(doc.activeElement.id, "chartFitToggle");
-            assert.equal(chart.autoY, automatic);
-            assert.equal(chart.fitMode, mode);
-            assert.deepEqual({ ...chart.x }, initialX, "fitting Y preserves the time viewport");
-        };
-        for (const automatic of [false, true]) {
-            fit("center", automatic);
-            assert.ok(Math.abs(4 / w.VP.span(chart.y) - 0.4) < 1e-9, "centered data occupies 40% of height");
-            assert.equal(doc.getElementById("chartViewStatus").textContent.includes("Y auto center"), false);
-            assert.equal(doc.getElementById("chartViewStatus").textContent.includes("Y manual"), false);
-            assert.equal(doc.getElementById("chartViewStatus").textContent.includes("Following latest"), false);
-            fit("fill", automatic);
-            assert.ok(Math.abs(w.VP.span(chart.y) - 4.64) < 1e-9, "filled fitting keeps 8% data padding on each side");
-        }
-        doc.getElementById("chart").dispatchEvent(
-            new w.KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true })
-        );
-        host.draw(210);
-        assert.equal(chart.fitMode, "center");
-        assert.equal(chart.autoY, true);
-        doc.getElementById("chartFitToggle").click();
-        doc.activeElement.dispatchEvent(new w.KeyboardEvent("keydown", { key: "End", bubbles: true }));
-        assert.equal(doc.activeElement, doc.querySelector("#chartFitMenu button:last-child"));
-        doc.activeElement.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-        assert.equal(doc.activeElement.id, "chartFitToggle");
-        assert.equal(doc.getElementById("chartFitToggle").getAttribute("aria-expanded"), "false");
-
-        const canvas = doc.getElementById("chart"),
-            g = chart.geometry;
-        const wheel = () =>
-            canvas.dispatchEvent(
-                new w.WheelEvent("wheel", {
-                    clientX: g.padL + g.pw / 2,
-                    clientY: g.padT + g.ph + 10,
-                    deltaY: -100,
-                    cancelable: true
-                })
-            );
-        w.viewportController.reset();
-        const before = { ...chart.x };
-        wheel();
-        wheel();
-        assert.equal(chart.viewHistory.length, 1, "a wheel burst is one undo step");
-        assert.equal(chart.autoY, true, "X-axis zoom preserves automatic Y");
-        canvas.dispatchEvent(
-            new w.KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true })
-        );
-        assert.deepEqual({ ...chart.x }, before);
-        assert.equal(chart.viewHistory.length, 0);
-        const oldWindow = doc.getElementById("timeWindow").value;
-        const windowSelect = doc.getElementById("timeWindow");
-        windowSelect.value = "10";
-        windowSelect.dispatchEvent(new w.Event("change"));
-        w.viewportController.undo();
-        assert.equal(windowSelect.value, oldWindow, "undo restores the previous window preset");
-        assert.equal(page.getState().timeWindow, oldWindow, "restored presets are also saved for reload");
-        const oldRange = { ...chart.x };
-        const from = doc.getElementById("chartFromRange");
-        from.value = "300";
-        from.dispatchEvent(new w.Event("input"));
-        w.viewportController.undo();
-        assert.deepEqual({ ...chart.x }, oldRange, "keyboard timeline selection is undoable");
-        for (let i = 0; i < 25; i++) w.viewportController.fit(i % 2 ? "center" : "fill", true);
-        assert.equal(chart.viewHistory.length, 20, "undo memory is bounded independently of session length");
-
-        chart.autoY = false;
-        chart.y = { min: -10, max: 10 };
-        w.chartAction("gain", { name: "a", gain: -2 });
-        host.draw(220);
-        fit("center", false);
-        assert.ok(
-            Math.abs(chart.y.min + 16) < 1e-9 && Math.abs(chart.y.max - 4) < 1e-9,
-            "fit uses displayed negative gain"
-        );
-        assert.equal(w.eval("state").latest.a, 5, "fitting never changes raw readings");
-        const rawY = { ...chart.y };
-        doc.getElementById("norm").click();
-        host.draw(230);
-        fit("fill", true);
-        doc.getElementById("norm").click();
-        host.draw(240);
-        assert.deepEqual({ ...chart.y }, rawY, "raw and normalized Y modes stay independent");
-        assert.equal(chart.autoY, false);
-        assert.equal(chart.fitMode, "center");
-        assert.equal(chart.viewHistory.length, 0, "mode changes discard coordinate-incompatible undo entries");
-
-        w.chartAction("gain", { name: "a", gain: 1 });
-        host.draw(250);
-        w.viewportController.fit("fill", true);
-        assert.equal(chart.autoY, true, "auto fit is enabled after refreshing gain statistics");
-        chart.follow = false;
-        host.samples([{ name: "a", value: 100, t: 3000 }]);
-        await clock.advance(1100);
-        host.draw(300);
-        chart.x = { min: 2000, max: 3000 };
-        host.draw(310);
-        assert.ok(chart.y.max > 100, "a new committed spike expands auto Y immediately");
-        host.samples([
-            { name: "a", value: 4, t: 4000 },
-            { name: "a", value: 5, t: 5000 }
-        ]);
-        await clock.advance(1100);
-        host.draw(390);
-        chart.x = { min: 4000, max: 5000 };
-        host.draw(400);
-        assert.ok(chart.y.max > 100, "auto Y holds before shrinking");
-        host.draw(1500);
-        assert.ok(w.VP.span(chart.y) < 2, "auto Y shrinks after a second of spare space");
-        w.viewportController.fit("center", true);
-        host.draw(1510);
-        for (const [time, value] of [
-            [6000, 100],
-            [8000, 200],
-            [10000, 300]
-        ]) {
-            host.samples([
-                { name: "a", value, t: time },
-                { name: "a", value: value + 1, t: time + 1000 }
-            ]);
-            chart.x = { min: time, max: time + 1000 };
-            host.draw(1510 + time);
-            assert.equal(chart.y.min + chart.y.max, 2 * value + 1, "auto center tracks a drifting curve immediately");
-            assert.equal(w.VP.span(chart.y), 2.5, "shifting the curve does not accumulate vertical range");
-        }
-        w.freezeChart();
-        host.pump();
-        host.draw(1600);
-        w.viewportController.fit("center", false);
-        host.draw(1700);
-        assert.equal(w.eval("state").frozen, true, "fit does not resume a frozen chart");
-        const frozenSteps = chart.viewHistory.length;
-        w.freezeChart();
-        assert.equal(chart.viewHistory.length, frozenSteps, "inspecting an already frozen chart preserves view undo");
-        w.chartAction("hideAll");
-        host.draw(1800);
-        const noDataY = { ...chart.y };
-        assert.equal(doc.getElementById("chartFit").disabled, true);
-        w.viewportController.fit("fill", true);
-        host.draw(1900);
-        assert.deepEqual({ ...chart.y }, noDataY, "no-data fits preserve the view");
-        page.assertHealthy();
-    } finally {
-        page.close();
-    }
 
     const viewport = require("../src/webview/liveWatch/viewport");
     assert.deepEqual(
@@ -2191,7 +2167,7 @@ async function fitAndUndo() {
 
 async function fitButtonGestures() {
     const clock = new FakeClock();
-    const page = render(
+    await withView(
         getLiveWatchContent({}, "en"),
         {},
         {
@@ -2199,151 +2175,165 @@ async function fitButtonGestures() {
             beforeParse(window) {
                 window.performance.now = () => clock.now();
             }
+        },
+        async (page) => {
+            const w = page.window,
+                doc = page.document,
+                host = chartHistoryHost(page),
+                chart = w.chartState;
+            page.send({ type: "watchList", items: [{ name: "a", address: 0x20000000, size: 4, type: "u32" }] });
+            host.samples([
+                { name: "a", value: 1, t: 1000 },
+                { name: "a", value: 5, t: 2000 }
+            ]);
+            host.draw(clock.now());
+            const main = doc.getElementById("chartFit"),
+                toggle = doc.getElementById("chartFitToggle");
+            const pointer = (type, button, extra = {}) => {
+                const event = new w.MouseEvent(type, {
+                    button,
+                    clientX: 10,
+                    clientY: 10,
+                    bubbles: true,
+                    cancelable: true,
+                    ...extra
+                });
+                Object.assign(event, {
+                    pointerId: 7,
+                    ...(extra.pointerId == null ? {} : { pointerId: extra.pointerId })
+                });
+                main.dispatchEvent(event);
+                return event;
+            };
+            assert.equal(doc.getElementById("autoY"), null);
+            assert.equal(main.parentNode.previousElementSibling.id, "chartTimeline");
+            for (const [button, duration, mode, automatic] of [
+                [0, 499, "center", false],
+                [0, 500, "fill", false],
+                [2, 499, "center", true],
+                [2, 500, "fill", true]
+            ]) {
+                const before = chart.viewHistory.length;
+                pointer("pointerdown", button);
+                assert.equal(main.textContent, "Center", "a press previews the centered fit immediately");
+                await clock.advance(duration);
+                assert.equal(
+                    chart.viewHistory.length,
+                    before + (duration === 500 ? 1 : 0),
+                    "only the long-press threshold fires while held"
+                );
+                if (duration === 500) {
+                    assert.ok(main.classList.contains("held"));
+                    assert.equal(main.textContent, "Fill", "a sustained press previews full fit");
+                    await clock.advance(800);
+                    assert.equal(chart.viewHistory.length, before + 1, "a sustained hold fires once");
+                }
+                pointer("pointerup", button);
+                main.dispatchEvent(new w.MouseEvent("click", { button, detail: 1, bubbles: true }));
+                assert.equal(
+                    chart.viewHistory.length,
+                    before + 1,
+                    "release and compatibility clicks cannot repeat a gesture"
+                );
+                assert.equal(chart.fitMode, mode);
+                assert.equal(chart.autoY, automatic);
+                assert.equal(main.textContent, automatic ? (mode === "center" ? "Center" : "Fill") : "Free");
+                assert.equal(chart.fitPress, null);
+                assert.equal(main.classList.contains("holding"), false);
+                host.draw(clock.now());
+            }
+            page.send({ type: "setLang", lang: "zh" });
+            assert.equal(main.textContent, "全屏");
+            pointer("pointerdown", 0);
+            assert.equal(main.textContent, "居中");
+            pointer("pointercancel", 0);
+            assert.equal(main.textContent, "全屏");
+            page.send({ type: "setLang", lang: "en" });
+            const canvas = doc.getElementById("chart");
+            canvas.dispatchEvent(
+                new w.WheelEvent("wheel", {
+                    clientX: chart.geometry.padL - 2,
+                    clientY: chart.geometry.padT + chart.geometry.ph / 2,
+                    deltaY: -100,
+                    cancelable: true
+                })
+            );
+            host.draw(clock.now());
+            assert.equal(main.textContent, "Free", "manual Y zoom clears the automatic fit label");
+            assert.equal(
+                pointer("contextmenu", 2).defaultPrevented,
+                true,
+                "right fitting suppresses the native context menu"
+            );
+            assert.equal(pointer("auxclick", 2).defaultPrevented, true);
+            for (const cancellation of [
+                "pointercancel",
+                "lostpointercapture",
+                "pointermove",
+                "blur",
+                "visibilitychange"
+            ]) {
+                const before = chart.viewHistory.length;
+                pointer("pointerdown", 2);
+                if (cancellation === "blur") w.dispatchEvent(new w.Event("blur"));
+                else if (cancellation === "visibilitychange") {
+                    Object.defineProperty(doc, "hidden", { value: true, configurable: true });
+                    doc.dispatchEvent(new w.Event("visibilitychange"));
+                } else pointer(cancellation, 2, { clientX: 30 });
+                await clock.advance(600);
+                pointer("pointerup", 2);
+                assert.equal(chart.viewHistory.length, before, `${cancellation} cancels without fitting`);
+                assert.equal(chart.fitPress, null);
+                Object.defineProperty(doc, "hidden", { value: false, configurable: true });
+            }
+            const before = chart.viewHistory.length;
+            pointer("pointerdown", 0);
+            pointer("pointerup", 0, { pointerId: 8 });
+            assert.equal(chart.viewHistory.length, before, "foreign pointers cannot release a press");
+            pointer("pointercancel", 0);
+            main.click();
+            assert.equal(chart.fitMode, "center", "keyboard and assistive clicks perform a single centered fit");
+            assert.equal(chart.autoY, false);
+            const menu = doc.getElementById("chartFitMenu");
+            Object.defineProperty(menu, "offsetHeight", { value: 150 });
+            Object.defineProperty(menu, "offsetWidth", { value: 160 });
+            toggle.getBoundingClientRect = () => ({
+                left: 570,
+                right: 600,
+                top: 350,
+                bottom: 376,
+                width: 30,
+                height: 26
+            });
+            main.dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+            assert.equal(toggle.getAttribute("aria-expanded"), "true");
+            assert.equal(menu.style.top, "196px", "the menu opens above the timeline button");
+            assert.equal(doc.activeElement, menu.querySelector("button"));
+            const labels = ["lw.fitCenterOnce", "lw.fitFillOnce", "lw.fitCenterAuto", "lw.fitFillAuto"];
+            for (const lang of ["zh", "en"]) {
+                const messages = require("../src/i18n/" + lang);
+                assert.equal(
+                    new Set(labels.map((key) => messages[key].length)).size,
+                    1,
+                    `${lang} options have equal character counts`
+                );
+                assert.ok(
+                    labels.every((key) => !messages[key].includes("40%")),
+                    "menu labels describe intent instead of percentages"
+                );
+            }
+            doc.activeElement.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            pointer("pointerdown", 2);
+            w.chartAction("hideAll");
+            host.draw(clock.now());
+            assert.equal(main.disabled, true);
+            assert.equal(toggle.disabled, true);
+            assert.equal(chart.fitPress, null, "losing data cancels a pending hold");
+            await clock.advance(600);
+            assert.equal(main.classList.contains("held"), false);
+            page.assertHealthy();
         }
     );
-    try {
-        const w = page.window,
-            doc = page.document,
-            host = chartHistoryHost(page),
-            chart = w.chartState;
-        page.send({ type: "watchList", items: [{ name: "a", address: 0x20000000, size: 4, type: "u32" }] });
-        host.samples([
-            { name: "a", value: 1, t: 1000 },
-            { name: "a", value: 5, t: 2000 }
-        ]);
-        host.draw(clock.now());
-        const main = doc.getElementById("chartFit"),
-            toggle = doc.getElementById("chartFitToggle");
-        const pointer = (type, button, extra = {}) => {
-            const event = new w.MouseEvent(type, {
-                button,
-                clientX: 10,
-                clientY: 10,
-                bubbles: true,
-                cancelable: true,
-                ...extra
-            });
-            Object.assign(event, { pointerId: 7, ...(extra.pointerId == null ? {} : { pointerId: extra.pointerId }) });
-            main.dispatchEvent(event);
-            return event;
-        };
-        assert.equal(doc.getElementById("autoY"), null);
-        assert.equal(main.parentNode.previousElementSibling.id, "chartTimeline");
-        for (const [button, duration, mode, automatic] of [
-            [0, 499, "center", false],
-            [0, 500, "fill", false],
-            [2, 499, "center", true],
-            [2, 500, "fill", true]
-        ]) {
-            const before = chart.viewHistory.length;
-            pointer("pointerdown", button);
-            assert.equal(main.textContent, "Center", "a press previews the centered fit immediately");
-            await clock.advance(duration);
-            assert.equal(
-                chart.viewHistory.length,
-                before + (duration === 500 ? 1 : 0),
-                "only the long-press threshold fires while held"
-            );
-            if (duration === 500) {
-                assert.ok(main.classList.contains("held"));
-                assert.equal(main.textContent, "Fill", "a sustained press previews full fit");
-                await clock.advance(800);
-                assert.equal(chart.viewHistory.length, before + 1, "a sustained hold fires once");
-            }
-            pointer("pointerup", button);
-            main.dispatchEvent(new w.MouseEvent("click", { button, detail: 1, bubbles: true }));
-            assert.equal(
-                chart.viewHistory.length,
-                before + 1,
-                "release and compatibility clicks cannot repeat a gesture"
-            );
-            assert.equal(chart.fitMode, mode);
-            assert.equal(chart.autoY, automatic);
-            assert.equal(main.textContent, automatic ? (mode === "center" ? "Center" : "Fill") : "Free");
-            assert.equal(chart.fitPress, null);
-            assert.equal(main.classList.contains("holding"), false);
-            host.draw(clock.now());
-        }
-        page.send({ type: "setLang", lang: "zh" });
-        assert.equal(main.textContent, "全屏");
-        pointer("pointerdown", 0);
-        assert.equal(main.textContent, "居中");
-        pointer("pointercancel", 0);
-        assert.equal(main.textContent, "全屏");
-        page.send({ type: "setLang", lang: "en" });
-        const canvas = doc.getElementById("chart");
-        canvas.dispatchEvent(
-            new w.WheelEvent("wheel", {
-                clientX: chart.geometry.padL - 2,
-                clientY: chart.geometry.padT + chart.geometry.ph / 2,
-                deltaY: -100,
-                cancelable: true
-            })
-        );
-        host.draw(clock.now());
-        assert.equal(main.textContent, "Free", "manual Y zoom clears the automatic fit label");
-        assert.equal(
-            pointer("contextmenu", 2).defaultPrevented,
-            true,
-            "right fitting suppresses the native context menu"
-        );
-        assert.equal(pointer("auxclick", 2).defaultPrevented, true);
-        for (const cancellation of ["pointercancel", "lostpointercapture", "pointermove", "blur", "visibilitychange"]) {
-            const before = chart.viewHistory.length;
-            pointer("pointerdown", 2);
-            if (cancellation === "blur") w.dispatchEvent(new w.Event("blur"));
-            else if (cancellation === "visibilitychange") {
-                Object.defineProperty(doc, "hidden", { value: true, configurable: true });
-                doc.dispatchEvent(new w.Event("visibilitychange"));
-            } else pointer(cancellation, 2, { clientX: 30 });
-            await clock.advance(600);
-            pointer("pointerup", 2);
-            assert.equal(chart.viewHistory.length, before, `${cancellation} cancels without fitting`);
-            assert.equal(chart.fitPress, null);
-            Object.defineProperty(doc, "hidden", { value: false, configurable: true });
-        }
-        const before = chart.viewHistory.length;
-        pointer("pointerdown", 0);
-        pointer("pointerup", 0, { pointerId: 8 });
-        assert.equal(chart.viewHistory.length, before, "foreign pointers cannot release a press");
-        pointer("pointercancel", 0);
-        main.click();
-        assert.equal(chart.fitMode, "center", "keyboard and assistive clicks perform a single centered fit");
-        assert.equal(chart.autoY, false);
-        const menu = doc.getElementById("chartFitMenu");
-        Object.defineProperty(menu, "offsetHeight", { value: 150 });
-        Object.defineProperty(menu, "offsetWidth", { value: 160 });
-        toggle.getBoundingClientRect = () => ({ left: 570, right: 600, top: 350, bottom: 376, width: 30, height: 26 });
-        main.dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
-        assert.equal(toggle.getAttribute("aria-expanded"), "true");
-        assert.equal(menu.style.top, "196px", "the menu opens above the timeline button");
-        assert.equal(doc.activeElement, menu.querySelector("button"));
-        const labels = ["lw.fitCenterOnce", "lw.fitFillOnce", "lw.fitCenterAuto", "lw.fitFillAuto"];
-        for (const lang of ["zh", "en"]) {
-            const messages = require("../src/i18n/" + lang);
-            assert.equal(
-                new Set(labels.map((key) => messages[key].length)).size,
-                1,
-                `${lang} options have equal character counts`
-            );
-            assert.ok(
-                labels.every((key) => !messages[key].includes("40%")),
-                "menu labels describe intent instead of percentages"
-            );
-        }
-        doc.activeElement.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-        pointer("pointerdown", 2);
-        w.chartAction("hideAll");
-        host.draw(clock.now());
-        assert.equal(main.disabled, true);
-        assert.equal(toggle.disabled, true);
-        assert.equal(chart.fitPress, null, "losing data cancels a pending hold");
-        await clock.advance(600);
-        assert.equal(main.classList.contains("held"), false);
-        page.assertHealthy();
-    } finally {
-        page.close();
-    }
 }
 
 // Drag, overscan, overview, atomic follow, revision throttling and memoization
@@ -2663,8 +2653,7 @@ async function viewportRequests() {
 
 // Remote viewports, silent history, stale replies, freeze, clear races and raw export
 async function remoteHistory() {
-    const page = render(getLiveWatchContent({ frequencyHz: 200 }, "en"));
-    try {
+    withView(getLiveWatchContent({ frequencyHz: 200 }, "en"), (page) => {
         const w = page.window,
             canvas = page.document.getElementById("chart");
         Object.defineProperty(canvas, "clientWidth", { value: 800 });
@@ -2750,13 +2739,10 @@ async function remoteHistory() {
         assert.strictEqual(w.retainedTimeBounds(), null);
         page.send({ type: "samplingHistoryCleared", historyRevision: 1 });
         page.assertHealthy();
-    } finally {
-        page.close();
-    }
+    });
 
     for (const follow of [false, true]) {
-        const delayed = render(getLiveWatchContent({}, "en"));
-        try {
+        withView(getLiveWatchContent({}, "en"), (delayed) => {
             const w = delayed.window;
             Object.defineProperties(delayed.document.getElementById("chart"), {
                 clientWidth: { value: 800 },
@@ -2802,9 +2788,7 @@ async function remoteHistory() {
                 assert.ok(accepted.series.length > 0);
             }
             delayed.assertHealthy();
-        } finally {
-            delayed.close();
-        }
+        });
     }
 
     for (const [index, change] of [
@@ -2821,8 +2805,7 @@ async function remoteHistory() {
             w.eval("state").hidden.value = true;
         }
     ].entries()) {
-        const changed = render(getLiveWatchContent({}, "en"));
-        try {
+        withView(getLiveWatchContent({}, "en"), (changed) => {
             const w = changed.window;
             Object.defineProperties(changed.document.getElementById("chart"), {
                 clientWidth: { value: 800 },
@@ -2872,13 +2855,10 @@ async function remoteHistory() {
                     null,
                     "configuration changes invalidate a delayed reply"
                 );
-        } finally {
-            changed.close();
-        }
+        });
     }
 
-    const reloaded = render(getLiveWatchContent({}, "en"));
-    try {
+    withView(getLiveWatchContent({}, "en"), (reloaded) => {
         const w = reloaded.window;
         reloaded.send({ type: "chartHistoryReady", historyRevision: 4 });
         assert.strictEqual(w.historyRevision, 4);
@@ -2904,12 +2884,9 @@ async function remoteHistory() {
         reloaded.send({ type: "chartHistoryReady", historyRevision: -1 });
         assert.strictEqual(w.historyRevision, 5, "invalid handshake generations are rejected");
         reloaded.assertHealthy();
-    } finally {
-        reloaded.close();
-    }
+    });
 
-    const hiddenPage = render(getLiveWatchContent({}, "en"));
-    try {
+    withView(getLiveWatchContent({}, "en"), (hiddenPage) => {
         const w = hiddenPage.window;
         Object.defineProperties(hiddenPage.document.getElementById("chart"), {
             clientWidth: { value: 800 },
@@ -2973,12 +2950,9 @@ async function remoteHistory() {
         );
         assert.strictEqual(w.historyLoading.hidden, true);
         hiddenPage.assertHealthy();
-    } finally {
-        hiddenPage.close();
-    }
+    });
 
-    const compositePage = render(getLiveWatchContent({}, "en"));
-    try {
+    withView(getLiveWatchContent({}, "en"), (compositePage) => {
         const w = compositePage.window;
         Object.defineProperties(compositePage.document.getElementById("chart"), {
             clientWidth: { value: 800 },
@@ -3019,13 +2993,10 @@ async function remoteHistory() {
             "late samples do not restore the rate after stop"
         );
         compositePage.assertHealthy();
-    } finally {
-        compositePage.close();
-    }
+    });
 
     // Values in flight before the clear acknowledgement are dropped; only the matching acknowledgement resumes them.
-    const clearing = render(getLiveWatchContent({}, "en"));
-    try {
+    withView(getLiveWatchContent({}, "en"), (clearing) => {
         const w = clearing.window;
         clearing.send({ type: "watchList", items: [{ name: "tick", type: "u32", address: 0x20000000 }] });
         clearing.send({ type: "chartValues", samples: [{ name: "tick", value: 1, t: 1000 }], t: 1000 });
@@ -3062,9 +3033,7 @@ async function remoteHistory() {
         assert.strictEqual(w.historyRevision, revision + 5);
         assert.strictEqual(clearing.messages.at(-1).historyRevision, revision + 5);
         clearing.assertHealthy();
-    } finally {
-        clearing.close();
-    }
+    });
 
     console.log("Remote viewport, silent history, stale replies, freeze, clear races and raw export UI tests passed");
 }
@@ -4139,8 +4108,7 @@ function spectrumPage(count = 256, initial = {}) {
         }
     );
     await scenario("Analysis subscribers receive chart changes and isolated snapshots", () => {
-        const page = render(getLiveWatchContent({}, "en"));
-        try {
+        withView(getLiveWatchContent({}, "en"), (page) => {
             const { window: w } = page;
             const host = chartHistoryHost(page);
             const context = w.analysisContext;
@@ -4175,13 +4143,10 @@ function spectrumPage(count = 256, initial = {}) {
             reasons.length = 0;
             w.toggleCurve("a");
             assert.deepStrictEqual(reasons, []);
-        } finally {
-            page.close();
-        }
+        });
     });
     await scenario("Float64 ULP followY convergence and frozen autoY curve visibility/gain refit", () => {
-        const page = render(getLiveWatchContent({}, "en"));
-        try {
+        withView(getLiveWatchContent({}, "en"), (page) => {
             const { window: w } = page;
             const host = chartHistoryHost(page);
             const state = {
@@ -4221,9 +4186,7 @@ function spectrumPage(count = 256, initial = {}) {
             w.toggleCurve("large");
             host.draw(140);
             assert.ok(w.chartState.y.max >= 1000, "revealing a hidden curve while frozen refits auto Y");
-        } finally {
-            page.close();
-        }
+        });
     });
     await scenario("Toolbar controls, accessibility and overlap", controls);
     await scenario("Active curve allocation, expanded styles, visibility and overrides", activeStyles);
@@ -4236,7 +4199,7 @@ function spectrumPage(count = 256, initial = {}) {
     await scenario("Y fit modes, automatic stability, keyboard menu and view undo", fitAndUndo);
     await scenario("Hiding a curve immediately refits automatic raw Y but preserves manual Y", async () => {
         const clock = new FakeClock();
-        const page = render(
+        await withView(
             getLiveWatchContent({}, "en"),
             {},
             {
@@ -4244,55 +4207,53 @@ function spectrumPage(count = 256, initial = {}) {
                 beforeParse(window) {
                     window.performance.now = clock.now;
                 }
+            },
+            async (page) => {
+                const { window: w, document } = page;
+                const { chartState: chart } = w;
+                const host = chartHistoryHost(page);
+                const toggleLarge = () => document.querySelector('[data-reorder-key="large"] .curve-toggle').click();
+                page.send({
+                    type: "watchList",
+                    items: [
+                        { name: "small", type: "f32", address: 0x20000000, size: 4 },
+                        { name: "large", type: "f32", address: 0x20000004, size: 4 }
+                    ]
+                });
+                page.send({ type: "liveStatus", running: true });
+                host.samples([
+                    { name: "small", value: 1, t: 1000 },
+                    { name: "small", value: 2, t: 2000 },
+                    { name: "large", value: 1e6, t: 1000 },
+                    { name: "large", value: 2e6, t: 2000 }
+                ]);
+                host.draw(clock.now());
+                assert.ok(chart.smoothFollowing);
+                assert.ok(chart.y.max > 2e6);
+                const x = { ...chart.x };
+
+                toggleLarge();
+                await clock.advance(16);
+                w.draw(clock.now());
+                assert.deepStrictEqual({ ...chart.y }, { min: 0.92, max: 2.08 }, "refit before the next history reply");
+                assert.deepStrictEqual({ ...chart.x }, x);
+                assert.equal(chart.autoY, true);
+
+                host.pump();
+                toggleLarge();
+                host.draw(clock.now());
+                w.viewportController.fit("fill", false);
+                host.draw(clock.now());
+                const manualY = { ...chart.y };
+                assert.ok(manualY.max > 2e6);
+
+                toggleLarge();
+                await clock.advance(16);
+                w.draw(clock.now());
+                assert.deepStrictEqual({ ...chart.y }, manualY);
+                assert.equal(chart.autoY, false);
             }
         );
-        try {
-            const { window: w, document } = page;
-            const { chartState: chart } = w;
-            const host = chartHistoryHost(page);
-            const toggleLarge = () => document.querySelector('[data-reorder-key="large"] .curve-toggle').click();
-            page.send({
-                type: "watchList",
-                items: [
-                    { name: "small", type: "f32", address: 0x20000000, size: 4 },
-                    { name: "large", type: "f32", address: 0x20000004, size: 4 }
-                ]
-            });
-            page.send({ type: "liveStatus", running: true });
-            host.samples([
-                { name: "small", value: 1, t: 1000 },
-                { name: "small", value: 2, t: 2000 },
-                { name: "large", value: 1e6, t: 1000 },
-                { name: "large", value: 2e6, t: 2000 }
-            ]);
-            host.draw(clock.now());
-            assert.ok(chart.smoothFollowing);
-            assert.ok(chart.y.max > 2e6);
-            const x = { ...chart.x };
-
-            toggleLarge();
-            await clock.advance(16);
-            w.draw(clock.now());
-            assert.deepStrictEqual({ ...chart.y }, { min: 0.92, max: 2.08 }, "refit before the next history reply");
-            assert.deepStrictEqual({ ...chart.x }, x);
-            assert.equal(chart.autoY, true);
-
-            host.pump();
-            toggleLarge();
-            host.draw(clock.now());
-            w.viewportController.fit("fill", false);
-            host.draw(clock.now());
-            const manualY = { ...chart.y };
-            assert.ok(manualY.max > 2e6);
-
-            toggleLarge();
-            await clock.advance(16);
-            w.draw(clock.now());
-            assert.deepStrictEqual({ ...chart.y }, manualY);
-            assert.equal(chart.autoY, false);
-        } finally {
-            page.close();
-        }
     });
     await scenario("Timeline split-button short/long left/right gestures and cancellation", fitButtonGestures);
     await scenario("Drag, overscan, overview, atomic follow, revision throttling and memoization", viewportRequests);
@@ -4311,8 +4272,7 @@ function spectrumPage(count = 256, initial = {}) {
         assert.strictEqual(VP.timeTick(sampleMs, 1000), `${mmss}.123`);
         assert.strictEqual(VP.timeTick(sampleMs, 2), `${mmss}.123456`);
 
-        const page = render(getLiveWatchContent({}, "en"));
-        try {
+        withView(getLiveWatchContent({}, "en"), (page) => {
             const w = page.window;
             let widthReads = 0,
                 styleReads = 0;
@@ -4352,9 +4312,7 @@ function spectrumPage(count = 256, initial = {}) {
             assert.ok(styleReads > afterFirstStyle, "body class mutation invalidates cached theme style");
             assert.strictEqual(w.viewportController.canvasSize().w, 900);
             page.assertHealthy();
-        } finally {
-            page.close();
-        }
+        });
     });
     await scenario(
         "FFT P1/UX: marker readout bar, active mode chips, pooled tooltip, Ctrl+Z undo, Shift cursor, peak clicks, copy and RBW/jitter info",

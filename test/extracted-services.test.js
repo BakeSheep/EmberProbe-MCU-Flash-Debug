@@ -3,7 +3,7 @@ const assert = require("assert");
 const { WatchListStore, appendMissingWatchItems } = require("../src/services/watchListStore");
 const { createChipParser } = require("../src/chip/parser");
 const { parseDwarf } = require("../src/dwarf");
-const { createFixture } = require("./helpers/service-fixture");
+const { withService } = require("./helpers/service-fixture");
 const { scenario } = require("./helpers/scenario");
 const { CACHE_KEYS } = require("../src/cacheKeys");
 (async () => {
@@ -26,8 +26,7 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
         existing.map((item) => item.name),
         ["shared", "chartOnly"]
     );
-    const fixture = createFixture();
-    try {
+    await withService(async (fixture) => {
         let symbols = [{ name: "tick", address: 1 }],
             changed = 0;
         const errors = [];
@@ -65,9 +64,7 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
         symbols = null;
         assert.deepStrictEqual(store.read("watch"), []);
         assert.strictEqual(errors.length, 1);
-    } finally {
-        fixture.dispose();
-    }
+    });
     const parser = createChipParser("stm32f1x.cfg");
     for (const line of [
         "",

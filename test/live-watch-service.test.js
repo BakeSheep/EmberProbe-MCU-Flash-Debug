@@ -9,10 +9,9 @@ const { nextLivePanelId } = require("../src/services/liveWatchService");
 const { selectFocusedPanel } = require("../src/services/liveWatchService");
 const { selectPausedDebugReadSession } = require("../src/services/liveWatchService");
 const { filterRuntimeRamPlan } = require("../src/services/liveWatchService");
-const { createFixture } = require("./helpers/service-fixture");
+const { withService } = require("./helpers/service-fixture");
 (async () => {
-    const fixture = createFixture();
-    try {
+    await withService(async (fixture) => {
         const liveService = new LiveWatchService({
             decodeValue: (bytes, type) => `${type}:${bytes[0]}`,
             decodeValueText: (_bytes, type) => (type === "u32" ? "7" : null),
@@ -134,9 +133,7 @@ const { createFixture } = require("./helpers/service-fixture");
             runtimeRam.denied.map((item) => item.name),
             ["cross", "flash", "overflow"]
         );
-    } finally {
-        fixture.dispose();
-    }
+    });
 
     await scenario("Require verified ELF memory only for runtime read plans", async () => {
         const { loadProvider } = require("./helpers/load-provider");

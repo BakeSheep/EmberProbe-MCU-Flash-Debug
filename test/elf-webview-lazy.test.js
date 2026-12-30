@@ -4,7 +4,7 @@ const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
 const { MAX_COMPOSITE_DEPTH } = require("../src/dwarf/layoutLimits");
-const { render } = require("./helpers/render-webview");
+const { render, withView } = require("./helpers/render-webview");
 const { FakeClock } = require("./helpers/fake-clock");
 
 const { getModernWebviewContent } = require("../src/modernView");
@@ -46,8 +46,7 @@ scenario("Find qualified static array paths outside the first page", () => {
         }
     };
     for (const sidebar of [true, false]) {
-        const page = render(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"));
-        try {
+        withView(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"), (page) => {
             page.send({ type: sidebar ? "availableVariables" : "variablesList", symbols: [structuredClone(array)] });
             if (!sidebar) page.window.openImport();
             const filter = page.document.getElementById(sidebar ? "varSearch" : "impFilter");
@@ -60,9 +59,7 @@ scenario("Find qualified static array paths outside the first page", () => {
             search("lab::grid[64]");
             assert.strictEqual(page.document.querySelector("[data-picker-member]"), null);
             page.assertHealthy();
-        } finally {
-            page.close();
-        }
+        });
     }
 });
 
@@ -102,8 +99,7 @@ scenario("Restore an expanded nested reference before the first waveform sample"
     } finally {
         initial.close();
     }
-    const restored = render(getLiveWatchContent({}, "en"), persisted);
-    try {
+    withView(getLiveWatchContent({}, "en"), persisted, (restored) => {
         restored.send({ type: "watchList", items });
         assert.ok(heading(restored).querySelector(".comp-arrow").classList.contains("open"));
         const { expansions } = restored.messages.findLast((message) => message.type === "saveRuntimeExpansions");
@@ -134,9 +130,7 @@ scenario("Restore an expanded nested reference before the first waveform sample"
             ]
         });
         assert.match(restored.document.querySelector('[data-path="holder.motor.axis.speed"]').textContent, /42/);
-    } finally {
-        restored.close();
-    }
+    });
 });
 
 const sidebar = render(getModernWebviewContent({}, "en"));
@@ -264,8 +258,7 @@ try {
 }
 console.log("ELF progressive sidebar and lazy member rendering tests passed");
 
-const graph = render(getLiveWatchContent({}, "en"));
-try {
+withView(getLiveWatchContent({}, "en"), (graph) => {
     const symbols = Array.from({ length: 600 }, (_, index) => ({
         name: `g${index}`,
         address: 0x20000000 + index * 16,
@@ -363,9 +356,7 @@ try {
     });
     assert.ok(graph.messages.some((message) => message.type === "saveWatch"));
     graph.assertHealthy();
-} finally {
-    graph.close();
-}
+});
 console.log("ELF progressive live-watch import and lazy member rendering tests passed");
 
 (async () => {
@@ -465,8 +456,7 @@ console.log("ELF progressive live-watch import and lazy member rendering tests p
         }
     });
     for (const language of ["zh", "en"]) {
-        const page = render(getLiveWatchContent({}, language));
-        try {
+        withView(getLiveWatchContent({}, language), (page) => {
             const doc = page.document;
             const search = (value) => {
                 doc.getElementById("impFilter").value = value;
@@ -546,9 +536,7 @@ console.log("ELF progressive live-watch import and lazy member rendering tests p
                 "runtime search does not persist auto-expansion"
             );
             page.assertHealthy();
-        } finally {
-            page.close();
-        }
+        });
     }
     const clock = new FakeClock();
     const lazy = render(getLiveWatchContent({}, "en"), {}, { clock });
@@ -664,8 +652,7 @@ console.log("ELF progressive live-watch import and lazy member rendering tests p
             }
         };
         for (const sidebar of [true, false]) {
-            const page = render(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"));
-            try {
+            withView(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"), (page) => {
                 const { document: doc } = page;
                 const listType = sidebar ? "availableVariables" : "variablesList";
                 const watchType = sidebar ? "sidebarWatchList" : "watchList";
@@ -727,9 +714,7 @@ console.log("ELF progressive live-watch import and lazy member rendering tests p
                 else page.window.removeVar("drive.axes[1].low");
                 assert.strictEqual(expanded()["drive.axes[1]"], true);
                 page.assertHealthy();
-            } finally {
-                page.close();
-            }
+            });
         }
     });
 
@@ -768,8 +753,7 @@ console.log("ELF progressive live-watch import and lazy member rendering tests p
             const metadata = { name: "drive", displayName: "drive", address: 0x20000000, size: 20, isComposite: true };
             const member = { name: "drive.axes[1].low", address: 0x2000000c, size: 4, type: "u32" };
             for (const sidebar of [true, false]) {
-                const page = render(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"));
-                try {
+                withView(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"), (page) => {
                     const { document: doc } = page;
                     const listType = sidebar ? "availableVariables" : "variablesList";
                     const watchType = sidebar ? "sidebarWatchList" : "watchList";
@@ -784,9 +768,7 @@ console.log("ELF progressive live-watch import and lazy member rendering tests p
                     page.send({ type: "compositeLayoutResult", version: "late-1", name: "drive", layout });
                     assert.strictEqual(watchTypeEl().textContent, "Axis", "late layout redraws watched nested members");
                     page.assertHealthy();
-                } finally {
-                    page.close();
-                }
+                });
             }
             // Host refreshBindings and broadcast prepareLayouts both forward compositeLayoutResult to ready views.
             const { CACHE_KEYS } = require("../src/cacheKeys");

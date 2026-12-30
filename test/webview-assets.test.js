@@ -4,7 +4,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { JSDOM } = require("jsdom");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { scenario } = require("./helpers/scenario");
 const modernView = require("../src/modernView");
 const liveWatchView = require("../src/liveWatchView");
@@ -61,14 +61,11 @@ for (const file of [
                 } finally {
                     doc.defaultView.close();
                 }
-                const view = render(result.html, {}, { keepStyles: true });
-                try {
+                withView(result.html, {}, { keepStyles: true }, (view) => {
                     view.assertHealthy();
                     assert.ok(view.messages.some((m) => m.type === "initCheck"));
                     assert.equal(view.window.getComputedStyle(view.document.querySelector(".mark")).width, "24px");
-                } finally {
-                    view.close();
-                }
+                });
             }
         );
         const cases = [

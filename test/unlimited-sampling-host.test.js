@@ -3,7 +3,7 @@ const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
 const { loadProvider } = require("./helpers/load-provider");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 
 function createProvider() {
@@ -121,8 +121,7 @@ function createProvider() {
         code: "INVALID_PARAMS"
     });
 
-    const graph = render(getLiveWatchContent({ panelId: 3 }, "en"));
-    try {
+    withView(getLiveWatchContent({ panelId: 3 }, "en"), (graph) => {
         graph.assertHealthy();
         const doc = graph.document;
         const slider = doc.getElementById("frequencyPreset");
@@ -312,9 +311,7 @@ function createProvider() {
         });
         assert.ok(liveNotice(), "raising the limit keeps unrelated live errors visible");
         graph.assertHealthy();
-    } finally {
-        graph.close();
-    }
+    });
     // Host samplingArchiveConfigurationChanged defaults to 4096 MiB and immediately syncs status to live panels and history.
     {
         let configuredMiB;

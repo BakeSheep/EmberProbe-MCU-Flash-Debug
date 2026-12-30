@@ -1,11 +1,10 @@
 "use strict";
 const assert = require("assert");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 
 for (const lang of ["zh", "en"]) {
-    const page = render(getLiveWatchContent({}, lang));
-    try {
+    withView(getLiveWatchContent({}, lang), (page) => {
         const { window: w, document: doc } = page;
         assert.strictEqual(doc.getElementById("exportSource"), null);
         assert.strictEqual(doc.querySelector(".export-history-note"), null);
@@ -164,15 +163,12 @@ for (const lang of ["zh", "en"]) {
         page.send({ type: "samplingHistoryCleared", historyRevision: revision });
         assert.strictEqual(w.historyRevision, revision + 1, "late acknowledgements cannot rewind the revision");
         page.assertHealthy();
-    } finally {
-        page.close();
-    }
+    });
 }
 console.log("Full sampling archive export, language, frozen charts, selection and clear isolation passed");
 
 for (const lang of ["zh", "en"]) {
-    const page = render(getLiveWatchContent({}, lang));
-    try {
+    withView(getLiveWatchContent({}, lang), (page) => {
         const { window: w, document: doc } = page;
         // Real host archives qualify each name with its sampled type, including removed watches
         // and multiple historical interpretations of the same variable.
@@ -235,14 +231,11 @@ for (const lang of ["zh", "en"]) {
             "export keeps exact typed archive identities and independent type selections"
         );
         page.assertHealthy();
-    } finally {
-        page.close();
-    }
+    });
 }
 console.log("Typed archive names, historical types, removed watches and exact export identities passed");
 
-const page = render(getLiveWatchContent({}, "zh"));
-try {
+withView(getLiveWatchContent({}, "zh"), (page) => {
     const { window: w, document: doc } = page;
     w.eval("state").watch = [{ name: "v0", type: "f32", typeName: "float" }];
     w.eval("state").symbols.set("v1", { name: "v1", watchType: "u32", typeName: "uint32_t" });
@@ -389,7 +382,5 @@ try {
     });
     assert.strictEqual(doc.getElementById("exportRangeFill").style.width, "100%");
     page.assertHealthy();
-} finally {
-    page.close();
-}
+});
 console.log("CSV table, click, mixed marquee inversion, shrink, auto scroll and cleanup passed");

@@ -14,4 +14,27 @@ function scenario(name, run) {
         return fail(error);
     }
 }
-module.exports = { scenario };
+// Keep synchronous view tests synchronous, and release async fixtures only after the last assertion.
+function withCleanup(run, cleanup) {
+    let result;
+    try {
+        result = run();
+    } catch (error) {
+        cleanup();
+        throw error;
+    }
+    if (result && typeof result.then === "function") return Promise.resolve(result).finally(cleanup);
+    cleanup();
+    return result;
+}
+
+async function withConnection(opening, run) {
+    const connection = await opening;
+    try {
+        return await run(connection);
+    } finally {
+        await connection.close();
+    }
+}
+
+module.exports = { withCleanup, withConnection, scenario };

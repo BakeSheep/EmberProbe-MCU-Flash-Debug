@@ -1,4 +1,5 @@
 "use strict";
+const { withService } = require("./helpers/service-fixture");
 const assert = require("assert");
 const { loadProvider } = require("./helpers/load-provider");
 const { scenario } = require("./helpers/scenario");
@@ -550,9 +551,7 @@ const { writePlan } = require("../src/services/agentPlans");
             const { createServices } = require("../src/composition");
             const { WriteExecution } = require("../src/services/writeExecution");
             const { LiveWatchController } = require("../src/services/liveWatchController");
-            const { createFixture } = require("./helpers/service-fixture");
-            const svcFixture = createFixture();
-            try {
+            await withService(async (svcFixture) => {
                 const cfg = {
                     backend: "openocd",
                     probe: "cmsis-dap.cfg",
@@ -709,9 +708,7 @@ const { writePlan } = require("../src/services/agentPlans");
                 realServices.probeConnectionService.dispose();
                 await realServices.chartHistory.dispose();
                 await realServices.samplingArchive.dispose();
-            } finally {
-                svcFixture.dispose();
-            }
+            });
         }
     );
     console.log("Write connection binding, verification, managed routing and approval tests passed");

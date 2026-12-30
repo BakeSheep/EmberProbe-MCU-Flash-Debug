@@ -3,7 +3,7 @@
 const assert = require("assert");
 const { JSDOM } = require("jsdom");
 const { scenario } = require("./helpers/scenario");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { FakeClock } = require("./helpers/fake-clock");
 const { findSourceLinks, createSourceLinkProvider } = require("../src/webview/rttPanel/links");
 const { installStyleCspShim, toHexColor } = require("../src/webview/rttPanel/terminalEngine");
@@ -147,8 +147,7 @@ function sendXtermKey(view, channelIndex, init) {
     });
 
     await scenario("the panel page renders xterm output, supports full VT sequences and sends lines", async () => {
-        const view = render(getRttPanelContent("en"));
-        try {
+        await withView(getRttPanelContent("en"), async (view) => {
             const doc = view.document;
             assert.ok(view.messages.some((message) => message.type === "ready"));
             assert.ok(view.messages.some((message) => message.type === "getWebviewSettings"));
@@ -218,16 +217,13 @@ function sendXtermKey(view, channelIndex, init) {
             assert.strictEqual(input.disabled, true);
             assert.match(input.placeholder, /RTT is running/);
             view.assertHealthy();
-        } finally {
-            view.close();
-        }
+        });
     });
 
     await scenario(
         "several channels get lazy mounting, tabs, unread marks, clearing and selection persistence",
         async () => {
-            const view = render(getRttPanelContent("zh"));
-            try {
+            await withView(getRttPanelContent("zh"), async (view) => {
                 const doc = view.document;
                 const channels = [
                     { index: 0, name: "Terminal", active: true, hasInput: true },
@@ -279,9 +275,7 @@ function sendXtermKey(view, channelIndex, init) {
                 view.send({ type: "rttClearRequest" });
                 assert.strictEqual(view.messages.length, count, "nothing to clear without a channel");
                 view.assertHealthy();
-            } finally {
-                view.close();
-            }
+            });
         }
     );
 
@@ -289,8 +283,7 @@ function sendXtermKey(view, channelIndex, init) {
         "Ctrl+F and rttFindRequest drive SearchAddon with toggles, match count and Escape close",
         async () => {
             const clock = new FakeClock();
-            const view = render(getRttPanelContent("en"), {}, { clock });
-            try {
+            await withView(getRttPanelContent("en"), {}, { clock }, async (view) => {
                 const doc = view.document;
                 view.send({
                     ...runningStatus(),
@@ -408,15 +401,12 @@ function sendXtermKey(view, channelIndex, init) {
                 doc.getElementById("searchClose").click();
                 assert.strictEqual(bar.hidden, true);
                 view.assertHealthy();
-            } finally {
-                view.close();
-            }
+            });
         }
     );
 
     await scenario("clearing is ordered after queued snapshot and live writes, before new output", async () => {
-        const view = render(getRttPanelContent("en"));
-        try {
+        await withView(getRttPanelContent("en"), async (view) => {
             const output = (text) => view.send({ type: "rttOutput", channel: 0, text });
             view.send(
                 runningStatus({
@@ -433,14 +423,11 @@ function sendXtermKey(view, channelIndex, init) {
             await flushChannel(view, 0);
             assert.strictEqual(channelText(view, 0), "after\n");
             view.assertHealthy();
-        } finally {
-            view.close();
-        }
+        });
     });
 
     await scenario("search distinguishes exactly 1000 matches from a truncated result count", async () => {
-        const view = render(getRttPanelContent("en"));
-        try {
+        await withView(getRttPanelContent("en"), async (view) => {
             view.send(runningStatus());
             view.send({
                 type: "rttOutput",
@@ -459,14 +446,11 @@ function sendXtermKey(view, channelIndex, init) {
                 input.dispatchEvent(new view.window.Event("input"));
                 assert.strictEqual(view.document.getElementById("searchCount").textContent.split("/")[1], count);
             }
-        } finally {
-            view.close();
-        }
+        });
     });
 
     await scenario("keys and paste still work while replayed terminal responses are suppressed", async () => {
-        const view = render(getRttPanelContent("en"));
-        try {
+        await withView(getRttPanelContent("en"), async (view) => {
             view.send(
                 runningStatus({
                     type: "rttPanelSnapshot",
@@ -494,14 +478,11 @@ function sendXtermKey(view, channelIndex, init) {
                 ["a", "bc"]
             );
             view.assertHealthy();
-        } finally {
-            view.close();
-        }
+        });
     });
 
     await scenario("raw responses from a queued query cannot cross an attachment boundary", async () => {
-        const view = render(getRttPanelContent("en"));
-        try {
+        await withView(getRttPanelContent("en"), async (view) => {
             const status = (generation) =>
                 runningStatus({ inputMode: "raw", channels: [{ index: 0, active: true, hasInput: true, generation }] });
             const output = (generation, text) => view.send({ type: "rttOutput", channel: 0, generation, text });
@@ -521,14 +502,11 @@ function sendXtermKey(view, channelIndex, init) {
             assert.deepStrictEqual(sent(), [{ type: "rttSendRaw", channel: 0, generation: 2, data: "\x1b[2;2R" }]);
             sendXtermKey(view, 0, { key: "x", keyCode: 88 });
             assert.deepStrictEqual(sent().at(-1), { type: "rttSendRaw", channel: 0, generation: 2, data: "x" });
-        } finally {
-            view.close();
-        }
+        });
     });
 
     await scenario("raw mode routes VT keystrokes via xterm onData and preserves selection copy", async () => {
-        const view = render(getRttPanelContent("en"));
-        try {
+        await withView(getRttPanelContent("en"), async (view) => {
             const doc = view.document;
             view.send(runningStatus({ inputMode: "raw" }));
             await flushChannel(view, 0);
@@ -606,9 +584,7 @@ function sendXtermKey(view, channelIndex, init) {
             sendXtermKey(view, 1, { key: "x", keyCode: 88 });
             assert.strictEqual(sent().length, beforeReplay + 1, "interactive raw keystrokes resume after replay");
             view.assertHealthy();
-        } finally {
-            view.close();
-        }
+        });
     });
 
     await scenario(
@@ -617,7 +593,7 @@ function sendXtermKey(view, channelIndex, init) {
             let created = 0;
             let disposed = 0;
             let triggerLoss = null;
-            const view = render(
+            withView(
                 getRttPanelContent("en"),
                 {},
                 {
@@ -656,41 +632,39 @@ function sendXtermKey(view, channelIndex, init) {
                             }
                         });
                     }
+                },
+                (view) => {
+                    view.send(
+                        runningStatus({
+                            channels: [
+                                { index: 0, name: "Terminal", active: true, hasInput: true },
+                                { index: 1, name: "Trace", active: true, hasInput: false }
+                            ]
+                        })
+                    );
+                    assert.strictEqual(created, 1, "only active channel attaches WebGL");
+                    assert.strictEqual(panelState(view).channels.get(0).terminal.webglActive, true);
+                    assert.strictEqual(panelState(view).channels.get(1).terminal.webglActive, false);
+
+                    view.document.querySelector('#tabs [data-channel="1"]').click();
+                    assert.strictEqual(disposed, 1, "leaving channel 0 releases its WebGL context");
+                    assert.strictEqual(created, 2, "channel 1 attaches a single WebGL context");
+                    assert.strictEqual(panelState(view).channels.get(0).terminal.webglActive, false);
+                    assert.strictEqual(panelState(view).channels.get(1).terminal.webglActive, true);
+
+                    triggerLoss();
+                    assert.strictEqual(panelState(view).webglDisabled, true);
+                    assert.strictEqual(panelState(view).channels.get(1).terminal.webglActive, false);
+                    view.document.querySelector('#tabs [data-channel="0"]').click();
+                    assert.strictEqual(created, 2, "WebGL stays disabled after context loss");
+                    view.assertHealthy();
                 }
             );
-            try {
-                view.send(
-                    runningStatus({
-                        channels: [
-                            { index: 0, name: "Terminal", active: true, hasInput: true },
-                            { index: 1, name: "Trace", active: true, hasInput: false }
-                        ]
-                    })
-                );
-                assert.strictEqual(created, 1, "only active channel attaches WebGL");
-                assert.strictEqual(panelState(view).channels.get(0).terminal.webglActive, true);
-                assert.strictEqual(panelState(view).channels.get(1).terminal.webglActive, false);
-
-                view.document.querySelector('#tabs [data-channel="1"]').click();
-                assert.strictEqual(disposed, 1, "leaving channel 0 releases its WebGL context");
-                assert.strictEqual(created, 2, "channel 1 attaches a single WebGL context");
-                assert.strictEqual(panelState(view).channels.get(0).terminal.webglActive, false);
-                assert.strictEqual(panelState(view).channels.get(1).terminal.webglActive, true);
-
-                triggerLoss();
-                assert.strictEqual(panelState(view).webglDisabled, true);
-                assert.strictEqual(panelState(view).channels.get(1).terminal.webglActive, false);
-                view.document.querySelector('#tabs [data-channel="0"]').click();
-                assert.strictEqual(created, 2, "WebGL stays disabled after context loss");
-                view.assertHealthy();
-            } finally {
-                view.close();
-            }
 
             // Failed WebglAddon activation disposes both the addon and its context-loss listener.
             let failAddonDisposed = 0;
             let failLossDisposed = 0;
-            const failView = render(
+            withView(
                 getRttPanelContent("en"),
                 {},
                 {
@@ -727,23 +701,21 @@ function sendXtermKey(view, channelIndex, init) {
                             }
                         });
                     }
+                },
+                (failView) => {
+                    failView.send(runningStatus());
+                    assert.strictEqual(panelState(failView).webglDisabled, true);
+                    assert.strictEqual(failLossDisposed, 1, "context-loss listener is disposed on init failure");
+                    assert.strictEqual(failAddonDisposed, 1, "addon is disposed on init failure");
+                    failView.assertHealthy();
                 }
             );
-            try {
-                failView.send(runningStatus());
-                assert.strictEqual(panelState(failView).webglDisabled, true);
-                assert.strictEqual(failLossDisposed, 1, "context-loss listener is disposed on init failure");
-                assert.strictEqual(failAddonDisposed, 1, "addon is disposed on init failure");
-                failView.assertHealthy();
-            } finally {
-                failView.close();
-            }
         }
     );
 
     await scenario("source and external links require Ctrl+Click and post validated messages", async () => {
         const providers = [];
-        const view = render(
+        await withView(
             getRttPanelContent("en"),
             {},
             {
@@ -767,61 +739,59 @@ function sendXtermKey(view, channelIndex, init) {
                         }
                     });
                 }
+            },
+            async (view) => {
+                view.send({
+                    ...runningStatus(),
+                    type: "rttPanelSnapshot",
+                    channels: [
+                        {
+                            index: 0,
+                            name: "Terminal",
+                            active: true,
+                            hasInput: true,
+                            text: "assert at src/main.c:142:5 see https://example.com/rtt\r\n"
+                        }
+                    ]
+                });
+                await flushChannel(view, 0);
+                assert.ok(providers.length >= 2, "both WebLinksAddon and source link provider registered");
+                const provided = await new Promise((resolve) => {
+                    const collected = [];
+                    let pending = providers.length;
+                    for (const provider of providers) {
+                        provider.provideLinks(1, (links) => {
+                            if (Array.isArray(links)) collected.push(...links);
+                            if (--pending === 0) resolve(collected);
+                        });
+                    }
+                });
+                const sourceLink = provided.find((link) => link.text === "src/main.c:142:5");
+                const webLink = provided.find((link) => link.text === "https://example.com/rtt");
+                assert.ok(sourceLink, "source link provider matched src/main.c:142:5");
+                assert.ok(webLink, "WebLinksAddon matched https://example.com/rtt");
+
+                sourceLink.activate({ ctrlKey: false, metaKey: false, preventDefault() {} }, sourceLink.text);
+                assert.strictEqual(
+                    view.messages.some((message) => message.type === "rttOpenSourceLink"),
+                    false,
+                    "plain click does not jump away from input focus"
+                );
+                sourceLink.activate({ ctrlKey: true, metaKey: false, preventDefault() {} }, sourceLink.text);
+                assert.deepStrictEqual(view.messages.at(-1), {
+                    type: "rttOpenSourceLink",
+                    path: "src/main.c",
+                    line: 142,
+                    column: 5
+                });
+                webLink.activate({ ctrlKey: true, metaKey: false, preventDefault() {} }, webLink.text);
+                assert.deepStrictEqual(view.messages.at(-1), {
+                    type: "rttOpenExternal",
+                    url: "https://example.com/rtt"
+                });
+                view.assertHealthy();
             }
         );
-        try {
-            view.send({
-                ...runningStatus(),
-                type: "rttPanelSnapshot",
-                channels: [
-                    {
-                        index: 0,
-                        name: "Terminal",
-                        active: true,
-                        hasInput: true,
-                        text: "assert at src/main.c:142:5 see https://example.com/rtt\r\n"
-                    }
-                ]
-            });
-            await flushChannel(view, 0);
-            assert.ok(providers.length >= 2, "both WebLinksAddon and source link provider registered");
-            const provided = await new Promise((resolve) => {
-                const collected = [];
-                let pending = providers.length;
-                for (const provider of providers) {
-                    provider.provideLinks(1, (links) => {
-                        if (Array.isArray(links)) collected.push(...links);
-                        if (--pending === 0) resolve(collected);
-                    });
-                }
-            });
-            const sourceLink = provided.find((link) => link.text === "src/main.c:142:5");
-            const webLink = provided.find((link) => link.text === "https://example.com/rtt");
-            assert.ok(sourceLink, "source link provider matched src/main.c:142:5");
-            assert.ok(webLink, "WebLinksAddon matched https://example.com/rtt");
-
-            sourceLink.activate({ ctrlKey: false, metaKey: false, preventDefault() {} }, sourceLink.text);
-            assert.strictEqual(
-                view.messages.some((message) => message.type === "rttOpenSourceLink"),
-                false,
-                "plain click does not jump away from input focus"
-            );
-            sourceLink.activate({ ctrlKey: true, metaKey: false, preventDefault() {} }, sourceLink.text);
-            assert.deepStrictEqual(view.messages.at(-1), {
-                type: "rttOpenSourceLink",
-                path: "src/main.c",
-                line: 142,
-                column: 5
-            });
-            webLink.activate({ ctrlKey: true, metaKey: false, preventDefault() {} }, webLink.text);
-            assert.deepStrictEqual(view.messages.at(-1), {
-                type: "rttOpenExternal",
-                url: "https://example.com/rtt"
-            });
-            view.assertHealthy();
-        } finally {
-            view.close();
-        }
     });
 
     await scenario("the host shows the tab once, reveals it, opens find and posts only to a ready page", async () => {

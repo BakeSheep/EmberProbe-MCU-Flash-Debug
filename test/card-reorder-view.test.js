@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("assert");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 
@@ -76,8 +76,7 @@ const lastSaved = (view, type) => view.messages.findLast((message) => message.ty
 
 // Sidebar watch and write lists.
 {
-    const view = render(getModernWebviewContent({}, "en"));
-    try {
+    withView(getModernWebviewContent({}, "en"), (view) => {
         const { document } = view;
         const watchBox = document.getElementById("liveValues");
         const writeBox = document.getElementById("writeValues");
@@ -197,15 +196,12 @@ const lastSaved = (view, type) => view.messages.findLast((message) => message.ty
         );
         assert.strictEqual(document.activeElement, write.handle("w1"));
         view.assertHealthy();
-    } finally {
-        view.close();
-    }
+    });
 }
 
 // Chart value-card cards, including the independent two-column layout.
 {
-    const view = render(getLiveWatchContent({}, "en"), {});
-    try {
+    withView(getLiveWatchContent({}, "en"), {}, (view) => {
         const { document, window } = view;
         const box = document.getElementById("vars");
         // The floating value card picks two columns from its own width.
@@ -308,9 +304,7 @@ const lastSaved = (view, type) => view.messages.findLast((message) => message.ty
         chart.key("third", "ArrowUp");
         assert.deepStrictEqual(saved(), ["first", "third", "second", "fourth"], "one column steps through watch order");
         view.assertHealthy();
-    } finally {
-        view.close();
-    }
+    });
 }
 
 console.log("Card drag reorder in watch, write and chart lists passed");

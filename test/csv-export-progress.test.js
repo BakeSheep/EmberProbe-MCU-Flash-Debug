@@ -1,12 +1,11 @@
 "use strict";
 const assert = require("assert");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 
 // The waveform panel shows archive CSV export progress and keeps the export button disabled until it finishes.
 for (const lang of ["en", "zh"]) {
-    const view = render(getLiveWatchContent({}, lang));
-    try {
+    withView(getLiveWatchContent({}, lang), (view) => {
         const doc = view.document,
             status = doc.getElementById("status"),
             button = doc.getElementById("export"),
@@ -35,8 +34,6 @@ for (const lang of ["en", "zh"]) {
         outcome().querySelector(".notice-action").click();
         assert.strictEqual(view.messages.at(-1).type, "revealCsvExport");
         view.assertHealthy();
-    } finally {
-        view.close();
-    }
+    });
 }
 console.log("CSV export progress, cancel and failure status tests passed");

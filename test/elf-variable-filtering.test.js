@@ -11,7 +11,7 @@ const { readElf32Header, readSectionEntries } = require("../src/elfFormat");
 const { bindVariableSymbols } = require("../src/dwarf/types");
 const { ElfService } = require("../src/services/elfService");
 const { buildElf } = require("./perf/parse-bench");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 const { normalizeWatchList } = require("../src/validation");
@@ -241,8 +241,7 @@ function fixture() {
         [{ name: numberedSymbol.name }, { name: numberedSymbol.name + ".m1" }],
         [numberedSymbol]
     );
-    const sidebar = render(getModernWebviewContent({}, "en"));
-    try {
+    withView(getModernWebviewContent({}, "en"), (sidebar) => {
         sidebar.send({ type: "availableVariables", symbols: [unavailable] });
         assert.strictEqual(sidebar.document.querySelector(".available-type").textContent, "Unknown type");
         sidebar.document.querySelector(".av-arrow").click();
@@ -257,11 +256,8 @@ function fixture() {
         sidebar.document.querySelector(".value-row .watch-remove").click();
         assert.strictEqual(sidebar.messages.findLast((m) => m.type === "saveSidebarWatch").items.length, 0);
         sidebar.assertHealthy();
-    } finally {
-        sidebar.close();
-    }
-    const graph = render(getLiveWatchContent({ panelId: 1 }, "en"));
-    try {
+    });
+    withView(getLiveWatchContent({ panelId: 1 }, "en"), (graph) => {
         graph.send({ type: "variablesList", symbols: [unavailable] });
         graph.window.openImport();
         assert.strictEqual(graph.document.querySelector(".imp-row .ty").textContent, "Unknown type");
@@ -273,9 +269,7 @@ function fixture() {
         graph.document.querySelector(".var-card .remove").click();
         assert.strictEqual(graph.messages.findLast((m) => m.type === "saveWatch").items.length, 0);
         graph.assertHealthy();
-    } finally {
-        graph.close();
-    }
+    });
     console.log("ELF metadata filtering, C static identities and unavailable-type presentation passed");
 })().catch((error) => {
     console.error(error);

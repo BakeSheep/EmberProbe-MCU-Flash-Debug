@@ -219,4 +219,14 @@ function render(html, initialState = {}, options = {}) {
     activeViews.add(view);
     return view;
 }
-module.exports = { render, closeAll };
+// Same arguments as render, followed by the test body.
+function withView(...args) {
+    const run = args.pop();
+    const view = render(...args);
+    return require("./scenario").withCleanup(
+        () => run(view),
+        () => view.close()
+    );
+}
+
+module.exports = { withView, render, closeAll };

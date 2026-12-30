@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("assert");
 
-const { render } = require("./helpers/render-webview");
+const { render, withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 const { fixture, runtimeGraph } = require("./helpers/layout-expansion-fixture");
@@ -156,8 +156,7 @@ for (const language of ["en", "zh"]) {
             const name = "probe.cpp::_ZN3lab11g_wrapped40E";
             const displayName = "probe.cpp::lab::g_wrapped40";
             Object.assign(f.symbol, { name, displayName });
-            const page = render(sidebar ? getModernWebviewContent({}, language) : getLiveWatchContent({}, language));
-            try {
+            withView(sidebar ? getModernWebviewContent({}, language) : getLiveWatchContent({}, language), (page) => {
                 const prefix = sidebar ? "availableVariables" : "variablesList";
                 const tree = sidebar ? "#liveValues" : "#vars";
                 page.send({ type: prefix + "Reset", version: "v1", generation: 7 });
@@ -184,9 +183,7 @@ for (const language of ["en", "zh"]) {
                     )
                 );
                 page.assertHealthy();
-            } finally {
-                page.close();
-            }
+            });
         }
     }
 }
@@ -195,8 +192,7 @@ for (const sidebar of [true, false]) {
     f.branch.name = "";
     f.symbol.layoutExpansions = { "axes[0].a.?": f.sublayout };
     f.symbol.layoutExpansionGeneration = 7;
-    const page = render(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"));
-    try {
+    withView(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"), (page) => {
         const prefix = sidebar ? "availableVariables" : "variablesList";
         page.send({ type: prefix + "Reset", version: "v1", generation: 7 });
         page.send({ type: prefix + "Chunk", version: "v1", symbols: [f.symbol] });
@@ -220,9 +216,7 @@ for (const sidebar of [true, false]) {
         );
         assert.match(leaf.querySelector(sidebar ? ".sb-mval" : ".member-value").textContent, /3\.5/);
         page.assertHealthy();
-    } finally {
-        page.close();
-    }
+    });
 }
 
 console.log("Sidebar/live-watch localized lazy expansion, loading/error/stale, nested and watch UI tests passed");

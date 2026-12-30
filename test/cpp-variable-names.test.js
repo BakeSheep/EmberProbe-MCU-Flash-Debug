@@ -3,7 +3,7 @@
 const assert = require("assert");
 const { normalizeWatchList } = require("../src/validation");
 const { variableDisplayName, renderVariableName, shortVariableName } = require("../src/webview/runtime");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 
@@ -101,8 +101,7 @@ function assertName(element) {
     assert.strictEqual(element.getAttribute("aria-label"), readablePath);
 }
 
-const sidebar = render(getModernWebviewContent({}, "en"));
-try {
+withView(getModernWebviewContent({}, "en"), (sidebar) => {
     sidebar.send({ type: "availableVariables", symbols: [plant] });
     sidebar.document.querySelector(".av-arrow").click();
     assert.strictEqual(sidebar.document.querySelector(".av-leaf-name").title, readablePath);
@@ -134,12 +133,9 @@ try {
     renderVariableName(name, "app::<img src=x>.value_");
     assert.strictEqual(name.querySelector("img"), null, "names are rendered as text");
     sidebar.assertHealthy();
-} finally {
-    sidebar.close();
-}
+});
 
-const graph = render(getLiveWatchContent({ panelId: 1 }, "en"));
-try {
+withView(getLiveWatchContent({ panelId: 1 }, "en"), (graph) => {
     graph.send({ type: "watchList", items: [{ ...normalized, displayName: rawPath }] });
     graph.send({ type: "variablesList", symbols: [plant] });
     assertName(graph.document.querySelector(".var-name"));
@@ -161,9 +157,7 @@ try {
     graph.document.querySelector(".var-card .remove").click();
     assert.strictEqual(graph.document.querySelectorAll(".var-card").length, 0);
     graph.assertHealthy();
-} finally {
-    graph.close();
-}
+});
 
 const power = {
     name: "_ZL3pwr",
@@ -186,8 +180,7 @@ const power = {
     }
 };
 const voltageName = power.name + ".data_.bus_voltage_v";
-const nested = render(getLiveWatchContent({ panelId: 1 }, "en"));
-try {
+withView(getLiveWatchContent({ panelId: 1 }, "en"), (nested) => {
     nested.send({
         type: "watchList",
         items: [
@@ -250,8 +243,6 @@ try {
     csv = nested.messages.findLast((message) => message.type === "exportCsv");
     assert.deepStrictEqual(Array.from(csv.names), [voltageName, "removed"], "export selects raw identities");
     nested.assertHealthy();
-} finally {
-    nested.close();
-}
+});
 
 console.log("C++ member display names, saved identities and qualified-name presentation passed");

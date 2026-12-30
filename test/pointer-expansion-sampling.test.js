@@ -20,7 +20,7 @@ const { ChartHistoryStore } = require("../src/services/chartHistoryStore");
 const { normalizeWatchList } = require("../src/validation");
 const { pointerDerefEntry } = require("../src/webview/runtime");
 const { loadProvider } = require("./helpers/load-provider");
-const { render } = require("./helpers/render-webview");
+const { render, withView } = require("./helpers/render-webview");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 const { getModernWebviewContent } = require("../src/modernView");
 const { scenario } = require("./helpers/scenario");
@@ -423,8 +423,7 @@ const member = (tree, name) => tree.members.find((entry) => entry.name === name)
             assert.strictEqual(host._sampling.treesClosed(), false);
         }
 
-        const view = render(getModernWebviewContent({}, "en"), {}, { keepStyles: true });
-        try {
+        withView(getModernWebviewContent({}, "en"), {}, { keepStyles: true }, (view) => {
             const sentPaths = () =>
                 view.messages.filter((message) => message.type === "saveRuntimeExpansions").at(-1)?.expansions;
             view.send({ type: "sidebarWatchList", items: [tree, member, scalar] });
@@ -436,9 +435,7 @@ const member = (tree, name) => tree.members.find((entry) => entry.name === name)
             assert.deepStrictEqual({ ...sentPaths() }, { cfg: [""] });
             assert.notStrictEqual(view.window.getComputedStyle(body).display, "none");
             view.assertHealthy();
-        } finally {
-            view.close();
-        }
+        });
     });
     console.log("Expanded-only pointer sampling, recording, persistence and view tests passed");
 })().catch((error) => {

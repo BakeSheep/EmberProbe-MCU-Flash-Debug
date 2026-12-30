@@ -2,7 +2,7 @@
 const assert = require("assert");
 const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 
 const types = [
@@ -26,8 +26,7 @@ const graph = { root: 4, types };
 
 (async () => {
     await scenario("Add fixed-address ELF scalars and members while sampling is stopped", async () => {
-        const view = render(getModernWebviewContent({}, "en"), { sbExpanded: { bundle: true } });
-        try {
+        await withView(getModernWebviewContent({}, "en"), { sbExpanded: { bundle: true } }, async (view) => {
             const scalar = {
                 name: "counter",
                 address: 0x20000000,
@@ -98,16 +97,13 @@ const graph = { root: 4, types };
                 ["counter"]
             );
             view.assertHealthy();
-        } finally {
-            view.close();
-        }
+        });
     });
     await scenario(
         "Add watched dynamic leaves without writing, gate stale values and recover from new samples",
         async () => {
             const clock = new FakeClock();
-            const view = render(getModernWebviewContent({}, "zh"), {}, { clock });
-            try {
+            await withView(getModernWebviewContent({}, "zh"), {}, { clock }, async (view) => {
                 const symbol = {
                     name: "motor",
                     address: 0x20000000,
@@ -262,15 +258,12 @@ const graph = { root: 4, types };
                     "restored watch-bound cards keep their gate"
                 );
                 view.assertHealthy();
-            } finally {
-                view.close();
-            }
+            });
         }
     );
     await scenario("Cancel debounced and sent scalar writes across sample and session changes", async () => {
         const clock = new FakeClock();
-        const view = render(getModernWebviewContent({}, "en"), {}, { clock });
-        try {
+        await withView(getModernWebviewContent({}, "en"), {}, { clock }, async (view) => {
             const name = "p.value";
             const address = 0x20000400;
             const binding = { address, type: "f32", size: 4, isBoolean: false, typeName: "float" };
@@ -380,9 +373,7 @@ const graph = { root: 4, types };
                 assert.strictEqual(input().value, "8", "an old session's outcome does not overwrite the current card");
             }
             view.assertHealthy();
-        } finally {
-            view.close();
-        }
+        });
     });
 
     await scenario("Require explicit DWARF encoding evidence for a root scalar menu entry", async () => {
@@ -466,8 +457,7 @@ const graph = { root: 4, types };
                 isComposite: true,
                 runtimeLayout: { root: 3, types }
             };
-            const view = render(getModernWebviewContent({}, "en"), { sbExpanded: { g: true } }, { clock });
-            try {
+            await withView(getModernWebviewContent({}, "en"), { sbExpanded: { g: true } }, { clock }, async (view) => {
                 const names = [0, 1].map((index) => `g.map[${index}].second`);
                 const values = [1.5, 7.5];
                 const bindings = [0x20000400, 0x20000420].map((address) => ({
@@ -583,9 +573,7 @@ const graph = { root: 4, types };
                 post(frame(10));
                 assert.deepStrictEqual(states(), [false, false]);
                 view.assertHealthy();
-            } finally {
-                view.close();
-            }
+            });
         }
     );
 

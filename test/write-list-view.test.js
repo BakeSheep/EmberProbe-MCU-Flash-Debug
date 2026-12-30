@@ -1,7 +1,7 @@
 "use strict";
 
 const assert = require("assert");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 const { loadProvider, createProvider } = require("./helpers/load-provider");
 const { scenario } = require("./helpers/scenario");
@@ -24,8 +24,7 @@ const composite = {
         members: [{ name: "value", offset: 0, byteSize: 4, watchType: "u32" }]
     }
 };
-const view = render(getModernWebviewContent({}, "en"));
-try {
+withView(getModernWebviewContent({}, "en"), (view) => {
     view.send({ type: "availableVariables", symbols: [...symbols, composite] });
     view.send({ type: "liveStatus", running: true, canRead: true, canWrite: true });
     const box = view.document.getElementById("availableVars");
@@ -124,9 +123,7 @@ try {
     assert.strictEqual(box.scrollTop, 0, "a new filter starts at its first result");
     assert.strictEqual(box.querySelectorAll(".available-row").length, 1);
     view.assertHealthy();
-} finally {
-    view.close();
-}
+});
 
 (async () => {
     const provider = Object.create(loadProvider().prototype);

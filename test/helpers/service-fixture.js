@@ -54,4 +54,12 @@ function createFixture() {
         }
     };
 }
-module.exports = { createFixture };
+function withService(run) {
+    const service = createFixture();
+    return require("./scenario").withCleanup(
+        () => run(service),
+        () => service.dispose()
+    );
+}
+
+module.exports = { withService, createFixture };
