@@ -565,6 +565,38 @@ class FakeNearDapDevice {
         return Buffer.from([sub, 1]);
     }
 
+    installNode(typeName, name, value) {
+        this.writeWord(0x20000100, value);
+        this.writeWord(0x20000104, 0x20000200);
+        this.writeWord(0x20000200, 100);
+        this.writeWord(0x20000204, 200);
+        return {
+            root: 3,
+            types: [
+                { kind: "scalar", watchType: "u32", typeName: "uint32_t", byteSize: 4 },
+                {
+                    kind: "class",
+                    typeName: "Node",
+                    byteSize: 8,
+                    fields: [
+                        { name: "x", offset: 0, type: 0 },
+                        { name: "y", offset: 4, type: 0 }
+                    ]
+                },
+                { kind: "pointer", typeName: "Node *", byteSize: 4, target: 1, pointerTarget: "data" },
+                {
+                    kind: "class",
+                    typeName,
+                    byteSize: 8,
+                    fields: [
+                        { name, offset: 0, type: 0 },
+                        { name: "p", offset: 4, type: 2 }
+                    ]
+                }
+            ]
+        };
+    }
+
     connection(clock, options = {}) {
         return { port: "COM17", wireless: true, clock, portFactory: () => this.createPort(), ...options };
     }
@@ -1868,12 +1900,7 @@ class FakeNearDapDevice {
             const clock = new FakeClock(1000);
             const tick = setInterval(() => clock.advance(10), 2);
             try {
-                const transport = new NearDapTransport({
-                    port: "COM17",
-                    wireless: false,
-                    clock,
-                    portFactory: () => dev.createPort()
-                });
+                const transport = new NearDapTransport(dev.connection(clock, { wireless: false }));
                 await transport.open();
                 const swd = new CmsisDapSwd(transport);
                 await swd.connect(8000000, 0);
@@ -1918,37 +1945,9 @@ class FakeNearDapDevice {
             });
             // Build a small runtime struct: root { a: u32, p: *Node } where Node { x: u32, y: u32 }
             dev.writeWord(0x20000000, 0x12345678); // uwTick (hardware stream var)
-            dev.writeWord(0x20000100, 0x0000000a); // root.a = 10
-            dev.writeWord(0x20000104, 0x20000200); // root.p -> 0x20000200
-            dev.writeWord(0x20000200, 0x00000064); // node.x = 100
-            dev.writeWord(0x20000204, 0x000000c8); // node.y = 200
             dev.writeWord(0x20000300, 0x00000007); // writable variable
 
-            const runtimeLayout = {
-                root: 3,
-                types: [
-                    { kind: "scalar", watchType: "u32", typeName: "uint32_t", byteSize: 4 },
-                    {
-                        kind: "class",
-                        typeName: "Node",
-                        byteSize: 8,
-                        fields: [
-                            { name: "x", offset: 0, type: 0 },
-                            { name: "y", offset: 4, type: 0 }
-                        ]
-                    },
-                    { kind: "pointer", typeName: "Node *", byteSize: 4, target: 1, pointerTarget: "data" },
-                    {
-                        kind: "class",
-                        typeName: "Root",
-                        byteSize: 8,
-                        fields: [
-                            { name: "a", offset: 0, type: 0 },
-                            { name: "p", offset: 4, type: 2 }
-                        ]
-                    }
-                ]
-            };
+            const runtimeLayout = dev.installNode("Root", "a", 10);
             const ramRanges = [{ start: 0x20000000, end: 0x20001000 }];
             const makeRootItem = (expanded) => ({
                 name: "g_root",
@@ -1966,24 +1965,15 @@ class FakeNearDapDevice {
             const trees = [];
             let session;
             try {
-                session = new NearDapSamplingSession(
-                    {
-                        port: "COM17",
-                        mode: "wired",
-                        wireless: false,
-                        clock,
-                        portFactory: () => dev.createPort()
-                    },
-                    {
-                        onSampleFrames: (frames) => {
-                            for (const frame of frames) {
-                                for (const s of frame.samples || []) {
-                                    if (s.name === "g_root" && s.runtimeTree) trees.push(s.runtimeTree);
-                                }
+                session = new NearDapSamplingSession(dev.connection(clock, { mode: "wired", wireless: false }), {
+                    onSampleFrames: (frames) => {
+                        for (const frame of frames) {
+                            for (const s of frame.samples || []) {
+                                if (s.name === "g_root" && s.runtimeTree) trees.push(s.runtimeTree);
                             }
                         }
                     }
-                );
+                });
                 await session.start();
 
                 let streamStarts = 0;
@@ -2367,13 +2357,7 @@ class FakeNearDapDevice {
                 stopSamplesCaptured: 0,
                 stopBatchesSent: 0
             });
-            const session = new NearDapSamplingSession({
-                port: "COM17",
-                mode: "wired",
-                wireless: false,
-                clock,
-                portFactory: () => dev.createPort()
-            });
+            const session = new NearDapSamplingSession(dev.connection(clock, { mode: "wired", wireless: false }));
             try {
                 await session.start();
                 session.setSamplingPlan({
@@ -2969,36 +2953,8 @@ class FakeNearDapDevice {
             dev.writeWord(0x20000000, 111);
             dev.writeWord(0x20000004, 222);
             dev.writeWord(0x20000008, 0xdeadbeef); // static overflow
-            dev.writeWord(0x20000100, 0x0000002a); // root.count = 42
-            dev.writeWord(0x20000104, 0x20000200); // root.p -> Node
-            dev.writeWord(0x20000200, 0x00000064); // node.x = 100
-            dev.writeWord(0x20000204, 0x000000c8); // node.y = 200
 
-            const runtimeLayout = {
-                root: 3,
-                types: [
-                    { kind: "scalar", watchType: "u32", typeName: "uint32_t", byteSize: 4 },
-                    {
-                        kind: "class",
-                        typeName: "Node",
-                        byteSize: 8,
-                        fields: [
-                            { name: "x", offset: 0, type: 0 },
-                            { name: "y", offset: 4, type: 0 }
-                        ]
-                    },
-                    { kind: "pointer", typeName: "Node *", byteSize: 4, target: 1, pointerTarget: "data" },
-                    {
-                        kind: "class",
-                        typeName: "RttLike",
-                        byteSize: 8,
-                        fields: [
-                            { name: "count", offset: 0, type: 0 },
-                            { name: "p", offset: 4, type: 2 }
-                        ]
-                    }
-                ]
-            };
+            const runtimeLayout = dev.installNode("RttLike", "count", 42);
             const ramRanges = [{ start: 0x20000000, end: 0x20001000 }];
             const clock = new FakeClock(1000);
             const tick = setInterval(() => clock.advance(10), 2);

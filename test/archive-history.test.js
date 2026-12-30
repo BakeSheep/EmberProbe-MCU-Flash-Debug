@@ -23,6 +23,10 @@ const item = { name: "x", type: "u64", address: 0x20000000 };
 const identity = JSON.stringify([item.type, item.address, null, null]);
 const flat = (reply) => reply.series.flatMap((s) => s.arr);
 
+function u64Row(encoder, t, text, { scope = "p", generation = 0, identity: seriesId = identity } = {}) {
+    return encoder.encodeRow({ scope, generation, t, values: [{ key: "x [u64]", text, identity: seriesId }] });
+}
+
 async function fastPaths(dir) {
     const encoder = new ArchiveEncoder(),
         records = [FILE_HEADER],
@@ -602,9 +606,7 @@ async function rawWindows(dataPath, buffer, samples) {
             const rowsBuf = [FILE_HEADER];
             for (const t of disTimes) {
                 const text = t === 40 ? null : String(18446744073709550000n + BigInt(t));
-                rowsBuf.push(
-                    enc.encodeRow({ scope: "p", generation: 0, t, values: [{ key: "x [u64]", text, identity }] })
-                );
+                rowsBuf.push(u64Row(enc, t, text));
             }
             const buf = Buffer.concat(rowsBuf);
             await fs.writeFile(disPath, buf);
@@ -844,30 +846,12 @@ async function main() {
             const sample = { name: "x", t, value: text === null ? null : Number(text), valueText: text };
             samples.push(sample);
             reference.append("p", [sample], t);
-            records.push(
-                encoder.encodeRow({ scope: "p", t, generation: 0, values: [{ key: "x [u64]", text, identity }] })
-            );
+            records.push(u64Row(encoder, t, text));
             if (i % 3 === 0)
-                records.push(
-                    encoder.encodeRow({
-                        scope: "other",
-                        t,
-                        generation: 9,
-                        values: [{ key: "x [u64]", text: "7", identity: "changed" }]
-                    })
-                );
+                records.push(u64Row(encoder, t, "7", { scope: "other", generation: 9, identity: "changed" }));
         }
-        records.push(
-            encoder.encodeRow({ scope: "p", generation: 1, t: 50, values: [{ key: "x [u64]", text: "7", identity }] })
-        );
-        records.push(
-            encoder.encodeRow({
-                scope: "p",
-                generation: 0,
-                t: 9999,
-                values: [{ key: "x [u64]", text: "8", identity: "changed" }]
-            })
-        );
+        records.push(u64Row(encoder, 50, "7", { generation: 1 }));
+        records.push(u64Row(encoder, 9999, "8", { identity: "changed" }));
         const buffer = Buffer.concat(records);
         const dataPath = path.join(dir, "samples.bin");
         await fs.writeFile(dataPath, buffer);
@@ -960,12 +944,7 @@ async function main() {
         store.configure("p", [item], 0);
 
         const snapshot = store.freeze("p");
-        const later = encoder.encodeRow({
-            scope: "p",
-            generation: 0,
-            t: 10000,
-            values: [{ key: "x [u64]", text: "123", identity }]
-        });
+        const later = u64Row(encoder, 10000, "123");
         await fs.appendFile(dataPath, later);
         await store.archiveProgress({ dataPath, bytes: buffer.length + later.length });
         assert.strictEqual(store.status("p").bounds.max, 10000);

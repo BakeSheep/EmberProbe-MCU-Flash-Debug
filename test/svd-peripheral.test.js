@@ -286,18 +286,48 @@ class FakeDebugBridge {
         throwsCode(() => assertReadable({ size: 32, address: 0x40000001, fields: [] }), "PERIPHERAL_ADDRESS_UNALIGNED");
     });
 
+    const device = (content) => `<device><name>T</name><size>32</size><peripherals>${content}</peripherals></device>`;
+    const peripheral = (name, registers) =>
+        `<peripheral><name>${name}</name><baseAddress>0x40000000</baseAddress><registers>${registers}</registers></peripheral>`;
+    const register = (content = "", name = "R", offset = 0) =>
+        `<register><name>${name}</name><addressOffset>${offset}</addressOffset><access>read-write</access>${content}</register>`;
+    const field = (content = "", name = "F", offset = 0) =>
+        `<field><name>${name}</name><bitOffset>${offset}</bitOffset><bitWidth>8</bitWidth>${content}</field>`;
+    const enumeration = (usage, name, value) =>
+        `<enumeratedValues><usage>${usage}</usage><enumeratedValue><name>${name}</name><value>${value}</value></enumeratedValue></enumeratedValues>`;
+
+    function makePeripheral(xml, options = {}) {
+        let epoch = 1,
+            reads = 0,
+            loads = 0;
+        const writes = [];
+        const memory = new Map();
+        const bridge = {
+            activeSession: { id: "test" },
+            assertPausedAccess() {},
+            agentStatus: () => ({ epoch, session: { id: "test" } }),
+            readPausedMemory: async (address, bytes) => {
+                reads++;
+                return memory.get(address) || Buffer.alloc(bytes);
+            },
+            writePausedMemory: async (address, bytes) => {
+                writes.push(address);
+                memory.set(address, bytes);
+            }
+        };
+        const service = new SvdPeripheralService({
+            loadBoundSvd: async () => {
+                loads++;
+                return { path: "test.svd", buffer: Buffer.from(xml) };
+            },
+            debugBridge: bridge,
+            authorization: new PeripheralWriteAuthorization(),
+            ...options
+        });
+        return { service, bridge, writes, memory, counts: () => ({ loads, reads }), resume: () => epoch++ };
+    }
+
     await scenario("Resolve cross-scope derivation and reject invalid SVD identities", async () => {
-        const { parseSvd } = require("../src/services/svdPeripheralService");
-        const device = (content) =>
-            `<device><name>T</name><size>32</size><peripherals>${content}</peripherals></device>`;
-        const peripheral = (name, registers) =>
-            `<peripheral><name>${name}</name><baseAddress>0x40000000</baseAddress><registers>${registers}</registers></peripheral>`;
-        const register = (content = "", name = "R", offset = 0) =>
-            `<register><name>${name}</name><addressOffset>${offset}</addressOffset><access>read-write</access>${content}</register>`;
-        const field = (content = "", name = "F", offset = 0) =>
-            `<field><name>${name}</name><bitOffset>${offset}</bitOffset><bitWidth>8</bitWidth>${content}</field>`;
-        const enumeration = (usage, name, value) =>
-            `<enumeratedValues><usage>${usage}</usage><enumeratedValue><name>${name}</name><value>${value}</value></enumeratedValue></enumeratedValues>`;
         // Cross-scope register, cluster and field references, including inherited descendants.
         const model = parseSvd(
             device(
@@ -339,49 +369,12 @@ class FakeDebugBridge {
     });
 
     await scenario("Validate entire write batches, approval identity and read/write constraints", async () => {
-        const { parseSvd } = require("../src/services/svdPeripheralService");
-        const device = (content) =>
-            `<device><name>T</name><size>32</size><peripherals>${content}</peripherals></device>`;
-        const peripheral = (name, registers) =>
-            `<peripheral><name>${name}</name><baseAddress>0x40000000</baseAddress><registers>${registers}</registers></peripheral>`;
-        const register = (content = "", name = "R", offset = 0) =>
-            `<register><name>${name}</name><addressOffset>${offset}</addressOffset><access>read-write</access>${content}</register>`;
         const constraint = (content) => `<writeConstraint>${content}</writeConstraint>`;
-        const field = (content = "", name = "F", offset = 0) =>
-            `<field><name>${name}</name><bitOffset>${offset}</bitOffset><bitWidth>8</bitWidth>${content}</field>`;
-        const enumeration = (usage, name, value) =>
-            `<enumeratedValues><usage>${usage}</usage><enumeratedValue><name>${name}</name><value>${value}</value></enumeratedValue></enumeratedValues>`;
         const createdServices = [];
-        function fixture(xml, options = {}) {
-            let epoch = 1,
-                reads = 0,
-                loads = 0;
-            const writes = [];
-            const memory = new Map();
-            const bridge = {
-                activeSession: { id: "test" },
-                assertPausedAccess() {},
-                agentStatus: () => ({ epoch, session: { id: "test" } }),
-                readPausedMemory: async (address, bytes) => {
-                    reads++;
-                    return memory.get(address) || Buffer.alloc(bytes);
-                },
-                writePausedMemory: async (address, bytes) => {
-                    writes.push(address);
-                    memory.set(address, bytes);
-                }
-            };
-            const service = new SvdPeripheralService({
-                loadBoundSvd: async () => {
-                    loads++;
-                    return { path: "test.svd", buffer: Buffer.from(xml) };
-                },
-                debugBridge: bridge,
-                authorization: new PeripheralWriteAuthorization(),
-                ...options
-            });
-            createdServices.push(service);
-            return { service, bridge, writes, memory, counts: () => ({ loads, reads }), resume: () => epoch++ };
+        function fixture(xml) {
+            const probe = makePeripheral(xml);
+            createdServices.push(probe.service);
+            return probe;
         }
         try {
             const range = constraint("<range><minimum>0</minimum><maximum>3</maximum></range>");
@@ -487,15 +480,6 @@ class FakeDebugBridge {
     });
 
     await scenario("Share enum storage without exceeding logical node budgets", async () => {
-        const { parseSvd } = require("../src/services/svdPeripheralService");
-        const device = (content) =>
-            `<device><name>T</name><size>32</size><peripherals>${content}</peripherals></device>`;
-        const peripheral = (name, registers) =>
-            `<peripheral><name>${name}</name><baseAddress>0x40000000</baseAddress><registers>${registers}</registers></peripheral>`;
-        const register = (content = "", name = "R", offset = 0) =>
-            `<register><name>${name}</name><addressOffset>${offset}</addressOffset><access>read-write</access>${content}</register>`;
-        const field = (content = "", name = "F", offset = 0) =>
-            `<field><name>${name}</name><bitOffset>${offset}</bitOffset><bitWidth>8</bitWidth>${content}</field>`;
         // A small input cannot multiply enum objects beyond the logical node budget.
         const enums256 = Array.from(
             { length: 256 },
@@ -517,46 +501,9 @@ class FakeDebugBridge {
     });
 
     await scenario("Parse peripheral service models through the SVD worker", async () => {
-        const { SvdPeripheralService } = require("../src/services/svdPeripheralService");
-        const device = (content) =>
-            `<device><name>T</name><size>32</size><peripherals>${content}</peripherals></device>`;
-        const peripheral = (name, registers) =>
-            `<peripheral><name>${name}</name><baseAddress>0x40000000</baseAddress><registers>${registers}</registers></peripheral>`;
-        const register = (content = "", name = "R", offset = 0) =>
-            `<register><name>${name}</name><addressOffset>${offset}</addressOffset><access>read-write</access>${content}</register>`;
-        function fixture(xml, options = {}) {
-            let epoch = 1,
-                reads = 0,
-                loads = 0;
-            const writes = [];
-            const memory = new Map();
-            const bridge = {
-                activeSession: { id: "test" },
-                assertPausedAccess() {},
-                agentStatus: () => ({ epoch, session: { id: "test" } }),
-                readPausedMemory: async (address, bytes) => {
-                    reads++;
-                    return memory.get(address) || Buffer.alloc(bytes);
-                },
-                writePausedMemory: async (address, bytes) => {
-                    writes.push(address);
-                    memory.set(address, bytes);
-                }
-            };
-            const service = new SvdPeripheralService({
-                loadBoundSvd: async () => {
-                    loads++;
-                    return { path: "test.svd", buffer: Buffer.from(xml) };
-                },
-                debugBridge: bridge,
-                authorization: new PeripheralWriteAuthorization(),
-                ...options
-            });
-            return { service, bridge, writes, memory, counts: () => ({ loads, reads }), resume: () => epoch++ };
-        }
         const workerPath = path.resolve(__dirname, "../src/svdWorker.js");
         const xml = Buffer.from(device(peripheral("P", register())));
-        const f = fixture(xml, { workerPath });
+        const f = makePeripheral(xml, { workerPath });
         try {
             assert.strictEqual((await f.service.model()).registersByPath.size, 1);
         } finally {
