@@ -1,0 +1,210 @@
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const { scenario } = require("./helpers/scenario");
+const { SamplingArchive } = require("../src/services/samplingArchive");
+const { ChartHistoryService } = require("../src/services/chartHistoryService");
+const { AgentOperations } = require("../src/services/agentOperations");
+const { createAgentRoutes } = require("../src/services/agentRoutes");
+
+(async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-history-"));
+    const archive = new SamplingArchive({ rootDir: path.join(dir, "history") });
+    const worker = new ChartHistoryService();
+    const entry = { watchKey: "chart", ready: true, panelId: 1 };
+    const host = {
+        _focusedLivePanel: () => entry,
+        _livePanels: new Map([[1, entry]]),
+        _samplingArchive: archive,
+        _chartHistory: worker,
+        _debugSamplingScope: (key) => key,
+        _sampling: { start: () => assert.fail(), stop: () => assert.fail() }
+    };
+    const vscode = { workspace: { workspaceFolders: [{ uri: { fsPath: dir } }], isTrusted: true } };
+    host._agentOps = new AgentOperations(host, { vscode, clock: { now: () => 10000 } });
+    const routes = createAgentRoutes(host);
+    const query = routes["chart.history.query"];
+    try {
+        await scenario("FFT returns peak metadata without transferring spectra or touching sampling", async () => {
+            host._historyFeed = { flushAppend: () => {} };
+            await worker.request("configure", ["chart", [{ name: "sine", type: "f32" }]]);
+            await worker.request("append", [
+                "chart",
+                Array.from({ length: 1024 }, (_, t) => ({ name: "sine", t, value: Math.sin((2 * Math.PI * t) / 32) })),
+                1023
+            ]);
+            const result = await routes["chart.fft"]({ variables: ["sine"], from: 0, to: 1023 });
+            assert.equal(result.series[0].status, "ok");
+            assert.ok(Math.abs(result.series[0].peaks[0].freqHz - 31.25) < 1);
+            assert.ok(JSON.stringify(result).length < 1024);
+        });
+        await scenario(
+            "Sidebar display alone is not history. Archive-only consumers keep recorded samples after stop",
+            async () => {
+                const { CACHE_KEYS } = require("../src/cacheKeys");
+                const { deliverRawSamples } = require("../src/services/batchedFrameDelivery");
+                const { LiveWatchController } = require("../src/services/liveWatchController");
+                host._focusedLivePanel = () => null;
+                host._livePanels.clear();
+                host._historyFeed.archiveStatus = (e) => archive.status(e.watchKey);
+                host._liveWatchService = {
+                    decodeConsumerSamples: (rows) => ({ scalarSamples: rows, compositeSamples: [] })
+                };
+                const key = CACHE_KEYS.watchList;
+                const displayed = [];
+                const controller = Object.assign(host._sampling, {
+                    running: true,
+                    intent: true,
+                    host,
+                    nativeElfMatches: () => true,
+                    chartConsumers: LiveWatchController.prototype.chartConsumers,
+                    cachedConsumerTypes: () => ({ graphs: new Map([[key, [["n", "u32"]]]]) }),
+                    compositeMap: () => new Map(),
+                    _postSidebarBatch: (rows) => displayed.push(rows[0].value)
+                });
+                const tick = (value, graphNames) =>
+                    deliverRawSamples(controller, [{ name: "n", value }], 1000 + value, {
+                        graphNames,
+                        sidebarNames: ["n"]
+                    });
+                tick(1, []);
+                const status = () => routes["chart.history.status"]({});
+                assert.equal(status().hasHistory, false);
+                await assert.rejects(query({ variables: ["n"] }), { code: "HISTORY_NOT_RECORDED" });
+                controller.agentChart = {
+                    watchKey: key,
+                    archiveOnly: true,
+                    historySignature: "ready",
+                    historyScope: key
+                };
+                tick(2, ["n"]);
+                assert.equal(status().hasHistory, true);
+                controller.agentChart = null;
+                tick(3, []);
+                assert.deepEqual(displayed, [1, 2, 3]);
+                assert.equal((await query({ variables: ["n"], to: 999 })).rows, 0);
+                assert.deepEqual(
+                    (await query({ variables: ["n"], from: "1970-01-01T01:00:01.002+01:00", to: 1002 })).points,
+                    [[1002, 2]]
+                );
+                assert.equal(controller.running, true);
+                host._focusedLivePanel = () => entry;
+                host._livePanels.set(1, entry);
+            }
+        );
+        const samples = (value) => [
+            { name: "n [u32]", value },
+            { name: "z [i32]", value: -value }
+        ];
+        archive.appendFrames(
+            Array.from({ length: 8000 }, (_, i) => ({ timestampMs: 1000 + i, samples: samples(i) })),
+            "chart"
+        );
+        archive.append(samples(888), 8999, "other");
+        await scenario(
+            "Filter by absolute or relative time on the existing archive and project only selected cells",
+            async () => {
+                const r = await query({ variables: ["z"], lastSeconds: 2, summaryOnly: true });
+                assert.equal(r.points, undefined);
+                assert.equal(r.rows, 1000);
+                assert.deepEqual(r.summary, [
+                    {
+                        count: 1000,
+                        min: -7999,
+                        max: -7000,
+                        mean: r.summary[0].mean,
+                        last: -7999,
+                        missing: 0,
+                        nonNumeric: 0
+                    }
+                ]);
+                assert.ok(Math.abs(r.summary[0].mean + 7499.5) < 1e-7);
+                const page = await query({ variables: ["z", "n [u32]"], from: 8998, to: 8999 });
+                assert.deepEqual(page.points, [
+                    [8998, -7998, 7998],
+                    [8999, -7999, 7999]
+                ]);
+                assert.equal((await query({ variables: ["z"], from: 9900 })).rows, 0);
+                for (const p of [
+                    { variables: ["n"], lastSeconds: 1, from: 1 },
+                    { variables: [] },
+                    { variables: ["z"], maxPoints: 0 },
+                    { variables: ["z"], from: "1970-01-01T00:00:01" },
+                    { variables: ["z"], from: "bad" }
+                ])
+                    await assert.rejects(query(p), { code: "INVALID_PARAMS" });
+                await assert.rejects(query({ variables: ["other"] }), { code: "CSV_SERIES_NOT_FOUND" });
+            }
+        );
+        await scenario("Cancel one Worker query while a concurrent reader keeps its own selection", async () => {
+            let removed = false;
+            const cancelled = query(
+                { variables: ["n"], summaryOnly: true },
+                {
+                    onAbort(fn) {
+                        fn();
+                        return () => {
+                            removed = true;
+                        };
+                    }
+                }
+            );
+            const [_, first] = await Promise.all([
+                assert.rejects(cancelled, { code: "HISTORY_CANCELLED" }),
+                query({ variables: ["z"], maxPoints: 1, from: 1001 })
+            ]);
+            assert.equal(removed, true);
+            assert.deepEqual(first.points, [[1001, -1]]);
+            assert.deepEqual((await query({ cursor: first.nextCursor, maxPoints: 1 })).points, [[1002, -2]]);
+        });
+        await scenario("Keep the byte cutoff through appends, equal timestamps and chunk boundaries", async () => {
+            archive.append(samples(8000), 8999, "chart");
+            let page = await query({ variables: ["n"], maxPoints: 500 });
+            archive.append(samples(8001), 8999, "chart");
+            await archive.flush();
+            const rows = [];
+            while (true) {
+                rows.push(...page.points.map((row) => row[1]));
+                if (!page.nextCursor) break;
+                page = await query({ cursor: page.nextCursor, maxPoints: 700 });
+            }
+            assert.deepEqual(
+                rows,
+                Array.from({ length: 8001 }, (_, i) => i)
+            );
+            assert.equal((await query({ variables: ["n"], summaryOnly: true })).rows, 8002);
+        });
+        await scenario("Publish a bounded export locally and reject paths outside the workspace", async () => {
+            const csv = routes["variables.exportCsv"];
+            const result = await csv({ outputPath: "sub/out.csv", variables: ["n"] });
+            assert.equal(result.csv, undefined);
+            assert.equal(fs.statSync(result.output).size, result.bytes);
+            assert.equal(result.rowCount, 8002);
+            assert.equal((await csv({ boundedInline: true })).csvOmitted, true);
+            await assert.rejects(csv({ outputPath: "../out.csv" }), { code: "PATH_OUTSIDE_WORKSPACE" });
+            await assert.rejects(csv({ outputPath: "secret.json" }), { code: "EXPORT_PATH_INVALID" });
+        });
+        await scenario("Read an archive-only capture without a panel and invalidate a cursor on clear", async () => {
+            host._focusedLivePanel = () => null;
+            host._sampling.agentChart = { watchKey: "chart", archiveOnly: true };
+            const first = await query({ variables: ["n"], maxPoints: 1 });
+            assert.ok(first.nextCursor);
+            host._sampling.agentChart = null;
+            host._livePanels.clear();
+            host._debugSamplingScope = () => "chart";
+            assert.equal((await query({ variables: ["n"], summaryOnly: true })).rows, 8002);
+            host._sampling.agentChart = { watchKey: "chart", archiveOnly: true };
+            archive.clear("chart");
+            await assert.rejects(query({ cursor: first.nextCursor }), { code: "HISTORY_CURSOR_STALE" });
+        });
+    } finally {
+        await worker.dispose();
+        await archive.dispose();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+})().catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+});

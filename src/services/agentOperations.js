@@ -1,7 +1,11 @@
 "use strict";
 const elfSymbols = require("../elfSymbols");
+const fs = require("node:fs");
+const path = require("node:path");
+const { workspaceOutputPath } = require("../fileIdentity");
 const validation = require("../validation");
 const agentPlans = require("./agentPlans");
+const { newSummary, addValue } = require("./agentHistory");
 const { selectPausedDebugReadSession } = require("./liveWatchService");
 const { CACHE_KEYS } = require("../cacheKeys");
 const { SYSTEM_CLOCK } = require("../samplingClock");
@@ -43,7 +47,7 @@ class AgentOperations {
     get readRunning() {
         return this.host._probeCoordinator?.isActive("agentRead") ?? false;
     }
-    executeCubeMx(params) {
+    executeCubeMx(params, context) {
         return this._vscode.window.withProgress(
             {
                 location: this._vscode.ProgressLocation.Notification,
@@ -52,6 +56,7 @@ class AgentOperations {
             },
             async (progress, token) => {
                 const controller = new AbortController();
+                const off = context?.onAbort?.(() => controller.abort());
                 const subscription = token.onCancellationRequested(() => controller.abort());
                 progress.report({ message: this.host._t("cubemx.generating") });
                 try {
@@ -59,6 +64,7 @@ class AgentOperations {
                         progress.report({ message: this.host._t("cubemx." + stage) })
                     );
                 } finally {
+                    off?.();
                     subscription.dispose();
                 }
             }
@@ -84,6 +90,60 @@ class AgentOperations {
         }
         return this.host._configurationSnapshot();
     }
+    buildStatus() {
+        const { isBuildRunning, isBuildBeforeFlashEnabled } = require("./preFlashBuild");
+        return { running: isBuildRunning(this.host), buildBeforeFlash: isBuildBeforeFlashEnabled(this._vscode) };
+    }
+    async buildProject({ preset }, context, checkSelection = undefined) {
+        if (preset !== undefined && (typeof preset !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(preset)))
+            throw Object.assign(new Error("Invalid CMake preset"), { code: "INVALID_PARAMS" });
+        const { runPreFlashBuild } = require("./preFlashBuild");
+        const { workspace, window } = this._vscode;
+        const project = () => {
+            const root = workspace.workspaceFolders?.[0]?.uri.fsPath;
+            if (!root || workspace.workspaceFolders.length !== 1 || workspace.isTrusted !== true)
+                throw Object.assign(new Error("Build needs one trusted workspace folder"), {
+                    code: "BUILD_WORKSPACE_REQUIRED"
+                });
+            const elfPath = this.host._configurationStore.snapshot().elf || "";
+            if (elfPath) {
+                const expected = workspaceOutputPath(root, path.relative(root, elfPath), "elf");
+                if (fs.existsSync(expected) && fs.realpathSync(expected) !== expected)
+                    throw Object.assign(new Error("Select a project ELF"), { code: "PATH_OUTSIDE_WORKSPACE" });
+            }
+            return { root, elfPath };
+        };
+        const initial = project();
+        const approve = this.host._t("agent.buildApprove");
+        const answer = await window.showWarningMessage(
+            this.host._t("agent.buildPrompt"),
+            {
+                modal: true,
+                detail: preset
+                    ? initial.root + "\ncmake --preset " + preset + "\ncmake --build --preset " + preset
+                    : initial.root
+            },
+            approve
+        );
+        if (!approve || answer !== approve || context?.aborted)
+            throw Object.assign(new Error("Build cancelled"), { code: "BUILD_CANCELLED" });
+        const assertCurrent = () => {
+            checkSelection?.();
+            if (context?.aborted) throw Object.assign(new Error("Build cancelled"), { code: "BUILD_CANCELLED" });
+            const current = project();
+            if (initial.root !== current.root || initial.elfPath !== current.elfPath)
+                throw Object.assign(new Error("Project changed"), { code: "CONTEXT_STALE" });
+        };
+        assertCurrent();
+        return runPreFlashBuild({
+            host: this.host,
+            vscode: this._vscode,
+            elfPath: initial.elfPath,
+            context,
+            preset,
+            assertCurrent
+        });
+    }
     async discoverProject() {
         const activeBackend = this._router().activeBackend();
         if (typeof activeBackend?.facets?.discovery?.discoverProject === "function") {
@@ -91,9 +151,40 @@ class AgentOperations {
         }
         throw backendError("BACKEND_UNSUPPORTED", `Backend ${activeBackend.id} does not support project discovery`);
     }
+    historyEntry(panelId, allowEmpty = false) {
+        if (panelId === undefined && !this.host._focusedLivePanel()) {
+            if (this.host._sampling?.agentChart) return this.host._sampling.agentChart;
+            const watchKey = CACHE_KEYS.watchList;
+            if (
+                !this.host._livePanels?.size &&
+                (allowEmpty || this.host._samplingArchive?.status(this.host._debugSamplingScope(watchKey)).rows)
+            )
+                return { watchKey, archiveOnly: true };
+        }
+        return this.livePanel(panelId, true);
+    }
+    async queryHistory(params, context) {
+        const entry = this.historyEntry(params.panelId, true);
+        const scope = this.host._debugSamplingScope(entry.watchKey);
+        const revision = entry.historyRevision || 0;
+        const value = await this.host._samplingArchive.readHistory(
+            scope,
+            params,
+            this.clock.now(),
+            (query) => this.host._chartHistory.request("agentHistory", [query]),
+            context
+        );
+        if (
+            entry.disposed ||
+            scope !== this.host._debugSamplingScope(entry.watchKey) ||
+            revision !== (entry.historyRevision || 0)
+        )
+            throw Object.assign(new Error("Chart changed during query"), { code: "HISTORY_CURSOR_STALE" });
+        return { panelId: entry.panelId, historyRevision: revision, ...value };
+    }
     async exportCsv(params) {
         const panelId = params.panelId === undefined ? undefined : Number(params.panelId);
-        const entry = this.livePanel(panelId, true);
+        const entry = this.historyEntry(panelId);
         const names = Array.isArray(params.variables)
             ? Array.from(new Set(params.variables.map((value) => String(value || "").trim()).filter(Boolean)))
             : [];
@@ -125,12 +216,42 @@ class AgentOperations {
                 details: { missing }
             });
         }
-        const result = await this.host._samplingArchive.readCsv({
-            scope,
-            names: [...new Set(selected)],
-            fromMs: from,
-            toMs: to
-        });
+        const request = { scope, names: [...new Set(selected)], fromMs: from, toMs: to };
+        const archive = this.host._samplingArchive;
+        let result;
+        let output;
+        if (params.outputPath !== undefined) {
+            const workspace = this._vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+            if (!workspace || typeof params.outputPath !== "string" || !/\.csv$/i.test(params.outputPath))
+                throw Object.assign(new Error("Choose a workspace-relative .csv file"), {
+                    code: "EXPORT_PATH_INVALID"
+                });
+            output = workspaceOutputPath(workspace, params.outputPath);
+            const revision = entry.historyRevision;
+            await fs.promises.mkdir(path.dirname(output), { recursive: true });
+            const check = () => {
+                if (
+                    this._vscode.workspace.isTrusted === false ||
+                    this._vscode.workspace.workspaceFolders?.[0]?.uri.fsPath !== workspace ||
+                    workspaceOutputPath(workspace, params.outputPath) !== output ||
+                    entry.disposed ||
+                    entry.historyRevision !== revision ||
+                    this.host._debugSamplingScope(entry.watchKey) !== scope
+                )
+                    throw Object.assign(new Error("Export context changed"), { code: "CSV_EXPORT_CANCELLED" });
+            };
+            check();
+            result = await archive.exportCsv({
+                ...request,
+                outputPath: output,
+                maxOutputBytes: 64 * 1024 * 1024,
+                beforePublish(rows) {
+                    check();
+                    if (!rows)
+                        throw Object.assign(new Error("No chart samples in this range"), { code: "CSV_EXPORT_EMPTY" });
+                }
+            });
+        } else result = await archive.readCsv({ ...request, inlineBytes: params.boundedInline ? 32768 : undefined });
         return {
             panelId: entry.panelId,
             names: [...new Set(selected)],
@@ -140,8 +261,16 @@ class AgentOperations {
             rowCount: result.rows,
             // The archive stops recording once it hits its size cap while the chart keeps drawing, so
             // an Agent must be told the CSV covers less than the session it asked about.
-            historyTruncated: result.limitReached === true,
-            csv: result.csv
+            historyTruncated: result.limitReached === true || archive.limitReached === true,
+            ...(output
+                ? { output, bytes: result.bytes }
+                : result.csvOmitted
+                  ? {
+                        csvOmitted: true,
+                        bytes: result.bytes,
+                        nextStep: "Use outputPath or chart_history_query for a bounded page."
+                    }
+                  : { csv: result.csv })
         };
     }
     livePanel(panelId, required = false) {
@@ -176,11 +305,13 @@ class AgentOperations {
         };
     }
     historyStatus(params) {
-        const entry = this.livePanel(params.panelId, true);
+        const entry = this.historyEntry(params.panelId, true);
+        const status = this.host._historyFeed.archiveStatus(entry);
         return {
             panelId: entry.panelId,
             historyRevision: entry.historyRevision || 0,
-            ...this.host._historyFeed.archiveStatus(entry)
+            hasHistory: status.rows > 0,
+            ...status
         };
     }
     async clearHistory(params) {
@@ -280,6 +411,33 @@ class AgentOperations {
             await removeFrom(chartKey, "chart");
         }
         return results;
+    }
+    describeVariable(params) {
+        return require("./agentSymbolList").describeVariable(this.host, params);
+    }
+    async chartFft({ panelId, variables, from, to }) {
+        if (
+            !Array.isArray(variables) ||
+            !variables.length ||
+            variables.length > 8 ||
+            variables.some((v) => typeof v !== "string" || !v.trim() || v.length > 512) ||
+            !Number.isFinite(from) ||
+            !Number.isFinite(to) ||
+            from >= to
+        )
+            throw Object.assign(new Error("Select 1..8 series and a time range"), { code: "INVALID_PARAMS" });
+        const entry = this.livePanel(panelId, true);
+        const scope = this.host._debugSamplingScope(entry.watchKey);
+        const revision = entry.historyRevision;
+        this.host._historyFeed.flushAppend(entry);
+        const result = await this.host._chartHistory.request("agentFft", [scope, variables, { min: from, max: to }]);
+        if (
+            entry.disposed ||
+            scope !== this.host._debugSamplingScope(entry.watchKey) ||
+            revision !== entry.historyRevision
+        )
+            throw Object.assign(new Error("Chart changed during FFT"), { code: "HISTORY_CURSOR_STALE" });
+        return { panelId: entry.panelId, ...result };
     }
     listVariables(params) {
         return listSymbols(this.host.readElfSymbols(), params || {});
@@ -470,6 +628,9 @@ class AgentOperations {
                 if (temporary && syncStatus)
                     this._postSampling(true, "live.agentSampling", { current: 0, total: count });
                 const result = [];
+                const summary = count > 1 && params.summaryOnly === true ? new Map() : null;
+                let completed = 0,
+                    lastTimestamp = null;
                 const effectiveIntervalMs = intervalMs;
                 const run = { temporary, cancelled: false, wake: null };
                 (this._sampleRuns ??= new Set()).add(run);
@@ -485,13 +646,21 @@ class AgentOperations {
                                 code: "AGENT_READ_CANCELLED"
                             });
                         const sampleStart = this.clock.monotonicMs();
-                        result.push(
-                            agentPlans.decodeSample(
-                                plan,
-                                await session.readOnce(this.host._sampling.runtimeReadRanges(readItems, elfResult)),
-                                compositePlan
-                            )
+                        const sample = agentPlans.decodeSample(
+                            plan,
+                            await session.readOnce(this.host._sampling.runtimeReadRanges(readItems, elfResult)),
+                            compositePlan
                         );
+                        completed++;
+                        lastTimestamp = sample.timestamp;
+                        if (summary) {
+                            for (const [name, entry] of Object.entries(sample.values)) {
+                                if (!summary.has(name)) summary.set(name, newSummary());
+                                const stats = summary.get(name);
+                                if (entry.type === "composite") stats.nonNumeric++;
+                                else addValue(stats, entry.value);
+                            }
+                        } else result.push(sample);
                         if (temporary && syncStatus)
                             this._postSampling(true, "live.agentSampling", { current: index + 1, total: count });
                         // The interval runs from sample start to sample start, so read time does not stretch it.
@@ -504,11 +673,11 @@ class AgentOperations {
                 } catch (error) {
                     error.details = {
                         ...error.details,
-                        completedSamples: result.length,
+                        completedSamples: completed,
                         requestedSamples: count,
                         intervalMs,
                         source,
-                        lastSampleTimestamp: result.at(-1)?.timestamp ?? null
+                        lastSampleTimestamp: lastTimestamp
                     };
                     throw error;
                 } finally {
@@ -519,7 +688,9 @@ class AgentOperations {
                     source,
                     elf: elfResult.elf,
                     ...this.host._writes.firmwareConsistency(elfResult),
-                    samples: result,
+                    ...(summary
+                        ? { summary: Object.fromEntries(summary), completedSamples: completed, lastTimestamp }
+                        : { samples: result }),
                     ...(variableErrors.length ? { partial: true, variableErrors } : {})
                 };
             },

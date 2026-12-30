@@ -145,6 +145,86 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
             await fs.writeFile(path.join(output, "main.c"), "baud=" + values["USART2.BaudRate"] + ";\n");
             return { log: "generated" };
         };
+        const generateDemo = async (tool, dir, name) => {
+            await fs.mkdir(path.join(dir, "Core/Src"), { recursive: true });
+            await fs.writeFile(path.join(dir, "Core/Src/main.c"), "int main(void){return 0;}");
+            return fakeRun(tool, dir, name);
+        };
+        await scenario("Generate a classic CMake project in an approved empty directory without IDE", async () => {
+            const directory = path.join(root, "empty");
+            await fs.mkdir(directory);
+            const initialize = require("../src/mcp/projectBootstrap").projectInitializer({
+                platform: "win32",
+                installation: async () => tool,
+                run: generateDemo
+            });
+            const env = { EMBERPROBE_CUBEMX_PATH: tool.executable };
+            const args = { directory, name: "demo", content };
+            await assert.rejects(
+                initialize(args, env, async () => null, {}),
+                { code: "PROJECT_APPROVAL_REQUIRED" }
+            );
+            assert.deepEqual(await fs.readdir(directory), []);
+            const result = await initialize(
+                args,
+                env,
+                async (plan) => {
+                    assert.ok(plan.question.includes(JSON.stringify(directory)));
+                    assert.equal(plan.ioc.sha256, hash(content));
+                    return { confirmationId: "approved" };
+                },
+                {}
+            );
+            assert.equal(result.generated, true);
+            assert.equal(await fs.readFile(path.join(directory, "main.c"), "utf8"), "baud=9600;\n");
+        });
+        await scenario(
+            "Failed CMake keeps generated sources. A replaced folder cannot proceed to build or editor",
+            async () => {
+                const env = {
+                    EMBERPROBE_CUBEMX_PATH: tool.executable,
+                    EMBERPROBE_CMAKE_PATH: process.execPath,
+                    EMBERPROBE_EDITOR_PATH: process.execPath
+                };
+                for (const replace of [false, true]) {
+                    const directory = path.join(root, replace ? "moved" : "failed");
+                    const args = { directory, name: "demo", content, buildPreset: "Debug", openEditor: true };
+                    const commands = [];
+                    const initialize = require("../src/mcp/projectBootstrap").projectInitializer({
+                        platform: "win32",
+                        installation: async () => tool,
+                        run: generateDemo,
+                        launchEditor: () => assert.fail("must not open editor"),
+                        cmakeSpawn(exe, argv) {
+                            commands.push(argv);
+                            const child = new EventEmitter();
+                            if (replace) {
+                                require("fs").renameSync(directory, directory + "-old");
+                                require("fs").mkdirSync(directory);
+                            }
+                            setImmediate(() => child.emit("close", replace ? 0 : 1));
+                            return child;
+                        }
+                    });
+                    await assert.rejects(
+                        initialize(args, { ...env, EMBERPROBE_PROJECTS_ROOT: root }, async () => null, {}),
+                        { code: "PROJECT_APPROVAL_REQUIRED" }
+                    );
+                    const action = initialize(args, env, async () => ({ confirmationId: "once" }), {});
+                    if (replace) await assert.rejects(action, { code: "CONTEXT_STALE" });
+                    else {
+                        const failed = await action;
+                        assert.equal(failed.generated, true);
+                        assert.equal(failed.compiled, false);
+                        assert.equal(failed.build.error, "flash.buildFailed");
+                        assert.equal(failed.editor, undefined);
+                        assert.match(failed.nextStep, /project_build/);
+                        assert.equal(await fs.readFile(path.join(directory, "demo.ioc"), "utf8"), content);
+                    }
+                    assert.deepEqual(commands, [["--preset", "Debug"]]);
+                }
+            }
+        );
         const service = new CubeMxService({
             platform: "win32",
             storage,
@@ -533,6 +613,58 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                 return child;
             };
         assert((await runCubeMx(tool, runnerDir, "demo.ioc", { spawn: spawn("ok") })).log.includes("successfully"));
+        await scenario(
+            "Classic MCU initialization saves a private IOC and checks its identity before generation",
+            async () => {
+                const directory = path.join(root, "new-from-mcu");
+                const args = { directory, name: "demo", mcu: "STM32F407VGTx" };
+                const env = { EMBERPROBE_CUBEMX_PATH: tool.executable };
+                let runs = 0;
+                let saved = content.replace("STM32F407VGTx", "STM32F407ZGTx");
+                const initialize = require("../src/mcp/projectBootstrap").projectInitializer({
+                    platform: "win32",
+                    installation: async () => tool,
+                    spawn(exe, argv, options) {
+                        const file = argv.at(-1);
+                        const ioc = path.join(path.dirname(file), "demo.ioc");
+                        assert.deepEqual(require("fs").readFileSync(file, "utf8").split("\n"), [
+                            "load STM32F407VGTx",
+                            "project name demo",
+                            "project toolchain CMake",
+                            'config save "' + ioc + '"',
+                            "exit",
+                            ""
+                        ]);
+                        require("fs").writeFileSync(ioc, saved, { flag: "wx" });
+                        runs++;
+                        return spawn("ok", "OK")(exe, argv, options);
+                    },
+                    run: generateDemo
+                });
+                const approve = async (plan) => {
+                    assert.equal(plan.target, args.mcu);
+                    return { confirmationId: "once" };
+                };
+                await assert.rejects(initialize({ ...args, mcu: "STM32F407VGTx\nexit" }, env, approve, {}), {
+                    code: "PROJECT_INIT_INVALID"
+                });
+                await assert.rejects(initialize({ ...args, content }, env, approve, {}), {
+                    code: "PROJECT_INIT_INVALID"
+                });
+                await assert.rejects(
+                    initialize(args, env, async () => null, {}),
+                    { code: "PROJECT_APPROVAL_REQUIRED" }
+                );
+                assert.equal(runs, 0);
+                await assert.rejects(initialize(args, env, approve, {}), { code: "CUBEMX_IOC_INVALID" });
+                await assert.rejects(fs.stat(directory), { code: "ENOENT" });
+                saved = content;
+                const created = await initialize(args, env, approve, {});
+                assert.equal(created.generated, true);
+                assert.equal(await fs.readFile(path.join(directory, "demo.ioc"), "utf8"), content);
+                assert.equal(runs, 2);
+            }
+        );
         const scriptPath = path.join(runnerDir, ".emberprobe-cubemx-script.txt");
         await assert.rejects(fs.stat(scriptPath), { code: "ENOENT" }, "generation must await script cleanup");
         for (const errorFirst of [true, false]) {

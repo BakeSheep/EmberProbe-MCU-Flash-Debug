@@ -177,6 +177,8 @@ function startServer(reply = (method) => ({ method })) {
                     error.details.registryEntries === 1 &&
                     error.details.searchedFrom === nested
             );
+            writeEntry(registry, { workspaceFolders: [path.dirname(project)] });
+            assert.throws(() => locator.resolveWorkspace([nested]), { code: "BRIDGE_UNAVAILABLE" });
             // A running instance wins over a disabled marker for the same folder
             const live = writeEntry(otherRegistry, { workspaceFolders: [project] });
             assert.strictEqual(locator.locate(nested).instanceId, live.instanceId);

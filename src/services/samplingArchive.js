@@ -614,6 +614,17 @@ class SamplingArchive {
         return this.exportPromise;
     }
 
+    async readHistory(scope, params, now, run, context) {
+        if (this.reclaiming) await this.reclaiming.catch(() => {});
+        const task = require("./agentHistory").readHistory(this, scope, params, now, run, context);
+        this.activeReads.add(task);
+        try {
+            return await task;
+        } finally {
+            this.activeReads.delete(task);
+        }
+    }
+
     readCsv(request) {
         if (this.closed) return Promise.reject(codedError("SAMPLING_ARCHIVE_CLOSED", "Sampling history is closed"));
         const task = this._readCsv(request).finally(() => this.activeReads.delete(task));
@@ -629,6 +640,8 @@ class SamplingArchive {
             // just because the user happens to be exporting. flush() is reentrant, so this is safe.
             const result = await this._exportCsv({ ...request, outputPath, maxOutputBytes: AGENT_CSV_MAX_BYTES });
             if (!result.valueRows) throw codedError("CSV_EXPORT_EMPTY", "The selected range has no chart samples");
+            if (request.inlineBytes && result.bytes > request.inlineBytes)
+                return { ...result, csvOmitted: true, limitReached: this.limitReached };
             return { ...result, csv: await fsp.readFile(outputPath, "utf8"), limitReached: this.limitReached };
         } finally {
             await fsp.rm(outputPath, { force: true }).catch(() => {});
@@ -768,9 +781,11 @@ class SamplingArchive {
             await output.datasync();
             await output.close();
             output = null;
+            request.beforePublish?.(valueRows);
             await fsp.rename(temporaryPath, targetPath);
             return {
                 outputPath: targetPath,
+                bytes: outputBytes,
                 rows: rowCount,
                 valueRows,
                 seriesCount: names.length,

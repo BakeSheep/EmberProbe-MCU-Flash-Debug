@@ -45,7 +45,7 @@ const validator = new AjvJsonSchemaValidator();
         for (const tool of tools.TOOLS) {
             const hints = tools.annotations(tool);
             assert.strictEqual(hints.openWorldHint, tool.name === "svd_download");
-            if (tool.methods.every((method) => READ_ONLY_METHODS.has(method)))
+            if (!tool.mutates && tool.methods.every((method) => READ_ONLY_METHODS.has(method)))
                 assert.strictEqual(hints.readOnlyHint, true, `${tool.name} only uses retry-safe methods`);
             if (hints.readOnlyHint)
                 assert.ok(
@@ -56,6 +56,8 @@ const validator = new AjvJsonSchemaValidator();
                 assert.strictEqual(hints.readOnlyHint, false, `${tool.name} cannot be read-only`);
         }
         const byName = Object.fromEntries(tools.TOOLS.map((tool) => [tool.name, tools.annotations(tool)]));
+        assert.equal(byName.project_initialize.readOnlyHint, false);
+        assert.equal(byName.project_initialize.idempotentHint, false);
         assert.strictEqual(byName.chip_read.readOnlyHint, true);
         assert.strictEqual(byName.chip_read.idempotentHint, false, "hardware reads are not retry-safe");
         assert.strictEqual(byName.permission_get.readOnlyHint, true);
@@ -155,6 +157,10 @@ const validator = new AjvJsonSchemaValidator();
         assert.strictEqual(tool("rtt_control").hardware, true);
         assert.strictEqual(tools.annotations(tool("rtt_control")).readOnlyHint, false);
         assert.deepStrictEqual(tool("rtt_status").request(), { method: "rtt.status" });
+        assert.doesNotThrow(() =>
+            JSON.parse(results.text(Object.fromEntries(Array.from({ length: 5000 }, (_, i) => ["value" + i, i]))))
+        );
+        assert.strictEqual(tool("rtt_read").request({ encoding: "base64", maxBytes: 65536 }).params.maxBytes, 40960);
         const params = { channel: 3, generation: 7, cursor: 12, maxBytes: 64, encoding: "base64" };
         assert.deepStrictEqual(tool("rtt_read").request(params), { method: "rtt.read", params });
         for (const action of ["start", "stop"])
@@ -394,7 +400,7 @@ const validator = new AjvJsonSchemaValidator();
         const first = tool("cubemx_execute").request({});
         assert.ok(first.params.requestId, "generation calls carry an idempotency key");
         assert.strictEqual(tool("cubemx_execute").request({ requestId: "r1" }).params.requestId, "r1");
-        assert.deepStrictEqual(tool("cubemx_execute").cancel({}), { method: "cubemx.cancel", params: {} });
+        assert.strictEqual(tool("cubemx_execute").cancel, undefined);
     });
 
     await scenario("Map the debugger, target and watch-list tools to their Bridge requests", () => {
@@ -467,6 +473,7 @@ const validator = new AjvJsonSchemaValidator();
             assert.deepStrictEqual(written, { ...metadata, output, bytes: 11 });
             assert.strictEqual(fs.readFileSync(output, "utf8"), small.csv);
 
+            assert.ok(csvTool.result({ csv: "温度".repeat(10000) }).csvOmitted);
             const large = { ...metadata, csv: "x\n".repeat(20000) };
             const omitted = csvTool.result(large, {}, context);
             assert.strictEqual(omitted.csv, undefined, "a large export never goes inline");

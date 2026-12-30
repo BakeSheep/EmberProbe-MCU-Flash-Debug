@@ -486,7 +486,24 @@ function run(port, options = {}) {
     async function handle({ id, method, args = [] }) {
         try {
             let result;
-            if (method === "fft")
+            if (method === "agentHistory") result = await require("./services/agentHistory").scanHistory(args[0]);
+            else if (method === "agentFft") {
+                const raw = await fft(store, processor, args[0], args[1], args[2], {}, undefined, undefined, undefined);
+                result = {
+                    series: raw.series.map(
+                        ({ name, status, peaks, df, sampleRateHz, fftSize, gapCount, truncated }) => ({
+                            name,
+                            status,
+                            peaks,
+                            df,
+                            sampleRateHz,
+                            fftSize,
+                            gapCount,
+                            truncated
+                        })
+                    )
+                };
+            } else if (method === "fft")
                 result = await fft(
                     store,
                     processor,

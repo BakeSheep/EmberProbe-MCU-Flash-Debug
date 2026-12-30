@@ -17,6 +17,14 @@ const {
     McpError
 } = require("@modelcontextprotocol/sdk/types.js");
 const { AjvJsonSchemaValidator } = require("@modelcontextprotocol/sdk/validation/ajv-provider.js");
+const { randomUUID } = require("node:crypto");
+const {
+    canonicalPath,
+    resolveWorkspace,
+    availableWorkspaces,
+    refreshWorkspace,
+    locate
+} = require("../agent/bridgeLocator");
 const { callVia } = require("../agent/client");
 const flashCommon = require("../hardware/flashCommon");
 const tools = require("./tools");
@@ -25,16 +33,14 @@ const confirm = require("./confirm");
 const prompts = require("./prompts");
 
 const INSTRUCTIONS = [
-    "EmberProbe drives a real MCU through the EmberProbe VS Code extension. Rules for every tool:",
-    "- Never guess the MCU target, probe, ELF or probe serial. Ask the user or report what is missing.",
-    "- Use project_discover to preview project candidates and probe_list to find device IDs. Use probe_scan_targets when the user wants to identify connected targets.",
-    "- Sensitive tools (flash_program, flash_verify, variables_write, peripherals_write, rtt_write, cubemx_execute, cubemx_start) need the user's approval of the returned plan. Approval must come from the user, never from you. Use remember only when the user chose the workspace option.",
-    "- For sensitive config_set settings, have the user review and approve the change in the VS Code window.",
-    "- After a timeout or an unknown result, query the matching status tool (sampling_status, chart_history_status, debug_status, rtt_status, variables_read, config_get, cubemx_status, svd_list, memory_source_get) before deciding; never resend a state-changing call automatically.",
-    "- The probe has a single owner. Stop sampling or debugging before flashing; PROBE_BUSY means wait or ask.",
-    "- Check config_get for the active backend (OpenOCD, probe-rs, XR-DAP) and its capability matrix.",
-    "- Do not bypass these tools by running OpenOCD, probe-rs, GDB or CubeMX yourself.",
-    "- On failure read error.code, retryable and details; the suggested actions are more specific than guesses."
+    "EmberProbe controls real MCU hardware. Never guess a project, probe, serial, target or ELF.",
+    "Outside the project use workspace_list then context_get(workspaceId). Pass contextId on later calls. Refresh after target or session changes.",
+    "For a new project use standalone project_initialize with user approval. Bind the opened IDE before hardware calls.",
+    "Use project_discover, config_get (backend capabilities), probe_list and, when requested, probe_scan_targets.",
+    "Prefer chart_history_query for existing samples. Batch variable and peripheral reads.",
+    "Show plans for flash_program, flash_verify, variables_write, peripherals_write, rtt_write, cubemx_execute and cubemx_start. Only the user can approve. Set remember only on explicit workspace approval. Sensitive config_set needs host approval.",
+    "After timeout or unknown results check the relevant status (sampling_status, debug_status, rtt_status, cubemx_status, config_get) or readback. Never automatically repeat changes.",
+    "The probe has one owner. On PROBE_BUSY wait or ask. Never bypass these tools with direct OpenOCD, probe-rs, GDB or CubeMX commands."
 ].join("\n");
 
 function readVersion() {
@@ -73,6 +79,15 @@ function createServer(options = {}) {
         { capabilities: { tools: {}, prompts: {} }, instructions: INSTRUCTIONS }
     );
     let roots = null;
+    const bindings = new Map();
+    const initialize = require("./projectBootstrap").projectInitializer();
+    const projects = new Map();
+    function bind(located, selection = undefined) {
+        const key = randomUUID();
+        if (bindings.size >= 256) bindings.delete(bindings.keys().next().value);
+        bindings.set(key, { located, selection });
+        return key;
+    }
 
     function channel() {
         const client = server.getClientVersion();
@@ -84,18 +99,18 @@ function createServer(options = {}) {
         };
     }
 
-    // Workspace lookup: EMBERPROBE_WORKSPACE > MCP roots (first file: root) > cwd.
+    // Workspace lookup: EMBERPROBE_WORKSPACE > MCP roots (all file roots) > cwd.
     async function workspace() {
-        if (env.EMBERPROBE_WORKSPACE) return env.EMBERPROBE_WORKSPACE;
+        if (env.EMBERPROBE_WORKSPACE) return [env.EMBERPROBE_WORKSPACE];
         if (server.getClientCapabilities()?.roots) {
             roots ||= server
                 .listRoots()
                 .then((value) => value.roots.map((root) => rootPath(root.uri)).filter(Boolean))
                 .catch(() => []);
             const list = await roots;
-            if (list.length) return list[0];
+            if (list.length) return list;
         }
-        return options.cwd || process.cwd();
+        return [options.cwd || process.cwd()];
     }
     server.setNotificationHandler(RootsListChangedNotificationSchema, () => {
         roots = null;
@@ -138,21 +153,39 @@ function createServer(options = {}) {
         return execute(approval);
     }
 
-    async function runFlash(tool, args, call, target, extra) {
-        const program = tool.operation === "flash.execute";
-        const plan = await flashCommon.preflight(
-            {
-                workspace: target,
-                program,
-                elf: args.elf,
-                target: args.target,
-                probe: args.probe,
-                transport: args.transport,
-                "probe-serial": args.probeSerial,
-                "adapter-speed-khz": args.adapterSpeedKhz
-            },
-            { call: (_workspace, method, params, timeoutMs) => call(method, params, timeoutMs) }
-        );
+    async function runFlash(tool, args, call, target, extra, binding) {
+        const program = tool.operation !== "flash.verify";
+        const options = {
+            workspace: target,
+            program,
+            elf: args.elf,
+            target: args.target,
+            probe: args.probe,
+            transport: args.transport,
+            "probe-serial": args.probeSerial,
+            "adapter-speed-khz": args.adapterSpeedKhz
+        };
+        // Only the chat round trip within the same bound context can reuse a preflight.
+        // The host still validates the one-use approval, ELF digest, target and physical probe on execute.
+        const pending = binding?.pendingFlash;
+        let plan;
+        if (pending && args.confirmationId === pending.id) {
+            delete binding.pendingFlash;
+            if (
+                pending.operation !== tool.operation ||
+                pending.options !== JSON.stringify(options) ||
+                pending.expires <= Date.now()
+            )
+                throw Object.assign(new Error("Flash inputs changed or approval expired"), {
+                    code: "FLASH_CONFIRMATION_INVALID"
+                });
+            plan = pending.plan;
+        } else
+            plan = await flashCommon.preflight(options, {
+                call: (_workspace, method, params, timeoutMs) => call(method, params, timeoutMs)
+            });
+
+        if (tool.operation === "flash.plan") return results.success(plan);
         // Preflight not ready: report diagnostics and notes directly without asking for confirmation.
         if (!plan.ready) return results.rejected({ ok: false, type: "preflight", ...plan });
         if (!fs.existsSync(plan.elf) || !flashCommon.safeFlashPlan(plan))
@@ -183,37 +216,119 @@ function createServer(options = {}) {
             });
         if (!authorization?.confirmationRequired) return results.success({ preflight: plan, authorization });
         const approval = await approve({ ...identity, ...authorization }, extra);
-        if (!approval) return results.success(confirm.pending({ preflight: plan, ...authorization }));
+        if (!approval) {
+            if (binding?.selection && authorization.confirmationId)
+                binding.pendingFlash = {
+                    id: authorization.confirmationId,
+                    operation: tool.operation,
+                    options: JSON.stringify(options),
+                    plan,
+                    expires: Math.min(Date.now() + 300000, Date.parse(authorization.expiresAt) || Infinity)
+                };
+            return results.success(confirm.pending({ preflight: plan, ...authorization }));
+        }
         return execute(program ? approval : { confirmationId: approval.confirmationId });
     }
 
-    async function run(tool, args, extra) {
-        const target = await workspace();
-        const via = channel();
-        const call = (method, params, timeoutMs) =>
-            bridgeCall(
-                via,
-                target,
-                method,
-                params,
-                timeoutMs,
-                ["config.set", "probe.scan.targets", "svd.download"].includes(method) ? extra.signal : undefined
-            );
-        const onAbort = () => {
-            const cancel = tool.cancel?.(args);
-            if (cancel) call(cancel.method, cancel.params || {}, 20000).catch(() => {});
-        };
-        extra.signal?.addEventListener("abort", onAbort, { once: true });
+    async function run(tool, input, extra) {
         try {
-            if (tool.kind === "flash") return await runFlash(tool, args, call, target, extra);
+            const { workspaceId, contextId, ...args } = input;
+            const via = channel();
+            const opts = { ...via, env: { ...process.env, ...env }, explicit: !!env.EMBERPROBE_WORKSPACE };
+            if (tool.name === "project_initialize") {
+                const value = await initialize(args, opts.env, approve, extra);
+                if (!value.generated) return results.success(value);
+                const id = randomUUID();
+                if (projects.size >= 32) projects.delete(projects.keys().next().value);
+                const { dev, ino } = fs.statSync(value.directory);
+                projects.set(id, { root: value.directory, dev, ino });
+                const result = { ...value, workspaceId: id };
+                return value.build?.error ? results.rejected(result) : results.success(result);
+            }
+            if (tool.name === "workspace_list") {
+                const workspaces = availableWorkspaces(opts)
+                    .slice(0, 64)
+                    .map((entry) => {
+                        const located = locate(entry.primaryWorkspace, {
+                            entries: [entry],
+                            instance: entry.instanceId
+                        });
+                        return {
+                            workspaceId: bind(located),
+                            name: path.basename(entry.primaryWorkspace),
+                            host: entry.hostApp,
+                            window: entry.instanceId.slice(0, 8)
+                        };
+                    });
+                return results.success({ workspaces });
+            }
+            let binding = bindings.get(contextId || workspaceId);
+            if (workspaceId && projects.has(workspaceId)) {
+                const { root, dev, ino } = projects.get(workspaceId);
+                const current = fs.lstatSync(root, { throwIfNoEntry: false });
+                if (!current?.isDirectory() || current.dev !== dev || current.ino !== ino)
+                    throw Object.assign(new Error("The generated directory changed. Select the project again."), {
+                        code: "CONTEXT_STALE"
+                    });
+                const matches = availableWorkspaces(opts).filter(
+                    (e) => canonicalPath(e.primaryWorkspace) === canonicalPath(root)
+                );
+                if (matches.length !== 1)
+                    throw Object.assign(
+                        new Error(
+                            "Open this exact project in a trusted IDE and enable Agent access. Do not repeat initialization."
+                        ),
+                        { code: matches.length ? "BRIDGE_AMBIGUOUS" : "BRIDGE_UNAVAILABLE" }
+                    );
+                binding = { located: locate(root, { entries: matches, instance: matches[0].instanceId }) };
+                projects.delete(workspaceId);
+                if (bindings.size >= 256) bindings.delete(bindings.keys().next().value);
+                bindings.set(workspaceId, binding);
+            }
+            if ((contextId || workspaceId) && (!binding || !!contextId !== !!binding.selection))
+                throw Object.assign(new Error("Select the project again with workspace_list and context_get"), {
+                    code: "CONTEXT_STALE"
+                });
+            const folders = binding ? [binding.located.primaryWorkspace] : await workspace();
+            const located = binding
+                ? refreshWorkspace(binding.located)
+                : options.call
+                  ? null
+                  : resolveWorkspace(folders, opts);
+            const target = located?.primaryWorkspace || folders[0];
+            const call = (method, params, timeoutMs) => {
+                extra.signal?.throwIfAborted();
+                return bridgeCall(
+                    { ...via, located },
+                    target,
+                    method,
+                    binding?.selection ? { ...params, _expectedSelection: binding.selection } : params,
+                    timeoutMs,
+                    [
+                        "project.build",
+                        "config.set",
+                        "probe.scan.targets",
+                        "svd.download",
+                        "chart.history.query",
+                        "variables.sample",
+                        "cubemx.execute"
+                    ].includes(method)
+                        ? extra.signal
+                        : undefined
+                );
+            };
+            if (tool.kind === "flash") return await runFlash(tool, args, call, target, extra, binding);
             if (tool.confirm) return await runConfirmable(tool, args, call, target, extra);
             const request = tool.request(args, { workspace: target });
             const value = await call(request.method, request.params || {}, request.timeoutMs);
+            if (tool.name === "context_get" && located) {
+                const { selection, ...data } = value;
+                if (!selection) throw Object.assign(new Error("Host cannot bind a context"), { code: "CONTEXT_STALE" });
+                return results.success({ ...data, workspace: target, contextId: bind(located, selection) });
+            }
             return results.success(tool.result ? tool.result(value, args, { workspace: target }) : value);
         } catch (error) {
             return results.failure(error, tool.methods.at(-1));
-        } finally {
-            extra.signal?.removeEventListener("abort", onAbort);
         }
     }
 

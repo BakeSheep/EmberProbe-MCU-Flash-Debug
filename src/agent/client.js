@@ -845,55 +845,7 @@ const DIAGNOSTICS = {
     ]
 };
 
-// Bridge methods by side effect: read-only methods may be retried once after a transport timeout if their preconditions
-// still hold. Any other (state-changing) method has an unknown result after a timeout: query the actual state and never
-// resend automatically. Unknown methods are treated as state-changing.
-const READ_ONLY_METHODS = new Set([
-    "cubemx.inspect",
-    "cubemx.query",
-    "config.get",
-    "probe.list",
-    "elf.analyze",
-    "memory.source.get",
-    "svd.list",
-    "debug.status",
-    "debug.inspect",
-    "rtos.status",
-    "rtos.snapshot",
-    "debug.breakpoints.list",
-    "peripherals.list",
-    "debug.evaluate",
-    "memory.read",
-    "variables.list",
-    "watch.list",
-    "chart.panels.list",
-    "chart.history.status"
-]);
-
-// Observation methods do not change the target, workspace or extension state, but may touch hardware or install a USB
-// driver the first time, so they are not in the retryable read-only set. MCP tools derive readOnlyHint from these two
-// sets.
-const OBSERVATION_METHODS = new Set([
-    ...READ_ONLY_METHODS,
-    "project.discover",
-    "openocd.check",
-    "probe.scan.targets",
-    "cubemx.detect",
-    "cubemx.status",
-    "chip.read",
-    "fault.read",
-    "variables.read",
-    "variables.sample",
-    "peripherals.read",
-    "sampling.status",
-    "rtt.status",
-    "rtt.read",
-    "rtt.input.permission",
-    "deployment.plan",
-    "flash.permission",
-    "variables.write.permission",
-    "cubemx.permission"
-]);
+const { READ_ONLY_METHODS, OBSERVATION_METHODS } = require("./methods");
 
 // These calls may perform a one-time USB driver installation before reading hardware.
 const DRIVER_SETUP_METHODS = new Set([
@@ -904,7 +856,6 @@ const DRIVER_SETUP_METHODS = new Set([
     "variables.read",
     "variables.sample",
     "variables.write",
-    "variables.exportCsv",
     "sampling.start",
     "rtt.start",
     "debug.start",
@@ -925,8 +876,9 @@ const STATUS_QUERY_FOR = {
     "peripherals.read": "probe.list",
     "variables.read": "probe.list",
     "variables.sample": "probe.list",
-    "variables.exportCsv": "probe.list",
-    "cubemx.execute": "cubemx.inspect",
+    "variables.exportCsv": "chart.history.status",
+    "cubemx.execute": "cubemx.status",
+    "cubemx.start": "cubemx.status",
     "config.set": "config.get",
     "probe.select": "probe.list",
     "probe.scan.targets": "probe.list",
@@ -1135,7 +1087,9 @@ async function callVia(channel, workspace, method, params, timeoutMs, signal) {
     for (;;) {
         let located;
         try {
-            located = locate(workspace, { exclude, instance: channel.instance, registryDir: channel.registryDir });
+            located =
+                channel.located ||
+                locate(workspace, { exclude, instance: channel.instance, registryDir: channel.registryDir });
         } catch (error) {
             if (refused && error.code === "BRIDGE_UNAVAILABLE" && !error.details?.bridgeDisabledFor) throw refused;
             throw error;
@@ -1146,7 +1100,12 @@ async function callVia(channel, workspace, method, params, timeoutMs, signal) {
                 return { ...result, bridge: { workspace: located.primaryWorkspace, notice: "BRIDGE_SECONDARY_ROOT" } };
             return result;
         } catch (error) {
-            if (error?.code === "ECONNREFUSED" && located.source === "registry" && !exclude.has(located.instanceId)) {
+            if (
+                error?.code === "ECONNREFUSED" &&
+                !channel.located &&
+                located.source === "registry" &&
+                !exclude.has(located.instanceId)
+            ) {
                 exclude.add(located.instanceId);
                 refused = error;
                 continue;

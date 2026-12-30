@@ -191,6 +191,63 @@ function createVscodeStub({
         );
     });
 
+    await scenario("Run two fixed CMake preset commands and recheck the project between stages", async () => {
+        const { vscode } = createVscodeStub({ workspaceFolders: [{ uri: { fsPath: process.cwd() } }] });
+        const { calls, spawnFn } = createFakeSpawn();
+        const args = { vscode, preset: "Debug", deps: { spawn: spawnFn } };
+        await runPreFlashBuild(args);
+        assert.deepStrictEqual(
+            calls.map((c) => c.args),
+            [
+                ["--preset", "Debug"],
+                ["--build", "--preset", "Debug"]
+            ]
+        );
+        assert.ok(calls.every((c) => c.command === "cmake" && c.options.shell === false));
+        let checks = 0;
+        await assert.rejects(
+            runPreFlashBuild({
+                ...args,
+                assertCurrent: () => {
+                    if (++checks === 2) throw new Error("changed");
+                }
+            }),
+            /changed/
+        );
+        assert.equal(calls.length, 3);
+        let detached = false;
+        const cancelled = runPreFlashBuild({
+            ...args,
+            context: {
+                onAbort(fn) {
+                    queueMicrotask(fn);
+                    return () => {
+                        detached = true;
+                    };
+                }
+            }
+        });
+        await assert.rejects(cancelled, { code: "flash.buildCancelled" });
+        assert.equal(detached, true);
+        assert.equal(calls.length, 4, "cancelled configure must not launch build");
+        const { AgentOperations } = require("../src/services/agentOperations");
+        const host = { _t: (key) => key, _configurationStore: { snapshot: () => ({}) } };
+        const ops = new AgentOperations(host, { vscode });
+        vscode.window = { showWarningMessage: async () => undefined };
+        await assert.rejects(ops.buildProject({}), { code: "BUILD_CANCELLED" });
+        await assert.rejects(ops.buildProject({ preset: "--foo" }), { code: "INVALID_PARAMS" });
+        vscode.window.showWarningMessage = async (_msg, opts, yes) => (opts.modal ? yes : null);
+        vscode.workspace.buildBeforeFlash = async () => 0;
+        await assert.rejects(
+            ops.buildProject({}, undefined, () => {
+                throw new Error("stale after prompt");
+            }),
+            /stale after prompt/
+        );
+        assert.equal((await ops.buildProject({})).code, 0);
+        vscode.workspace.isTrusted = false;
+        await assert.rejects(ops.buildProject({}), { code: "BUILD_WORKSPACE_REQUIRED" });
+    });
     await scenario("CLI fallback only builds in the most specific workspace containing the ELF", async () => {
         const parent = path.resolve("projects");
         const selected = path.join(parent, "device");

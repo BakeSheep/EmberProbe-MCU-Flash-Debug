@@ -241,6 +241,12 @@ function writeFixture() {
         const read = routes["rtt.read"]();
         assert.strictEqual(read.channel, 0);
         assert.strictEqual(read.text.length, 16384);
+        const batch = routes["rtt.read"]({
+            channels: [{ channel: 0, generation: read.generation, cursor: 5 }, { channel: 1 }]
+        });
+        assert.strictEqual(batch.channels[0].nextCursor, 4405);
+        assert.strictEqual(batch.channels[1].error.code, "RTT_UNKNOWN_CHANNEL");
+        assert.throws(() => routes["rtt.read"]({ channels: [{ channel: 0 }], cursor: 0 }), { code: "INVALID_PARAMS" });
         assert.strictEqual(read.nextCursor, 16384);
         assert.strictEqual(read.more, true);
         assert.strictEqual("data" in read, false);

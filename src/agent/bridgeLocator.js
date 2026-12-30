@@ -175,6 +175,7 @@ function fromRegistry(entry, source, matchedRoot) {
             workspace: primary
         },
         source,
+        registryFile: entry.registryFile,
         instanceId: entry.instanceId,
         hostApp: entry.hostApp || "",
         primaryWorkspace: primary,
@@ -211,7 +212,73 @@ function matchRegistry(entries, target, exclude) {
             bestLength = length;
         } else if (length === bestLength) best.push({ entry, matchedRoot });
     }
-    return { best, disabled: disabled && disabled.length >= bestLength ? disabled.entry : null };
+    return { best, disabled: disabled && disabled.length > bestLength ? disabled.entry : null };
+}
+
+// Resolve all client roots against one registry snapshot. Never silently pick another
+// project for a later step of a single operation (including approval and export).
+function availableWorkspaces(options) {
+    return readRegistry(registryDirs(options)).filter(
+        (e) =>
+            hasEndpoint(e) &&
+            (e.protocol ?? 1) >= MIN_BRIDGE_PROTOCOL &&
+            (e.minClientProtocol ?? 1) <= CLIENT_PROTOCOL &&
+            typeof e.primaryWorkspace === "string" &&
+            isAlive(e.pid) &&
+            e.primaryWorkspace &&
+            (!options.instance || options.instance === e.instanceId) &&
+            (!options.env.EMBERPROBE_WORKSPACE ||
+                canonicalPath(options.env.EMBERPROBE_WORKSPACE) === canonicalPath(e.primaryWorkspace))
+    );
+}
+
+// The file was selected from our own registry, never a path supplied by an MCP caller.
+function refreshWorkspace(binding) {
+    let entry;
+    try {
+        entry = readJson(binding.registryFile);
+    } catch {
+        /* removed while switching windows */
+    }
+    if (
+        !entry ||
+        !hasEndpoint(entry) ||
+        entry.instanceId !== binding.instanceId ||
+        entry.token !== binding.descriptor.token ||
+        entry.pid !== binding.descriptor.pid ||
+        entry.primaryWorkspace !== binding.primaryWorkspace ||
+        entry.port !== binding.descriptor.port ||
+        !isAlive(entry.pid)
+    )
+        throw bridgeError("CONTEXT_STALE", "Project closed or restarted. Select it again.");
+    return fromRegistry({ ...entry, registryFile: binding.registryFile }, "instance", "");
+}
+
+function resolveWorkspace(roots, options = {}) {
+    const entries = readRegistry(registryDirs(options));
+    const requested = options.instance || options.env?.EMBERPROBE_BRIDGE_INSTANCE;
+    if (requested) {
+        const located = locate(roots[0], { ...options, entries, instance: requested });
+        if (options.explicit && !isWithin(canonicalPath(located.primaryWorkspace), canonicalPath(roots[0])))
+            throw bridgeError("BRIDGE_AMBIGUOUS", "Explicit workspace and window disagree");
+        return located;
+    }
+    const matches = new Map();
+    let lastError;
+    for (const root of roots) {
+        try {
+            const located = locate(root, { ...options, entries });
+            if (located.secondaryRoot)
+                throw bridgeError("BRIDGE_AMBIGUOUS", "Choose the window's primary project explicitly");
+            matches.set(located.instanceId, located);
+        } catch (error) {
+            if (error.code !== "BRIDGE_UNAVAILABLE" || error.details?.bridgeDisabledFor) throw error;
+            lastError = error;
+        }
+    }
+    if (!matches.size) throw lastError;
+    if (matches.size > 1) throw bridgeError("BRIDGE_AMBIGUOUS", "Multiple projects match. Choose one explicitly.");
+    return matches.values().next().value;
 }
 
 function locate(workspace, options = {}) {
@@ -219,7 +286,7 @@ function locate(workspace, options = {}) {
     const exclude = options.exclude || new Set();
     const requested = resolveTarget(workspace, env);
     const target = canonicalPath(requested);
-    const entries = readRegistry(registryDirs({ env, registryDir: options.registryDir }));
+    const entries = options.entries || readRegistry(registryDirs({ env, registryDir: options.registryDir }));
     const instance = options.instance ?? env.EMBERPROBE_BRIDGE_INSTANCE;
     if (instance) {
         const entry = entries.find((item) => item.instanceId === instance);
@@ -248,7 +315,7 @@ function locate(workspace, options = {}) {
             "Several EmberProbe windows have this folder open; choose one explicitly.",
             { searchedFrom: requested, instances: best.map(({ entry }) => summarize(entry)) }
         );
-    if (best.length === 1) return fromRegistry(best[0].entry, "registry", best[0].matchedRoot);
+    if (best.length === 1 && !disabled) return fromRegistry(best[0].entry, "registry", best[0].matchedRoot);
     throw bridgeError("BRIDGE_UNAVAILABLE", "EmberProbe Agent Bridge descriptor is unavailable.", {
         searchedFrom: requested,
         registryEntries: entries.length,
@@ -272,5 +339,8 @@ module.exports = {
     wellKnownRegistryDirs,
     readRegistry,
     checkProtocol,
+    availableWorkspaces,
+    refreshWorkspace,
+    resolveWorkspace,
     locate
 };

@@ -25,6 +25,13 @@ function fakeCubeMx2(waRoot) {
             async run(argv, { project }) {
                 const command = argv.filter((arg) => !arg.startsWith("--")).join(" ");
                 state.commands.push(command);
+                if (command === "project create-from-mcu") {
+                    assert.equal(option(argv, "cpn"), "STM32C593RET6");
+                    assert.equal(option(argv, "project-name"), "c593");
+                    assert.ok(!argv.includes("--overwrite"));
+                    await fs.copyFile(fixture, path.join(option(argv, "project-location"), "c593.ioc2"));
+                    return;
+                }
                 const text = await fs.readFile(project, "utf8");
                 switch (command) {
                     case "project get-sw-project-list": {
@@ -106,6 +113,41 @@ const exists = (file) =>
 (async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "cubemx2-generation-"));
     try {
+        await scenario(
+            "Create a new MCU project without IDE, approve once, and reuse the normal generator",
+            async () => {
+                const fake = fakeCubeMx2(root);
+                const initialize = require("../src/mcp/projectBootstrap").projectInitializer({
+                    platform: "linux",
+                    cubemx2: {
+                        installation: async () => ({ version: "1.2.0", executable: fixture }),
+                        applicationBundle: async () => ({ version: "1.2.0" }),
+                        startBackend: fake.startBackend
+                    }
+                });
+                const directory = path.join(root, "blank");
+                const args = { directory, cpn: "STM32C593RET6", name: "c593" };
+                const env = { EMBERPROBE_CUBEMX2_PATH: fixture, EMBERPROBE_PROJECTS_ROOT: root };
+                const request = async (a) => initialize(a, env, async () => null, {});
+                const first = await request(args);
+                assert.ok(first.confirmationId);
+                assert.equal(fake.started, 0);
+                await assert.rejects(request({ ...args, name: "other", confirmationId: first.confirmationId }), {
+                    code: "CONFIRMATION_DENIED"
+                });
+                await assert.rejects(request({ ...args, directory: root + "/other/../child" }), {
+                    code: "PROJECT_INIT_INVALID"
+                });
+                const approved = { ...args, confirmationId: (await request(args)).confirmationId };
+                const created = await request(approved);
+                assert.equal(created.generated, true);
+                assert.equal(created.compiled, false);
+                assert.equal(fake.live, 0);
+                assert.ok(fake.commands.includes("ide-project generate"));
+                assert.equal(await fs.readFile(path.join(directory, "generated/hal/mx_rcc.c"), "utf8"), fake.rcc);
+                await assert.rejects(request(approved), { code: "PROJECT_NOT_EMPTY" });
+            }
+        );
         const workspace = path.join(root, "workspace");
         await fs.mkdir(workspace);
         const iocPath = path.join(workspace, "c593.ioc2");

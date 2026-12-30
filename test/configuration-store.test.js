@@ -564,15 +564,21 @@ scenario("Native sampling remains opt-in", () => {
             ]) {
                 const config = vscode.workspace.getConfiguration("emberprobe", level === 3 ? workspaceUri : undefined);
                 const previous = config.get(key);
+                const count = writes.length;
+                await store.update({ [key]: previous });
+                assert.strictEqual(writes.length, count, "An unchanged explicit setting needs no approval or write");
                 vscode.window.showWarningMessage = async (_title, _options, approve) => {
                     await config.update(key, concurrent, level);
                     assert.strictEqual(config.get(key), previous, "get retains its original snapshot");
                     assert.strictEqual(config.inspect(key)[field], concurrent, "inspect reads the current target");
                     return approve;
                 };
-                await assert.rejects(store.update({ [key]: values[key], debugger: "jlink.cfg" }), {
-                    code: "CONFIG_UPDATE_STALE"
-                });
+                await assert.rejects(
+                    store.update({ [key]: level === 3 ? "localhost:5555" : "new.exe", debugger: "jlink.cfg" }),
+                    {
+                        code: "CONFIG_UPDATE_STALE"
+                    }
+                );
                 assert.strictEqual(store.snapshot()[key], concurrent);
                 assert.strictEqual(state.get("debugger"), "stlink.cfg");
             }

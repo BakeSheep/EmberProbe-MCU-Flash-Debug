@@ -93,7 +93,30 @@ class AgentDebugInspection {
         }
     }
 
-    async inspect(params = {}) {
+    async snapshot(params = {}) {
+        const context = this.context();
+        const count = integer(params.count, 20, 1, 100, "count");
+        const threads = await this.inspect({ action: "threads" });
+        this.assertCurrent(context);
+        const threadId = params.threadId ?? (threads.threads.length === 1 ? threads.threads[0].id : undefined);
+        if (threadId === undefined) return { ...threads, needsThread: true };
+        const stack = await this.inspect({ action: "stack", threadId, count: params.frames ?? 5 }, threads);
+        this.assertCurrent(context);
+        const result = { ...stack, threadId, threads: threads.threads };
+        const frame = stack.stackFrames[0]?.frame;
+        if (!frame) return result;
+        const { scopes } = await this.inspect({ action: "scopes", frame });
+        this.assertCurrent(context);
+        const local = scopes.find(
+            (s) => s.reference && !s.expensive && (s.presentationHint === "locals" || s.name === "Locals")
+        );
+        if (!local) return { ...result, scopes };
+        const { variables } = await this.inspect({ action: "variables", reference: local.reference, count });
+        this.assertCurrent(context);
+        return { ...result, scopes, locals: variables };
+    }
+
+    async inspect(params = {}, cachedThreads = undefined) {
         const { action } = params;
         if (!["threads", "stack", "scopes", "variables"].includes(action))
             throw fail("DEBUG_INSPECTION_INVALID", "Choose threads, stack, scopes or variables");
@@ -105,7 +128,7 @@ class AgentDebugInspection {
             const threadId = integer(params.threadId, undefined, 1, Number.MAX_SAFE_INTEGER, "threadId");
             const startFrame = integer(params.start, 0, 0, 100000, "start");
             const levels = integer(params.count, 20, 1, 100, "count");
-            const threads = await this.request(context, "threads", {});
+            const threads = cachedThreads || (await this.request(context, "threads", {}));
             if (!(threads.threads || []).some((thread) => thread.id === threadId))
                 throw fail("DEBUG_TASK_EXITED", "The requested debug thread no longer exists");
             result = await this.request(context, "stackTrace", { threadId, startFrame, levels });
@@ -152,6 +175,28 @@ class AgentDebugInspection {
     // call: it reads target memory like the Variables view and never changes state. The path is checked
     // here too, so a rejected expression gets its own code instead of the adapter's display error.
     async evaluate(params = {}) {
+        if (params.expressions !== undefined) {
+            if (
+                params.expression !== undefined ||
+                !Array.isArray(params.expressions) ||
+                !params.expressions.length ||
+                params.expressions.length > 16
+            )
+                throw fail("DEBUG_INSPECTION_INVALID", "Choose one expression or 1..16 expressions");
+            const context = this.context(),
+                results = [];
+            for (const expression of params.expressions) {
+                this.assertCurrent(context);
+                try {
+                    results.push(await this.evaluate({ expression, frame: params.frame }));
+                } catch (error) {
+                    this.assertCurrent(context);
+                    results.push({ error: { code: error.code || "DEBUG_EVALUATION_FAILED", message: error.message } });
+                }
+            }
+            this.assertCurrent(context);
+            return this.identified({ results }, context);
+        }
         const expression = params?.expression;
         if (typeof expression !== "string" || !expression.trim() || expression.length > MAX_EXPRESSION)
             throw fail(
@@ -176,10 +221,60 @@ class AgentDebugInspection {
         return this.identified({ ...result, reference: this.handle(variablesReference, "variable") }, context);
     }
 
+    async readRanges({ ranges = undefined, address = undefined, length = undefined }) {
+        if (
+            address !== undefined ||
+            length !== undefined ||
+            !Array.isArray(ranges) ||
+            ranges.length < 1 ||
+            ranges.length > 16
+        )
+            throw fail("DEBUG_INSPECTION_INVALID", "Choose a single address or 1..16 ranges");
+        let total = 0;
+        const sorted = ranges
+            .map((item, index) => {
+                const start = memoryAddress(item?.address);
+                const size = integer(item?.length, 64, 1, MAX_MEMORY_READ, "length");
+                total += size;
+                if (start + size > READABLE_MEMORY_END)
+                    throw fail("MEMORY_REGION_NOT_ALLOWED", "Range outside code or SRAM");
+                return { start, end: start + size, index };
+            })
+            .sort((a, b) => a.start - b.start);
+        if (total > MAX_MEMORY_READ) throw fail("DEBUG_INSPECTION_INVALID", "Combined memory read exceeds 4096 bytes");
+        const context = this.context(),
+            results = [];
+        for (let i = 0; i < sorted.length;) {
+            const first = i,
+                start = sorted[i].start;
+            let end = sorted[i++].end;
+            while (i < sorted.length && sorted[i].start <= end) end = Math.max(end, sorted[i++].end);
+            this.assertCurrent(context);
+            let value, error;
+            try {
+                value = await this.readMemory({ address: start, length: end - start });
+            } catch (e) {
+                error = { code: e.code || "MEMORY_READ_FAILED", message: e.message };
+            }
+            this.assertCurrent(context);
+            for (const item of sorted.slice(first, i)) {
+                const data = value?.hex.slice(2 * (item.start - start), 2 * (item.end - start));
+                const size = item.end - item.start;
+                results[item.index] = {
+                    address: hex(item.start),
+                    length: size,
+                    ...(error ? { error } : { hex: data, unreadableBytes: size - data.length / 2 })
+                };
+            }
+        }
+        return this.identified({ results }, context);
+    }
+
     // Raw reads stay in the Code and SRAM regions of the Cortex-M map. Peripheral, external-device and system
     // addresses may have read side effects (clearing a status flag, popping a FIFO); peripherals.read checks
     // those per register against the SVD instead.
     async readMemory(params = {}) {
+        if (params.ranges !== undefined) return this.readRanges(params);
         const address = memoryAddress(params?.address);
         const length = integer(params?.length, 64, 1, MAX_MEMORY_READ, "length");
         if (address + length > READABLE_MEMORY_END)

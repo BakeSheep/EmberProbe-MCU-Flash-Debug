@@ -29,7 +29,11 @@ function text(value) {
         const shortened = JSON.stringify({ textTruncated: note, ...shorten(value, items, chars) });
         if (shortened.length <= MAX_TEXT) return shortened;
     }
-    return `${json.slice(0, MAX_TEXT)}… [truncated ${json.length - MAX_TEXT} characters; read structuredContent for the full result]`;
+    return JSON.stringify({
+        textTruncated: note,
+        code: value?.error?.code?.slice?.(0, 128),
+        resultUnknown: value?.error?.details?.resultUnknown === true
+    });
 }
 
 // structuredContent must be an object; array or scalar results are wrapped in result.

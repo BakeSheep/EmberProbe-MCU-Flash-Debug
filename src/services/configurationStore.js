@@ -176,7 +176,6 @@ class ConfigurationStore {
         };
         assertCurrent();
         const operations = [];
-        await this.beforeChange(values);
         const state = this.context.workspaceState;
         const addState = (key, value) => {
             const storageKey = this.cacheKeys[STATE_KEYS[key]];
@@ -202,7 +201,11 @@ class ConfigurationStore {
                       ? ["workspaceFolderValue", targets.WorkspaceFolder]
                       : ["workspaceValue", targets.Workspace];
             const read = () => (typeof scoped.inspect === "function" ? scoped.inspect(key)?.[target] : scoped.get(key));
-            operations.push({ key, value, target, previous: read(), read, write: (v) => scoped.update(key, v, level) });
+            const previous = read();
+            // Compare the actual write scope. Inherited defaults and releasing an external hold are significant.
+            if (scoped.inspect && key !== "experimental.externalGdb.enabled" && isDeepStrictEqual(previous, value))
+                return;
+            operations.push({ key, value, target, previous, read, write: (v) => scoped.update(key, v, level) });
         };
         const router = this._router();
         const settings = {};
@@ -237,8 +240,12 @@ class ConfigurationStore {
         validateSettingBehavior(settings, workspace, router);
         for (const [key, value] of Object.entries(settings)) addSetting(key, value);
         assertCurrent();
+        if (!operations.length) return this.snapshot();
+        const changes = Object.fromEntries(operations.map(({ key, value }) => [key, value]));
+        await this.beforeChange(changes);
+        assertCurrent();
         await this.confirmSettings(operations);
-        await this.beforeChange(values);
+        await this.beforeChange(changes);
         assertCurrent();
         if (operations.some(({ read, previous }) => !isDeepStrictEqual(read(), previous)))
             throw Object.assign(new Error("A setting changed before saving"), { code: "CONFIG_UPDATE_STALE" });

@@ -611,6 +611,7 @@ class CubeMxService {
             }
         }
 
+        if (signal?.aborted) throw failure("CUBEMX_CANCELLED", "Generation cancelled");
         if (this.jobs.has(plan.root)) throw failure("CUBEMX_BUSY", "This project is already generating or checking");
         this.authorization.authorize(plan, params.confirmationId, params.remember);
 

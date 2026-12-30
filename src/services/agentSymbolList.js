@@ -2,6 +2,7 @@
 // Agent 变量清单：在扩展已加载的 ELF 符号表（variables.read 解析名称所用的同一份）中搜索并分页。
 // 只读，不访问硬件；names 可直接用于 variables.read / watch.add。
 
+const { createSymbolResolver } = require("../elfSymbols");
 const MAX_QUERY = 256;
 const MAX_COUNT = 200;
 
@@ -31,7 +32,7 @@ function describe(symbol) {
 
 /**
  * @param {{ elf?: any, symbols?: any[] }} elfResult
- * @param {{ query?: string, start?: number, count?: number }} [params]
+ * @param {{ userOnly?:boolean, query?: string, start?: number, count?: number }} [params]
  */
 function listSymbols(elfResult, params = {}) {
     const query = params?.query ?? "";
@@ -40,7 +41,10 @@ function listSymbols(elfResult, params = {}) {
     const start = integer(params?.start, 0, 0, 10000000, "start");
     const count = integer(params?.count, 50, 1, MAX_COUNT, "count");
     const needle = query.trim().toLowerCase();
-    const symbols = Array.isArray(elfResult?.symbols) ? elfResult.symbols : [];
+    if (params.userOnly !== undefined && typeof params.userOnly !== "boolean")
+        throw invalid("userOnly must be boolean");
+    const all = Array.isArray(elfResult?.symbols) ? elfResult.symbols : [];
+    const symbols = params.userOnly ? all.filter((s) => !s.origin || s.origin === "user") : all;
     const matches = needle
         ? symbols.filter((symbol) =>
               [symbol.name, symbol.displayName, symbol.sourceFile || symbol.objectFile].some((value) =>
@@ -62,4 +66,38 @@ function listSymbols(elfResult, params = {}) {
     };
 }
 
-module.exports = { listSymbols, MAX_COUNT };
+async function describeVariable(host, { name, start, count }) {
+    if (typeof name !== "string" || !name.trim() || name.length > 512) throw invalid("Provide one ELF symbol");
+    start = integer(start, 0, 0, 10000000, "start");
+    count = integer(count, 50, 1, 200, "count");
+    const result = await host._elfView.prepareLayouts([name]);
+    const symbol = createSymbolResolver(result.symbols)(name, name);
+    const layout = symbol.compositeLayout;
+    const children = layout?.members || [];
+    const members = children
+        .slice(start, start + count)
+        .map(({ name, offset, byteSize, typeName, watchType, bitSize, bitOffset, compositeLayout }) => ({
+            name,
+            offset,
+            byteSize,
+            typeName,
+            watchType,
+            bitSize,
+            bitOffset,
+            kind: compositeLayout?.kind
+        }));
+    return {
+        ...describe(symbol),
+        typeName: symbol.typeName,
+        origin: symbol.origin,
+        kind: layout?.kind,
+        length: layout?.length,
+        elementSize: layout?.elementSize,
+        start,
+        total: children.length,
+        members,
+        ...(start + members.length < children.length ? { nextStart: start + members.length } : {})
+    };
+}
+
+module.exports = { listSymbols, describeVariable, MAX_COUNT };

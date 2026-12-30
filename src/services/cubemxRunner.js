@@ -12,16 +12,24 @@ async function runCubeMx(tool, directory, iocName, options = {}) {
         if (/[\r\n"]/.test(value)) throw failure("CUBEMX_PATH_INVALID", "Invalid CLI path");
         return `"${value}"`;
     };
+    // The only alternative to generation is a fixed UM1718 script for a fresh configuration.
+    const mcu = options.createMcu;
+    const name = path.basename(iocName, ".ioc");
+    if (
+        mcu !== undefined &&
+        (!/^STM32[A-Za-z0-9()_-]{4,40}$/.test(mcu) ||
+            !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name) ||
+            iocName !== name + ".ioc")
+    )
+        throw failure("CUBEMX_IOC_INVALID", "Invalid CubeMX MCU or project name");
+    const file = quote(path.join(directory, iocName));
     const script = path.join(directory, ".emberprobe-cubemx-script.txt");
     await fs.writeFile(
         script,
-        [
-            `config load ${quote(path.join(directory, iocName))}`,
-            `project path ${quote(directory)}`,
-            "project generate",
-            "exit",
-            ""
-        ].join("\n"),
+        (mcu
+            ? ["load " + mcu, "project name " + name, "project toolchain CMake", "config save " + file, "exit", ""]
+            : ["config load " + file, "project path " + quote(directory), "project generate", "exit", ""]
+        ).join("\n"),
         { flag: "wx", mode: 0o600 }
     );
     if (options.signal?.aborted) {
@@ -125,7 +133,7 @@ async function runCubeMx(tool, directory, iocName, options = {}) {
             if (stopped) reject(failure(stopped, "CubeMX stopped", details));
             else if (code !== 0 || failureLine)
                 reject(failure("CUBEMX_GENERATION_FAILED", "CubeMX did not complete cleanly", { code, ...details }));
-            else if (!confirmed)
+            else if (!mcu && !confirmed)
                 reject(failure("CUBEMX_OUTPUT_UNCONFIRMED", "CubeMX did not report successful generation", details));
             else resolve({ log, generatedFiles, logPath, warnings, warningSummary });
         });

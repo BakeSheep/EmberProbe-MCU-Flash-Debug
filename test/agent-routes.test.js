@@ -5,6 +5,53 @@ const { AgentService } = require("../src/services/agentService");
 const { scenario } = require("./helpers/scenario");
 
 (async () => {
+    await scenario("Bind cached status to one target without discovery and expire on a target change", async () => {
+        const config = { backend: "native", mcu: "A" };
+        const host = {
+            _configurationStore: { snapshot: () => config },
+            _configurationSnapshot: async () => config,
+            _connectedProbes: { selection: () => ({ get: () => null }) },
+            _backendRouter: { generation: 0 },
+            _elfService: { generation: 1 },
+            _debugBridge: { stopEpoch: 1 },
+            _commandContext: () => ({}),
+            _debugControlService: { status: () => ({ paused: false }) },
+            _agentOps: { controlSampling: () => ({ running: true }) },
+            _rtt: { status: () => ({ state: "idle" }) },
+            _rtosViewService: { status: () => ({}) },
+            _probeCoordinator: { snapshot: () => ({}) },
+            _agentPermissions: { isAllowed: () => false }
+        };
+        const routes = createAgentRoutes(host, () => assert.fail());
+        const context = await routes["context.get"]();
+        assert.equal(context.sampling.running, true);
+        const args = { _expectedSelection: context.selection };
+        assert.equal(routes["debug.status"](args).paused, false);
+        const reading = routes["config.get"](args);
+        host._elfService.generation++;
+        await assert.rejects(reading, { code: "CONTEXT_STALE" });
+        assert.throws(() => routes["debug.status"](args), { code: "CONTEXT_STALE" });
+        host._elfService.generation--;
+        host._debugBridge.stopEpoch++;
+        assert.throws(() => routes["debug.status"](args), { code: "CONTEXT_STALE" });
+    });
+    await scenario("Project concise CubeMX diagnostics and filter RTOS tasks without extra requests", async () => {
+        const routes = createAgentRoutes({
+            _cubemxService: {
+                status: () => ({
+                    operationId: "x",
+                    status: "failed",
+                    result: { large: 1 },
+                    error: { code: "STOP", details: { failureLine: "KO" } }
+                })
+            },
+            _rtosViewService: { refresh: () => ({ tasks: [{ name: "Idle" }, { name: "timer" }] }) }
+        });
+        const op = await routes["cubemx.status"]({ summary: true });
+        assert.equal(op.error.failureLine, "KO");
+        assert.equal(op.result, undefined);
+        assert.deepEqual((await routes["rtos.snapshot"]({ task: "ID" })).tasks, [{ name: "Idle" }]);
+    });
     const calls = [];
     let operation = "op-1";
     function stub(prefix = "") {
@@ -19,6 +66,8 @@ const { scenario } = require("./helpers/scenario");
     }
     const routes = createAgentRoutes(stub(), () => ({ devices: ["probe"] }));
     const bridge = new AgentService({ handlers: routes });
+    assert.throws(() => routes["cubemx.cancel"]({}), { code: "INVALID_PARAMS" });
+    assert.strictEqual(routes["cubemx.cancel"]({ operationId: "one" }).method, "_cubemxService.cancel");
     const expected = {
         "config.get": "_configurationSnapshot",
         "config.set": "_agentOps.setConfiguration",
@@ -35,7 +84,12 @@ const { scenario } = require("./helpers/scenario");
         "cubemx.status": "_cubemxService.status",
         "cubemx.execute": "_agentOps.executeCubeMx",
         "cubemx.permission": "_cubemxService.permission",
-        "cubemx.cancel": "_cubemxService.cancel",
+
+        "deployment.list": "_deploymentController.offlineProfiles",
+        "variables.describe": "_agentOps.describeVariable",
+        "chart.fft": "_agentOps.chartFft",
+        "build.status": "_agentOps.buildStatus",
+        "project.build": "_agentOps.buildProject",
         "deployment.plan": "_deploymentController.offlinePlan",
         "flash.authorize": "_agentFlashService.authorize",
         "flash.execute": "_agentFlashService.execute",
@@ -45,6 +99,7 @@ const { scenario } = require("./helpers/scenario");
         "watch.list": "_agentOps.listWatch",
         "watch.remove": "_agentOps.removeWatch",
         "chart.panels.list": "_agentOps.listLivePanels",
+        "chart.history.query": "_agentOps.queryHistory",
         "chart.history.status": "_agentOps.historyStatus",
         "chart.history.clear": "_agentOps.clearHistory",
         "variables.list": "_agentOps.listVariables",
@@ -136,9 +191,12 @@ const { scenario } = require("./helpers/scenario");
         new Set(bridge.methods()),
         new Set([
             ...Object.keys(expected),
+            "context.get",
+            "cubemx.cancel",
             "probe.list",
             "chip.read",
             "cubemx.check",
+            "debug.snapshot",
             "debug.inspect",
             "debug.evaluate",
             "memory.read",

@@ -85,23 +85,37 @@ function writeTerminalLine(emitter, text) {
     emitter.fire(normalized);
 }
 
-function runCmakeCliBuild({ vscode, runner, buildDir, spawnFn }) {
+function runCmakeCliBuild({
+    vscode,
+    runner,
+    buildDir,
+    spawnFn,
+    executable = "cmake",
+    cancelSignal = undefined,
+    context = undefined,
+    args = ["--build", buildDir]
+}) {
     const acquired = vscode?.window?.createTerminal && runner?.acquireTerminal ? runner.acquireTerminal(vscode) : null;
     const writeEmitter = acquired?.writeEmitter || null;
-    const signal = acquired?.signal;
+    const signal = cancelSignal || acquired?.signal;
     if (acquired?.terminal) acquired.terminal.show(true);
     if (acquired && !acquired.created) writeEmitter?.fire("\r\n");
     writeTerminalLine(writeEmitter, `\x1b[1;36mEmberProbe CMake Build\x1b[0m\r\n`);
-    writeTerminalLine(writeEmitter, `cmake --build "${buildDir}"\r\n`);
+    writeTerminalLine(
+        writeEmitter,
+        `cmake ${args.map((arg) => (arg.startsWith("--") ? arg : JSON.stringify(arg))).join(" ")}\r\n`
+    );
 
     return new Promise((resolve, reject) => {
-        if (signal?.aborted) {
+        if (signal?.aborted || context?.aborted) {
             reject(createBuildError("flash.buildCancelled", "CMake build cancelled"));
             return;
         }
         let settled = false;
         let child;
+        let off;
         const cleanup = () => {
+            off?.();
             if (signal && onAbort) signal.removeEventListener("abort", onAbort);
         };
         const finishError = (error) => {
@@ -121,9 +135,11 @@ function runCmakeCliBuild({ vscode, runner, buildDir, spawnFn }) {
             finishError(createBuildError("flash.buildCancelled", "CMake build cancelled"));
         };
         if (signal) signal.addEventListener("abort", onAbort, { once: true });
+        off = context?.onAbort?.(onAbort);
+        if (settled) return;
 
         try {
-            child = spawnFn("cmake", ["--build", buildDir], { cwd: buildDir, shell: false });
+            child = spawnFn(executable, args, { cwd: buildDir, shell: false });
         } catch (error) {
             if (error?.code === "ENOENT") {
                 finishError(createBuildError("flash.buildCommandMissing", "cmake command not found"));
@@ -163,9 +179,9 @@ function runCmakeCliBuild({ vscode, runner, buildDir, spawnFn }) {
 }
 
 /**
- * @param {{ host?: any, vscode?: any, elfPath?: string, deps?: { existsSync?: typeof fs.existsSync, findCmakeBuildDir?: typeof findCmakeBuildDir, spawn?: typeof spawn } }} options
+ * @param {{ host?: any, vscode?: any, elfPath?: string, context?:any, preset?:string, assertCurrent?:()=>void, deps?: { existsSync?: typeof fs.existsSync, findCmakeBuildDir?: typeof findCmakeBuildDir, spawn?: typeof spawn } }} options
  */
-async function runPreFlashBuild({ host, vscode, elfPath, deps = {} }) {
+async function runPreFlashBuild({ host, vscode, elfPath, context, preset, assertCurrent, deps = {} }) {
     if (vscode?.workspace?.isTrusted === false) {
         throw createBuildError("flash.buildUntrusted", "Workspace is not trusted");
     }
@@ -177,11 +193,24 @@ async function runPreFlashBuild({ host, vscode, elfPath, deps = {} }) {
         if ((await vscode?.workspace?.saveAll?.(false)) === false)
             throw createBuildError("flash.saveFailed", "Could not save all files before building");
 
+        assertCurrent?.();
+        if (preset !== undefined) {
+            const root = vscode.workspace.workspaceFolders[0].uri.fsPath;
+            const cli = {
+                vscode,
+                context,
+                runner: host?._flashService?.runner,
+                buildDir: root,
+                spawnFn: deps.spawn || spawn
+            };
+            return await runCmakePreset(cli, preset, assertCurrent);
+        }
         const cmakeTools = vscode?.extensions?.getExtension?.(CMAKE_TOOLS_EXTENSION_ID);
         if (vscode?.workspace?.buildBeforeFlash || (cmakeTools && vscode?.commands?.executeCommand)) {
             if (cmakeTools && !cmakeTools.isActive && typeof cmakeTools.activate === "function") {
                 await cmakeTools.activate();
             }
+            assertCurrent?.();
             const exitCode = vscode.workspace.buildBeforeFlash
                 ? await vscode.workspace.buildBeforeFlash(elfPath)
                 : await vscode.commands.executeCommand("cmake.build");
@@ -204,6 +233,7 @@ async function runPreFlashBuild({ host, vscode, elfPath, deps = {} }) {
         }
         return await runCmakeCliBuild({
             vscode,
+            context,
             runner: host?._flashService?.runner,
             buildDir,
             spawnFn: deps.spawn || spawn
@@ -213,7 +243,18 @@ async function runPreFlashBuild({ host, vscode, elfPath, deps = {} }) {
     }
 }
 
+// Both tool and directory come from the approved IDE or bootstrap plan.
+async function runCmakePreset(cli, preset, assertCurrent) {
+    if (typeof preset !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(preset))
+        throw Object.assign(new Error("Invalid CMake preset"), { code: "INVALID_PARAMS" });
+    await runCmakeCliBuild({ ...cli, args: ["--preset", preset] });
+    assertCurrent?.();
+    await runCmakeCliBuild({ ...cli, args: ["--build", "--preset", preset] });
+    return { tool: "cmake-cli", preset, code: 0 };
+}
+
 module.exports = {
+    runCmakePreset,
     CMAKE_TOOLS_EXTENSION_ID,
     isBuildBeforeFlashEnabled,
     isBuildRunning,

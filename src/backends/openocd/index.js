@@ -332,6 +332,7 @@ function createOpenOcdDebugFacet(host, debugControllerCtor, portAllocator) {
         mode: "gdb-server",
         usesOpenOcd: true,
         capabilities: Object.freeze({
+            requiresFlashConfirmationBeforeLaunch: true,
             multicore: true,
             rtos: true,
             runtimeRead: true,

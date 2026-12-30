@@ -113,6 +113,32 @@ class RttAgentService {
     }
 
     read(params = {}) {
+        if (params?.channels !== undefined) {
+            validate(params, ["channels", "encoding", "maxBytes"]);
+            const { channels, encoding, maxBytes = 16384 } = params;
+            if (
+                !Array.isArray(channels) ||
+                !channels.length ||
+                channels.length > 8 ||
+                !Number.isSafeInteger(maxBytes) ||
+                maxBytes < 1 ||
+                maxBytes > 65536
+            )
+                invalid("Choose 1..8 channels and a valid byte limit");
+            const limit = Math.min(maxBytes, Math.floor((encoding === "base64" ? 40000 : 8800) / channels.length));
+            return {
+                channels: channels.map((c) => {
+                    validate(c, ["channel", "generation", "cursor"]);
+                    if (c.channel === undefined) invalid("channel is required");
+                    try {
+                        return this.read({ ...c, encoding, maxBytes: limit });
+                    } catch (error) {
+                        if (error.code === "INVALID_PARAMS") throw error;
+                        return { channel: c.channel, error: { code: error.code || "RTT_READ_FAILED" } };
+                    }
+                })
+            };
+        }
         validate(params, ["channel", "generation", "cursor", "maxBytes", "encoding"]);
         for (const [key, min, max] of [
             ["channel", 0, 255],

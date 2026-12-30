@@ -88,8 +88,8 @@ async function startBridge(workspace, handlers) {
     return { service, calls, metas };
 }
 
-async function connect({ elicitation, roots, answer, env = {}, progressIntervalMs } = {}) {
-    const server = createServer({ env: { ...env }, cwd: base, progressIntervalMs });
+async function connect({ factory = createServer, elicitation, roots, answer, env = {}, progressIntervalMs } = {}) {
+    const server = factory({ env: { ...env }, cwd: base, progressIntervalMs });
     const capabilities = {};
     if (elicitation) capabilities.elicitation = {};
     if (roots) capabilities.roots = { listChanged: true };
@@ -284,6 +284,7 @@ const inspection = new AgentDebugInspection(debugBridge);
 (async () => {
     let svdDownloadAborted = false;
     const bridge = await startBridge(workspace, {
+        "context.get": () => ({ selection: "bound", target: "sim" }),
         "config.get": () => ({ workspace }),
         "deployment.plan": ({ profile, scope }) => ({ offline: true, profile, scope }),
         "svd.download": (_params, _calls, context) =>
@@ -299,16 +300,24 @@ const inspection = new AgentDebugInspection(debugBridge);
         "debug.inspect": (params) => inspection.inspect(params),
         "cubemx.candidate": (params) => cube.generateCandidate(params),
         "cubemx.prepare": (params) => cube.prepare(params),
-        "cubemx.execute": (params) => cube.execute(params),
+        "cubemx.execute": (params, _calls, context) => {
+            const controller = new AbortController();
+            context.onAbort(() => controller.abort());
+            return cube.execute(params, controller.signal);
+        },
         "cubemx.start": (params) => cube.start(params),
         "cubemx.cancel": (params) => cube.cancel(params),
         "flash.authorize": (params) => flash.authorize(params),
         "flash.execute": (params) => flash.execute(params),
         "flash.verify": (params) => flash.execute(params, true)
     });
-    const other = await startBridge(path.join(base, "other"), { "config.get": () => ({ workspace: "other" }) });
+    const other = await startBridge(path.join(base, "other"), {
+        "context.get": () => ({ selection: "other-selection" }),
+        "config.get": () => ({ workspace: "other" })
+    });
     const callsSince = (before) => bridge.calls.slice(before).map((call) => call.method);
     try {
+        await require("./helpers/mcp-project")({ base, connect, startBridge, IOC, elfFile, sha256 });
         await scenario("List every tool with annotations", async () => {
             const { client } = await connect();
             const { tools } = await client.listTools();
@@ -357,6 +366,60 @@ const inspection = new AgentDebugInspection(debugBridge);
             await new Promise((resolve) => setTimeout(resolve, 20));
             const second = await client.callTool({ name: "config_get", arguments: {} });
             assert.deepStrictEqual(second.structuredContent, { workspace: "other" }, "roots changes re-locate");
+            await client.close();
+        });
+
+        await scenario("Resolve all roots, reject ambiguous projects and pin a window from outside", async () => {
+            const other = path.join(base, "other");
+            for (const [settings, expected] of [
+                [{ roots: [base, workspace] }, workspace],
+                [{ roots: [workspace, other] }, "BRIDGE_AMBIGUOUS"],
+                [{ env: { EMBERPROBE_BRIDGE_INSTANCE: bridge.service.instanceId() } }, workspace],
+                [
+                    { env: { EMBERPROBE_BRIDGE_INSTANCE: bridge.service.instanceId(), EMBERPROBE_WORKSPACE: other } },
+                    "BRIDGE_AMBIGUOUS"
+                ]
+            ]) {
+                const { client } = await connect(settings);
+                try {
+                    const r = (await client.callTool({ name: "config_get", arguments: {} })).structuredContent;
+                    assert.strictEqual(r.workspace || r.error?.code, expected);
+                } finally {
+                    await client.close();
+                }
+            }
+        });
+
+        await scenario("Select from unrelated cwd and isolate each client context", async () => {
+            const { client } = await connect();
+            const list = await client.callTool({ name: "workspace_list", arguments: {} });
+            const project = list.structuredContent.workspaces.find((w) => w.name === "project");
+            assert.ok(project && !JSON.stringify(project).includes("token"));
+            const ctx = await client.callTool({ name: "context_get", arguments: { workspaceId: project.workspaceId } });
+            const { contextId } = ctx.structuredContent;
+            assert.ok(contextId);
+            const r = await client.callTool({ name: "config_get", arguments: { contextId } });
+            assert.strictEqual(r.structuredContent.workspace, workspace);
+            assert.strictEqual(bridge.calls.at(-1).params._expectedSelection, "bound");
+            const second = list.structuredContent.workspaces.find((w) => w.name === "other");
+            const { structuredContent: secondCtx } = await client.callTool({
+                name: "context_get",
+                arguments: { workspaceId: second.workspaceId }
+            });
+            assert.ok(secondCtx.contextId);
+            const ids = [contextId, secondCtx.contextId, contextId, secondCtx.contextId];
+            const replies = await Promise.all(
+                ids.map((id) => client.callTool({ name: "config_get", arguments: { contextId: id } }))
+            );
+            assert.deepStrictEqual(
+                replies.map((r) => r.structuredContent.workspace),
+                [workspace, "other", workspace, "other"]
+            );
+            assert.equal(other.calls.at(-1).params._expectedSelection, "other-selection");
+            const another = await connect();
+            const bad = await another.client.callTool({ name: "config_get", arguments: { contextId } });
+            assert.strictEqual(bad.structuredContent.error.code, "CONTEXT_STALE");
+            await another.client.close();
             await client.close();
         });
 
@@ -835,7 +898,7 @@ const inspection = new AgentDebugInspection(debugBridge);
             await client.close();
         });
 
-        await scenario("Forward cancellation to the Bridge's cancel method", async () => {
+        await scenario("Cancel only the synchronous generation request", async () => {
             const { client } = await connect({
                 env: { EMBERPROBE_WORKSPACE: workspace }
             });
@@ -859,7 +922,7 @@ const inspection = new AgentDebugInspection(debugBridge);
             await pending;
             while (cube.jobs.size) await new Promise((resolve) => setTimeout(resolve, 5));
             cubeGate = null;
-            assert.ok(bridge.calls.some((call) => call.method === "cubemx.cancel"));
+            assert.ok(!bridge.calls.some((call) => call.method === "cubemx.cancel"));
             await client.close();
         });
 
@@ -1005,6 +1068,9 @@ const inspection = new AgentDebugInspection(debugBridge);
                     answer: () => ({ action: "accept", content: { decision: decisions.shift() || "deny" } })
                 });
                 const before = bridge.calls.length;
+                const preview = await client.callTool({ name: "flash_plan", arguments: {} });
+                assert.equal(preview.structuredContent.ready, true);
+                assert.equal(elicitations.length, 0);
                 const notReady = await client.callTool({ name: "flash_program", arguments: { elf: "not-ready" } });
                 assert.strictEqual(notReady.isError, true);
                 assert.strictEqual(notReady.structuredContent.type, "preflight");

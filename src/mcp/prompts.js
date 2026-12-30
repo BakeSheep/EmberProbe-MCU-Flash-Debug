@@ -15,6 +15,7 @@ const PROMPTS = Object.freeze([
         description: "Program the workspace ELF into the target, or verify on-chip Flash against it.",
         toolset: "core",
         steps: [
+            "If needed, build with `project_build` and check the resulting ELF. Preview with `flash_plan` before requesting approval.",
             "Use `project_discover`, `config_get` and `probe_list` if any input is unclear. Ask the user to resolve ambiguous ELF, device or target candidates.",
             "Check `sampling_status` and `debug_status` when probe ownership is unclear. Arrange for the probe to be released before flashing.",
             "Use `flash_program` for programming. It verifies the write and resets the target. Use `flash_verify` for a separately requested comparison with on-chip Flash, which briefly halts the target.",
@@ -40,7 +41,7 @@ const PROMPTS = Object.freeze([
         steps: [
             "Use `variables_list` to resolve names and disambiguate duplicate symbols. Use `variables_read` for a snapshot and `variables_sample` for a bounded trend.",
             "For persistent capture, add the resolved variables with `watch_add`, inspect the watch list with `watch_list` and manage capture through `sampling_status` and `sampling_control`. Remove entries with `watch_remove` when requested.",
-            "Use `chart_history_status` to choose the chart and `variables_export_csv` to export recorded samples. Report missing variables and partial results alongside the available evidence.",
+            "For existing captures, first use `chart_history_query` with variables and lastSeconds or from/to. Prefer summaryOnly for trends. Do not restart sampling. Use `chart_history_status` for series and `variables_export_csv` for bulk export. Report missing variables and partial results alongside the available evidence.",
             "Use `variables_write` for a requested write. Confirm the selected symbol or leaf, firmware identity and proposed value in the plan, and report readback separately from write acknowledgement."
         ]
     },
@@ -72,6 +73,7 @@ const PROMPTS = Object.freeze([
         description: "Modify an STM32CubeMX configuration through a candidate .ioc and regenerate initialization code.",
         toolset: "cubemx",
         steps: [
+            "For a new or empty directory use `project_initialize` only with explicit approval. Bind the resulting workspaceId through `context_get` after opening the project in a trusted IDE.",
             "Use `cubemx_detect` and `cubemx_inspect` to select the project and check its tool and firmware requirements. Use `cubemx_query` to verify supported CubeMX2 values when needed.",
             "Use `cubemx_check` to check the project if needed. For a changed .ioc, write a candidate with `cubemx_candidate` and review it with `cubemx_prepare`. For .ioc2, pass the operations to `cubemx_prepare` and retain the returned candidateHash.",
             "Use `cubemx_execute` to generate and wait, or `cubemx_start` and `cubemx_status` for a longer run. Submit a confirmation ID only when the execution tool returns one for the reviewed plan.",

@@ -152,7 +152,24 @@ EmberProbe 随扩展提供 MCP 服务器，让支持 MCP 的 Agent 客户端直�
 
 ### 选择工程
 
-EmberProbe 按 Agent 客户端提供的根目录或工作目录找到工程，所以从工程目录启动客户端即可。多个工程可以同时使用，互不干扰。
+单工程可以从工程目录直接调用。也可以在任意目录调用 `workspace_list`，用返回的 `workspaceId` 调用 `context_get`，核对完整工程路径、目标、探针、ELF 和会话，再把 `contextId` 传给后续工具。配置、探针、ELF 或会话变化后重新调用 `context_get`。已有标识不能跨客户端使用。
+
+### 从空目录开始
+
+1. 独立 stdio 服务可在没有 IDE 窗口时调用 `project_initialize`。用户在服务启动环境配置可信的 `EMBERPROBE_CUBEMX2_PATH` 或 `EMBERPROBE_CUBEMX_PATH` 绝对路径。指定绝对路径 `directory` 和工程名 `name`。父目录必须存在，目标必须为空或尚未创建。可用 `EMBERPROBE_PROJECTS_ROOT` 限定只创建它的直接子目录。不支持表单确认的客户端需要此限制，并在聊天中确认一次性计划。
+2. CubeMX2 传完整 MCU 订货号 `cpn`，例如 `{"directory":"/home/me/projects/c593","name":"c593","cpn":"STM32C593RET6"}`。复用本地安装和固件包，调用 [ST 1.1.2 CLI](https://dev.st.com/stm32cube-docs/stm32cubemx2/1.1.2/en/docs/markup/CubeMX2_Command_Lines.html) 创建工程并生成驱动。经典 CubeMX 可传 `mcu`，例如 `STM32F407VGTx`，使用 CubeMX 数据库中的完整 MCU 名称。按 [ST UM1718](https://www.st.com/resource/en/user_manual/dm00104712-stm32cubemx-for-stm32-configuration-and-initialization-c-code-generation-stmicroelectronics.pdf) 加载 MCU 并保存配置。需本机版本支持 CMake，保存结果与请求不符时停止。已有配置时可改传 `content`，内容为已核对芯片、版本、工程名且开启 Keep User Code 的完整 CMake .ioc 文本。不要猜引脚、时钟或固件包。初始化不会下载工具或替用户接受许可。
+3. 可选 `buildPreset` 需要可信的 `EMBERPROBE_CMAKE_PATH` 和客户端表单批准执行生成的工程脚本。配置和构建必须有同名预设。若 `generated` 为真而构建失败，保留工程，检查工具链和预设后单独构建。不要重复初始化。
+4. 设置可信 IDE 可执行文件的绝对路径 `EMBERPROBE_EDITOR_PATH` 后，可传 `openEditor: true` 并通过表单授权打开生成目录。启动进程不会自动授予信任。也可以自行在受信任且允许 Agent 访问的 IDE 打开生成目录，用初始化返回的 `workspaceId` 调用 `context_get`。没有对应窗口时返回 `BRIDGE_UNAVAILABLE`，不会转到父工程。在已打开的单根工程可调用 `project_build`，IDE 会询问是否保存文件并执行构建。已配置的工程可省略 `preset`，首次配置可传同名配置和构建预设。用 `build_status` 检查占用。
+5. 用 `project_discover` 检查候选，用 `config_set` 明确选择 `iocPath`、ELF、目标和调试器。用 `probe_list`、`probe_select` 选择用户指定的设备，每次变更后刷新上下文。用 `flash_plan` 核对固件摘要和目标，获批后用 `flash_program` 烧录。可能自动下载固件的后端要求随后调用 `debug_start` 并传 `attach: true`。附加会暂停内核。生成和构建批准不包含硬件授权。
+
+### 读取已有采样
+
+先用 `chart_history_status` 确认序列名与时间范围。已在采样时，优先调用 `chart_history_query`，无需改动监视列表、启动或停止采样。只覆盖已归档的数据，单独的侧栏显示不会补录过去的值。`hasHistory: false` 表示当前没有归档记录，查询会返回 `HISTORY_NOT_RECORDED`。已有归档但所选时段没有对应点时返回 `rows: 0`。未记录的变量会提示 `CSV_SERIES_NOT_FOUND`。
+
+- 最近 10 秒的统计可传 `{"variables":["speed"],"lastSeconds":10,"summaryOnly":true}`。
+- 指定时间段可传 `{"variables":["speed","current"],"from":1700000000000,"to":1700000005000,"maxPoints":200}`。时间为毫秒或带时区的 ISO 字符串，包含两端。默认结束时间为宿主当前时间。多面板建议指定 `panelId`。
+- 每个点的首项为时间，其余列按 `names` 排列。按 `summary` 同序查看数值数量、最小值、最大值、均值、末值、缺失与非数值数量。返回 `nextCursor` 时用 `cursor` 继续，各页分别统计。清空或过期后重新查询。要全量文件时用 `variables_export_csv` 指定工程内 `outputPath`。
+- `chart_fft` 仅对已打开的波形图提取频谱峰值。`variables_sample` 适合主动采集少量新数据，可用 `summaryOnly` 仅返回统计。`variables_describe` 分页查看 ELF 成员，无需访问芯片。
 
 远程窗口（Remote-SSH、WSL）中的配置只适用于运行在同一远端的客户端。
 
@@ -204,7 +221,7 @@ Agent 也可以在内置调试器暂停时设置、启停和删除[数据断点]
 | -------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `BRIDGE_UNAVAILABLE`，提示工作区未启用 | 在侧栏启用 Agent 访问                                                                               |
 | `BRIDGE_UNAVAILABLE`，没有找到窗口     | 确认 EmberProbe 窗口在运行，从工程目录启动客户端，或在启动客户端的环境中设置 `EMBERPROBE_WORKSPACE` |
-| `BRIDGE_AMBIGUOUS`                     | 两个窗口打开了同一文件夹，关闭一个，或设置 `EMBERPROBE_BRIDGE_INSTANCE`                             |
+| `BRIDGE_AMBIGUOUS`                     | 用 `workspace_list` 与 `context_get` 明确选择窗口，或设置 `EMBERPROBE_BRIDGE_INSTANCE`                             |
 | 客户端无法启动服务器                   | 打开一次 EmberProbe 窗口；编辑器换过位置时在侧栏升级                                                |
 | 已有同名服务器，CLI 安装失败           | 编辑已有的 `emberprobe` 条目，不要覆盖整个配置文件                                                  |
 | 长操作超时                             | 检查客户端超时：Codex 用 `tool_timeout_sec`（秒），Gemini 和 OpenCode 用 `timeout`（毫秒）          |

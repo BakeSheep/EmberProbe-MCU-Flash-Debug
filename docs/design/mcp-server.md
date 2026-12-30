@@ -91,9 +91,10 @@ SDK 和自定义 profile 保持原状。条目使用 `@deepseek-ai/dsh-mcp-clien
 
 每个 EmberProbe 窗口在 `<globalStorage>/agent-bridges/<instanceId>.json` 登记一条记录，权限为 `0o600`。Bridge 运行时记录含端口和 token，未运行时只保留未启用标记。MCP 通过 `src/agent/bridgeLocator.js` 定位。
 
-1. 如果设置了 `EMBERPROBE_BRIDGE_INSTANCE`，直接使用该实例。
-2. 否则按 `EMBERPROBE_WORKSPACE`、客户端的第一个 `file:` root、当前目录的顺序选择目标路径。收到 `roots/list_changed` 后重新读取 roots。
-3. 从启动器所用的全局存储以及已知宿主的全局存储中查找包含目标路径的实例，取最长匹配。匹配到非主根目录时，结果包含 `bridge.workspace` 与 `BRIDGE_SECONDARY_ROOT`，提示配置与 ELF 仍按主根解析。
+1. 设置了 `EMBERPROBE_BRIDGE_INSTANCE` 时只使用该实例。与显式 `EMBERPROBE_WORKSPACE` 冲突时拒绝执行。
+2. 其余请求按显式工作区、全部客户端 `file:` roots、当前目录的顺序解析。一次读取注册表，对每个根取最长匹配，跨窗口冲突或匹配次根时要求重新选择，禁用的子工程不会落到父工程。收到 `roots/list_changed` 后刷新。
+3. `workspace_list` 列出可用且兼容的窗口，最多 64 个，隐藏路径和凭据。用 `context_get(workspaceId)` 合并配置、能力、后端健康以及调试、采样、RTT、RTOS 状态。后续传 `contextId` 时只重读已绑定的登记文件并核验窗口、端口、PID、主根及凭据。服务端每次调用复核目标、探针、ELF 和调试代次，变化时报 `CONTEXT_STALE`。这些标识限本 stdio 实例，最多保留 256 个绑定。无标识的旧调用仍可使用单工程自动定位。
+4. 同一次工具调用的预检、授权和执行复用同一窗口。绑定本身不授予操作权限。硬件服务保留启动前的目标、文件和租约复核。
 
 两个窗口（例如 VS Code 与 Cursor）打开同一文件夹时返回 `BRIDGE_AMBIGUOUS`，`details.instances` 列出 `hostApp`、`pid`、`startedAt`；用 `EMBERPROBE_BRIDGE_INSTANCE=<instanceId>` 指定实例，EmberProbe 不会自动挑选。找不到时返回 `BRIDGE_UNAVAILABLE`，`details` 中包含 `searchedFrom`、注册表条目数，以及命中了但未启用 Agent 访问的工作区 `bridgeDisabledFor`。协议范围（`protocol` / `minClientProtocol`）与端口、token 同源写入登记，不兼容时返回 `BRIDGE_PROTOCOL_MISMATCH`。
 
@@ -139,19 +140,31 @@ MCP 固定暴露 `core`、`debug` 和 `cubemx` 的全部工具和工作流提示
 - 确认 ID 过期或已使用时透传 `*_CONFIRMATION_INVALID`，服务器不会自动重新申请。
 - CubeMX 生成方法 `cubemx.start` / `cubemx.execute` 只消费确认，计划由 `cubemx.prepare` 签发。因此 `cubemx_start` / `cubemx_execute` 未带确认 ID 时，服务器先以相同候选文件及其内容哈希调用 `cubemx.prepare`，再按上述方式确认；已有 24 小时项目授权时直接执行。`cubemx_prepare` 只返回计划与 `nextStep`，不返回确认 ID，agent 无法用它绕过 `cubemx_execute` / `cubemx_start` 的确认。
 
+在同一显式上下文内，聊天确认返回同一个确认 ID 时，服务器可复用至多 5 分钟的一次性 Flash 预检结果。参数或操作变化直接拒绝。执行仍由宿主检查 ELF 摘要、设备身份、授权和租约。`flash_plan` 预览不签发授权，也不会触发烧录。
+
 MCP 服务器不会因为用户的初始请求就选择 `remember`，也不会自动接受确认。elicitation 由客户端渲染，比聊天文本更接近人的操作证据，但 Bridge 仍不对此做认证（客户端可以被配置为自动应答），确认 ID 的计划绑定与一次性校验保持不变，见 [Agent 信任边界](agent-trust-boundaries.md)。
 
 ## 长任务、超时与取消
 
 - Bridge 是请求/响应模式。请求带 `progressToken` 时，服务器在等待期间每 5 秒发送一次只含已耗时的 `notifications/progress`，避免客户端判定无响应；阶段性进度要等 Bridge 支持流式输出。
 - 超时预算复用 `agent-client.js` 的方法表。状态变更类调用超时后结果未知（`details.resultUnknown: true`），按诊断建议先查询状态，不自动重发。
-- 收到 `notifications/cancelled` 时，`cubemx_execute` 转发 `cubemx.cancel`；烧录与写入不中断，结果按未知处理。`variables_sample` 不转发取消，因为唯一的取消方法 `sampling.stop` 也会停止常驻采样；因此 `count × intervalMs` 限制在 25 分钟以内（超出返回 `SAMPLE_DURATION_TOO_LONG`），保证在导出配置的 30 分钟客户端上限内结束，客户端超时后不会继续占用探针。更长的采集用 `watch_add`（`destination: "chart"`）加 `sampling_control start`，再用 `variables_export_csv` 导出。
+- 收到 `notifications/cancelled` 后关闭该请求，`cubemx_execute` 和 `variables_sample` 只取消本次任务。显式 `cubemx_cancel` 必须提供 `operationId`。取消借用的短采样不会停止用户常驻会话。短采样上限仍为 25 分钟，烧录和写入结果未知时禁止自动重放。
+
+## 归档和批量读取
+
+`chart_history_query` 在历史 Worker 中按归档块的时间索引定位，跳过未选列。首次读取只等待正在写和已排队的批次，固定范围末端的字节偏移。后续请求携带 `cursor`，多面板时继续指定相同的 `panelId`。游标绑定归档文件、scope 和清空代次，有效期 5 分钟，每个归档最多保留 64 个。新追加的同时间戳数据不会混入已有分页。归档已满或出错时检查 `historyTruncated`。
+
+原始点每页默认 200 行，最多 1000 行或约 32000 个 JSON 字符。每页扫描最多约 16 MiB，按块检查。统计仅覆盖当前页，摘要模式跳过行数限制和原始点回传，仍需检查 `nextCursor`。跨页均值用各页 `count` 加权。数字字符串按原值保留，不参与浮点统计。查询不会触发采样启动、重配置、目标读取或用户面板操作。
+
+`debug_snapshot` 复用线程清单，读取栈、作用域和局部变量。多个线程时先指定 `threadId`。`memory_read.ranges` 在 4096 字节总预算内合并相邻或重叠的 Code/SRAM 区间，按原序返回。`debug_evaluate.expressions` 只允许无副作用路径。两者上限均为 16 项。用 `peripherals_list` 的 `start/count` 按寄存器分页，`includeFields: false` 跳过字段和枚举展开。`rtos_snapshot.task` 在宿主按名称筛选任务，`includeStackUsage: false` 可省去栈余量读取。`cubemx_status.summary` 仅传状态和简短诊断。`peripherals_read.partial` 复用界面批读和逐项错误，继续禁止读清零寄存器。`rtt_read.channels` 支持最多 8 个独立游标。
+
+用 `node test/perf/mcp-bench.js` 复测。设置 `EMBER_BENCH_ROOT` 指向装好依赖的基线目录，使用相同脚本和数据比较。定位及本地 HTTP 各预热 20 次、测量 200 次。归档比较在 3 万行、4 列中选同一列和同一 2 秒，预热 5 次、测量 50 次。输出包含 HTTP 调用数、结果 JSON 字节数、p50/p95 毫秒，断言 CSV、两页原始点及摘要一致。测试不衡量实板或模型耗时。
 
 ## 结果与诊断
 
 成功时 `structuredContent` 是 Bridge 的原始结果（数组或标量包在 `result` 中），`content` 是紧凑的 JSON 文本。多数客户端只把 `content` 交给模型，因此文本超过 60000 字符时逐步缩短数组（保留开头若干项）与长字符串，在省略处标注 `… N more items` / `more characters`，并在顶层加 `textTruncated` 说明；文本始终是合法 JSON，`structuredContent` 仍是完整结果。
 
-`variables_export_csv` 带 `outputPath` 时将 CSV 写入工作区内的相对路径，解析链接后的目标也必须位于工作区。结果包含元数据、`output` 绝对路径与 `bytes`。省略 `outputPath` 时，32 KiB 以内的 CSV 内联在 `csv` 中。更大的导出返回 `csvOmitted: true`、`bytes` 与 `nextStep`。
+`variables_export_csv` 带 `outputPath` 时由宿主直接写入工作区内的相对 .csv 文件，临时文件完成后原子改名，Bridge 只返回元数据。旧宿主兼容路径仍可能传输正文，解析链接后的目标也必须位于工作区。结果包含元数据、`output` 绝对路径与 `bytes`。省略 `outputPath` 时，32 KiB 以内的 CSV 内联在 `csv` 中。更大的导出返回 `csvOmitted: true`、`bytes` 与 `nextStep`。
 
 失败时 `isError: true`。`diagnosticForError` 生成 `structuredContent`，其中含错误码、分类、阶段、原因、重试建议和详情。建议使用 MCP 工具名，例如 `debug_start`。`actions: [{ method: "debug.start" }]` 提供对应的机器可读 Bridge 方法。
 

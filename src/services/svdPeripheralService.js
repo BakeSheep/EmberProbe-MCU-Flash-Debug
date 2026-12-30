@@ -567,6 +567,18 @@ class SvdPeripheralService {
         const peripheralFilter = String(params.peripheral || "")
             .trim()
             .toLowerCase();
+        const paged = params.start !== undefined || params.count !== undefined;
+        const { start = 0, count = 50, includeFields = true } = params;
+        if (
+            !Number.isSafeInteger(start) ||
+            start < 0 ||
+            !Number.isInteger(count) ||
+            count < 1 ||
+            count > 200 ||
+            typeof includeFields !== "boolean"
+        )
+            throw Object.assign(new Error("Invalid SVD register page"), { code: "INVALID_PARAMS" });
+        let total = 0;
         const peripherals = model.peripherals
             .map((peripheral) => ({
                 ...peripheral,
@@ -585,6 +597,10 @@ class SvdPeripheralService {
                                 .includes(query)
                         );
                     })
+                    .filter(() => {
+                        const index = total++;
+                        return !paged || (index >= start && index < start + count);
+                    })
                     .map((register) => ({
                         ...register,
                         writeConstraint: jsonConstraint(register.writeConstraint),
@@ -592,19 +608,25 @@ class SvdPeripheralService {
                             register.resetValue === undefined ? undefined : hex(register.resetValue, register.size),
                         resetMask:
                             register.resetMask === undefined ? undefined : hex(register.resetMask, register.size),
-                        fields: register.fields.map((field) => ({
-                            ...field,
-                            writeConstraint: jsonConstraint(field.writeConstraint),
-                            enumerations: field.enumerations.map((entry) => ({
-                                ...entry,
-                                value: hex(entry.value, field.bitWidth),
-                                mask: entry.mask === null ? undefined : hex(entry.mask, field.bitWidth)
-                            }))
-                        }))
+                        fields: !includeFields
+                            ? undefined
+                            : register.fields.map((field) => ({
+                                  ...field,
+                                  writeConstraint: jsonConstraint(field.writeConstraint),
+                                  enumerations: field.enumerations.map((entry) => ({
+                                      ...entry,
+                                      value: hex(entry.value, field.bitWidth),
+                                      mask: entry.mask === null ? undefined : hex(entry.mask, field.bitWidth)
+                                  }))
+                              }))
                     }))
             }))
-            .filter((peripheral) => peripheral.registers.length || (!query && !peripheralFilter));
-        return { svd: model.svd, peripherals };
+            .filter((peripheral) => peripheral.registers.length || (!paged && !query && !peripheralFilter));
+        return {
+            svd: model.svd,
+            peripherals,
+            ...(paged ? { start, total, ...(start + count < total ? { nextStart: start + count } : {}) } : {})
+        };
     }
 
     async _withAccess(method, args, write = false) {
@@ -915,6 +937,17 @@ class SvdPeripheralService {
     }
 
     async read(params = {}) {
+        if (params.partial === true) {
+            if (
+                !Array.isArray(params.targets) ||
+                !params.targets.length ||
+                params.targets.length > 64 ||
+                params.targets.some((t) => typeof t !== "string" || !t.trim())
+            )
+                throw Object.assign(new Error("Choose 1..64 SVD targets"), { code: "INVALID_PARAMS" });
+            const result = await this.readForView(params.targets, params.accessGeneration);
+            return { ...result, partial: result.registers.some((r) => !!r.error) };
+        }
         if (this.accessProvider) return this._withAccess("read", [params]);
         const model = await this.model();
         const guard = this._guard();

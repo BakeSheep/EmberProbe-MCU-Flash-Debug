@@ -16,6 +16,11 @@ const { buildThemeCss } = require("../theme-defaults");
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
 
 async function testFileMemento() {
+    await scenario("Resolve nested project roots consistently with explicit MCP contexts", () => {
+        const child = path.join(REPO_ROOT, "clion");
+        const shim = createVscodeShim({ workspaceFolders: [REPO_ROOT, child] });
+        assert.equal(shim.workspace.getWorkspaceFolder(shim.Uri.file(path.join(child, "a.elf"))).index, 1);
+    });
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-memento-"));
     try {
         await scenario("Independent projects merge shared keys and observe other hosts' updates", async () => {

@@ -182,6 +182,7 @@ const TEST_GROUPS = Object.freeze({
         "adaptive-sampling.test.js",
         "agent-debug-inspection.test.js",
         "agent-diagnostics.test.js",
+        "agent-history.test.js",
         "agent-lifecycle.test.js",
         "agent-static-variables.test.js",
         "agent-cu-static-variables.test.js",

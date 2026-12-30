@@ -65,6 +65,10 @@ const buffer = zlib.inflateSync(Buffer.from(fixture.elf, "base64"));
                     }
                 }
             });
+        const description = await provider._agentOps.describeVariable({ name: "ep7", start: 1, count: 1 });
+        assert.equal(description.nextStart, 2);
+        assert.equal(description.members[0].name, "port");
+        assert.equal(reads.length, 0);
         const read = (variables) => provider._agentOps.readVariables({ variables });
 
         // Display names resolve to the same symbol in layout prefetch and planning.
@@ -122,6 +126,16 @@ const buffer = zlib.inflateSync(Buffer.from(fixture.elf, "base64"));
             sampled.variableErrors.map((entry) => entry.requestedName),
             ["nope"]
         );
+
+        const summary = await provider._agentOps.sampleVariables({
+            variables: ["counter"],
+            count: 2,
+            intervalMs: 5,
+            summaryOnly: true
+        });
+        assert.equal(summary.samples, undefined);
+        assert.equal(summary.summary.counter.count, 2);
+        assert.equal(summary.summary.counter.last, sampled.samples[1].values.counter.value);
 
         // All-failing requests keep the previous error codes.
         await assert.rejects(read(["nope"]), (error) => error.code === "VARIABLE_NOT_FOUND" && !error.details);

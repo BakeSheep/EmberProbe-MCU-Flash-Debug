@@ -572,7 +572,10 @@ function createVscodeShim(options = {}) {
         getWorkspaceFolder(uri) {
             const fsPath = uri?.fsPath || (typeof uri === "string" ? uri : "");
             if (!fsPath) return undefined;
-            return workspaceFolders.find((folder) => isInsideDir(fsPath, folder.uri.fsPath));
+            // Nested projects belong to the most specific folder, as in VS Code and MCP root matching.
+            return workspaceFolders
+                .filter((folder) => isInsideDir(fsPath, folder.uri.fsPath))
+                .sort((a, b) => b.uri.fsPath.length - a.uri.fsPath.length)[0];
         },
         getConfiguration(section = "", _resource = undefined) {
             const prefix = section ? `${section}.` : "";

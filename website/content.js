@@ -56,6 +56,11 @@ const agentClients = [
 
 const mcpTools = {
     config: [
+        "project_initialize",
+        "workspace_list",
+        "context_get",
+        "project_build",
+        "build_status",
         "config_get",
         "config_set",
         "project_discover",
@@ -65,20 +70,29 @@ const mcpTools = {
         "probe_scan_targets"
     ],
     target: ["chip_read", "target_control", "fault_read"],
-    flash: ["deployment_plan", "flash_program", "flash_verify"],
-    variables: ["variables_list", "variables_read", "variables_write"],
+    flash: ["deployment_list", "deployment_plan", "flash_plan", "flash_program", "flash_verify"],
+    variables: ["variables_describe", "variables_list", "variables_read", "variables_write"],
     watch: ["chart_panels_list", "watch_add", "watch_list", "watch_remove"],
     sampling: [
         "variables_sample",
         "sampling_status",
         "sampling_control",
         "sampling_configure",
+        "chart_history_query",
+        "chart_fft",
         "chart_history_status",
         "chart_history_clear",
         "variables_export_csv"
     ],
     debug: ["debug_status", "debug_select", "debug_start", "debug_control"],
-    inspect: ["debug_inspect", "debug_evaluate", "memory_read", "debug_breakpoints_list", "debug_breakpoints_update"],
+    inspect: [
+        "debug_snapshot",
+        "debug_inspect",
+        "debug_evaluate",
+        "memory_read",
+        "debug_breakpoints_list",
+        "debug_breakpoints_update"
+    ],
     rtos: ["rtos_status", "rtos_snapshot"],
     peripherals: ["svd_list", "svd_bind", "svd_download", "peripherals_list", "peripherals_read", "peripherals_write"],
     rtt: ["rtt_status", "rtt_read", "rtt_control", "rtt_configure", "rtt_record", "rtt_write"],

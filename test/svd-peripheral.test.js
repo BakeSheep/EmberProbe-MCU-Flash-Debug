@@ -141,10 +141,29 @@ class FakeDebugBridge {
         assert.strictEqual(listed.peripherals[0].registers[0].path, "GPIOA.MODER");
         assert.strictEqual(listed.peripherals[0].registers[0].fields[1].enumerations[1].name, "Output");
 
+        await scenario("Page registers before expanding optional field definitions", async () => {
+            const page = await service.list({ peripheral: "GPIOA", count: 1, start: 1, includeFields: false });
+            assert.equal(page.nextStart, 2);
+            assert.equal(page.peripherals[0].registers[0].path, "GPIOA.ALT");
+            assert.equal(page.peripherals[0].registers[0].fields, undefined);
+            await assert.rejects(service.list({ count: 0 }), { code: "INVALID_PARAMS" });
+        });
         const read = await service.read({ targets: ["GPIOA.MODER.MODE0", "GPIOA.WIDE"] });
         assert.strictEqual(read.registers[0].value, "0x00000005");
         assert.strictEqual(read.registers[0].fields[0].enum, "Output");
         assert.strictEqual(read.registers[1].value, "0x0807060504030201");
+        await scenario("Read valid registers only once while preserving side-effect and name errors", async () => {
+            const n = debugBridge.reads.length;
+            const result = await service.read({
+                partial: true,
+                targets: ["GPIOA.STATUS", "GPIOA.MODER", "absent", "GPIOA.MODER.MODE0"]
+            });
+            assert.equal(result.partial, true);
+            assert.equal(result.registers[0].code, "PERIPHERAL_READ_SIDE_EFFECT");
+            assert.equal(result.registers[2].code, "SVD_TARGET_NOT_FOUND");
+            assert.equal(result.registers[1].value, result.registers[3].value);
+            assert.equal(debugBridge.reads.length - n, 1);
+        });
         const readsBeforeInvalidBatch = debugBridge.reads.length;
         await assert.rejects(
             () =>

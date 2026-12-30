@@ -56,6 +56,15 @@ const { diagnosticForError } = require("../src/agent/client");
     bridge.paused = true;
     bridge.stopEpoch = 1;
     const inspection = new AgentDebugInspection(bridge);
+    await scenario("Collect a stack and its locals with one thread lookup", async () => {
+        const snapshot = await inspection.snapshot();
+        assert.strictEqual(snapshot.locals[1].value, "18446744073709551615");
+        assert.deepStrictEqual(
+            calls.map((c) => c.command),
+            ["threads", "stackTrace", "scopes", "variables"]
+        );
+        calls.length = 0;
+    });
     const threads = await inspection.inspect({ action: "threads" });
     assert.strictEqual(threads.threads[0].id, 7);
     assert.strictEqual(threads.sessionId, session.id);
@@ -185,6 +194,30 @@ const { diagnosticForError } = require("../src/agent/client");
         evaluationBridge.paused = true;
         evaluationBridge.stopEpoch = 4;
         const evaluation = new AgentDebugInspection(evaluationBridge);
+        await scenario("Merge adjacent safe ranges and retain per-item results", async () => {
+            const batch = await evaluation.readMemory({
+                ranges: [
+                    { address: 2, length: 2 },
+                    { address: 0, length: 2 },
+                    { address: 1, length: 1 }
+                ]
+            });
+            assert.deepStrictEqual(
+                batch.results.map((r) => r.hex),
+                ["beef", "dead", "ad"]
+            );
+            assert.strictEqual(requests.length, 1);
+            await assert.rejects(evaluation.readMemory({ ranges: [{ address: 0 }, { address: 0x40000000 }] }), {
+                code: "MEMORY_REGION_NOT_ALLOWED"
+            });
+            await assert.rejects(evaluation.readMemory({ ranges: [{ address: 0, length: 4096 }, { address: 1 }] }), {
+                code: "DEBUG_INSPECTION_INVALID"
+            });
+            assert.strictEqual(requests.length, 1);
+            const r = await evaluation.evaluate({ expressions: ["sensor.pos", "reset()"] });
+            assert.strictEqual(r.results[1].error.code, "DEBUG_EXPRESSION_REJECTED");
+            assert.strictEqual(requests.length, 2);
+        });
         const value = await evaluation.evaluate({ expression: " sensor.pos " });
         assert.deepStrictEqual(requests.at(-1), {
             command: "evaluate",
