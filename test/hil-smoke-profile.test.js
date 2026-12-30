@@ -97,6 +97,8 @@ assert.deepStrictEqual(parseArgs(["--profile", "a,b", "--profile=c", "--pause", 
 assert.throws(() => parseArgs(["--profile"]), invalid(/needs a value/));
 assert.throws(() => parseArgs(["--flash-anyway", "1"]), invalid(/Unknown option/));
 assert.throws(() => parseArgs(["stray"]), invalid(/Unexpected/));
+assert.deepStrictEqual(parseArgs(["--suite", "smoke"]), { profiles: [] });
+assert.throws(() => parseArgs(["--suite", "rtt"]), invalid(/Unknown suite/));
 assert.strictEqual(parseArgs(["--repeat", "5"]).repeat, 5);
 for (const value of ["0", "51", "1.5", "x"])
     assert.throws(() => parseArgs(["--repeat", value]), invalid(/--repeat/), value);
@@ -115,8 +117,7 @@ const checked = withProfile({
             write: { target: "TIM7.PSC", value: 1 },
             reject: [{ target: "TIM7.EGR", value: "1", code: "PERIPHERAL_WRITE_NOT_ALLOWED" }]
         },
-        negative: { readOnly: "uxTopUsedPriority" },
-        rtt: { stress: { enabled: true, rate: 96000 } }
+        negative: { readOnly: "uxTopUsedPriority" }
     }
 });
 const linuxChecked = resolveProfile(checked, "h750-jlink", "linux");
@@ -128,7 +129,6 @@ assert.deepStrictEqual(linuxChecked.checks.sampling, {
     intervalMs: 50
 });
 assert.strictEqual(linuxChecked.checks.breakpoint, "App_Tick");
-assert.deepStrictEqual(linuxChecked.checks.rtt.stress, { enabled: true, rate: 96000 });
 assert.deepStrictEqual(linuxChecked.checks.peripherals.write, { target: "TIM7.PSC", value: "1" });
 assert.deepStrictEqual(linuxChecked.checks.negative, { readOnly: "uxTopUsedPriority", outOfBounds: null });
 const badCheck = (checks, pattern, extra = {}) =>

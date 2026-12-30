@@ -104,16 +104,6 @@ function resolveChecks(raw = {}, profile, platform) {
         }));
         checks.peripherals = { read, write, reject };
     }
-    // Consumed by rtt-smoke.test.js; nosymElf has the control block symbol stripped, to exercise location by scan.
-    if (raw.rtt)
-        checks.rtt = {
-            controlBlockAddress: raw.rtt.controlBlockAddress ? String(raw.rtt.controlBlockAddress) : "",
-            nosymElf: raw.rtt.nosymElf ? platformPath(raw.rtt.nosymElf, platform, "checks.rtt.nosymElf", profile) : "",
-            sectionScan: raw.rtt.sectionScan !== false,
-            scanSpeedKhz: Number(raw.rtt.scanSpeedKhz ?? 0),
-            searchRange: raw.rtt.searchRange || null,
-            stress: raw.rtt.stress || null
-        };
     if (raw.negative)
         checks.negative = {
             readOnly: raw.negative.readOnly ? variableName(raw.negative.readOnly, profile) : null,
@@ -218,11 +208,13 @@ function parseArgs(argv) {
         const value = inline ?? argv[++index];
         if (value === undefined || value.startsWith("--")) throw invalid(`--${key} needs a value`);
         if (key === "profile") options.profiles.push(...splitList(value));
-        else if (key === "repeat") {
+        else if (key === "suite") {
+            if (value !== "smoke") throw invalid(`Unknown suite: ${value}`);
+        } else if (key === "repeat") {
             options.repeat = Number(value);
             if (!Number.isInteger(options.repeat) || options.repeat < 1 || options.repeat > 50)
                 throw invalid("--repeat must be an integer from 1 to 50");
-        } else if (["config", "platforms", "distro", "wsl-dir", "suite"].includes(key)) options[key] = value;
+        } else if (["config", "platforms", "distro", "wsl-dir"].includes(key)) options[key] = value;
         else throw invalid(`Unknown option: --${key}`);
     }
     return options;
