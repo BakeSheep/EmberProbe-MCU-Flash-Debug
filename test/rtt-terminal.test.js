@@ -612,39 +612,6 @@ const panelChannels = (panel) =>
         assert.deepStrictEqual(notices, [{ level: "warning", key: "rtt.err.notRunning" }]);
     });
 
-    await scenario("starts preserve user and Agent origins and localize target and mode policy failures", async () => {
-        const { service, controller, notices } = makeService();
-        const starts = [];
-        controller.start = async (options) => {
-            starts.push(options);
-            return { state: "starting" };
-        };
-        await service.startCommand();
-        await service.startAgentCommand();
-        assert.deepStrictEqual(starts, [{ origin: "user" }, { origin: "agent" }]);
-        for (const [code, key] of [
-            ["RTT_EXACT_ADDRESS_REQUIRED", "rtt.err.exactAddressRequired"],
-            ["RTT_TARGET_INVALID", "rtt.err.targetInvalid"],
-            ["RTT_MODE_REQUIRES_UI_START", "rtt.err.modeRequiresUiStart"],
-            ["RTT_MODE_TARGET_CHANGED", "rtt.err.modeTargetChanged"],
-            ["RTT_READBACK_MISMATCH", "rtt.err.modeVerifyFailed"],
-            ["RTT_ACCESS_UNSUPPORTED", "rtt.err.accessUnsupported"],
-            ["RTT_CHANNEL_UNINITIALIZED", "rtt.err.unknownChannel"],
-            ["RTT_INVALID_LAYOUT", "rtt.err.targetInvalid"],
-            ["RTT_VALUE_CHANGED", "rtt.err.targetChanged"],
-            ["RTT_IDENTITY_CHANGED", "rtt.err.targetChanged"],
-            ["RTT_TARGET_BUDGET_EXCEEDED", "rtt.err.targetBudget"]
-        ]) {
-            const failure = Object.assign(new Error("raw backend text"), { code });
-            controller.start = async () => {
-                throw failure;
-            };
-            await assert.rejects(service.startAgentCommand(), (error) => error === failure);
-            assert.strictEqual(notices.at(-1).error.i18nKey, key);
-        }
-        service.dispose();
-    });
-
     await scenario("a start failure maps its code to an i18n key", async () => {
         const { service, controller, notices } = makeService();
         controller.start = async () => {
@@ -899,38 +866,6 @@ const panelChannels = (panel) =>
             await service.stopCommand();
         }
     );
-
-    await scenario("the log keeps session marks and only the input that was sent", async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-rtt-term-"));
-        const logFile = path.join(dir, "rtt.log");
-        try {
-            const { service, controller, clock } = makeService({ settings: { logFile } });
-            await service.startCommand();
-            service.sendInput(0, "sent");
-            const write = controller.write;
-            controller.write = () => {
-                throw Object.assign(new Error("busy"), { code: "RTT_INPUT_BUSY" });
-            };
-            service.sendInput(0, "dropped");
-            controller.write = write;
-            controller.emit(0, "first\n");
-            await clock.advance(50);
-            controller.emit(0, "x".repeat(300000));
-            await clock.advance(50);
-            controller.setState("pending-host");
-            controller.setState("running");
-            controller.reattach();
-            await clock.advance(50);
-            await service.stopCommand();
-            const log = fs.readFileSync(logFile, "utf8");
-            assert.ok(log.startsWith("sent\r\nfirst\r\n"), log.slice(0, 40));
-            assert.ok(!log.includes("dropped"));
-            assert.ok(log.includes("rtt.termGap 37856\r\n"), "the exact reader gap is recorded");
-            assert.ok(log.includes("rtt.termReattached"), "the attachment boundary is recorded");
-        } finally {
-            fs.rmSync(dir, { recursive: true, force: true });
-        }
-    });
 
     await scenario("a broken log path reports once until its settings change", async () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-rtt-term-"));

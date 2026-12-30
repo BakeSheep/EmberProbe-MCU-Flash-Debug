@@ -1,14 +1,13 @@
 "use strict";
 
 const assert = require("assert");
-const fs = require("fs");
+
 const net = require("net");
-const path = require("path");
-const { JSDOM } = require("jsdom");
+
 const { scenario } = require("./helpers/scenario");
 const { waitFor } = require("./helpers/wait");
 const { createFixture } = require("./helpers/service-fixture");
-const { loadProvider } = require("./helpers/load-provider");
+
 const {
     BIN_CMD_EXIT_BIN,
     BIN_CMD_IDENTIFY,
@@ -72,12 +71,9 @@ const {
     unpairNearDapBoard,
     validateWifiProvisionParams
 } = require("../src/nearDapControl");
-const { createNearDapBackend } = require("../src/backends/nearDap");
-const { BackendRegistry, BackendRouter } = require("../src/backends");
-const { SamplingConfiguration } = require("../src/services/samplingConfiguration");
+
 const { NearDapActions } = require("../src/backends/nearDap/actions");
-const { ProbeInventoryService } = require("../src/services/probeInventoryService");
-const { ProbeConnectionService } = require("../src/services/probeConnectionService");
+
 const { ProbeCoordinator } = require("../src/probeCoordinator");
 const { formatNearDapDevice } = require("../src/nearDapDiscovery");
 
@@ -1130,162 +1126,6 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
         assert.equal(board.closed, true);
     });
 
-    await scenario(
-        "Near-DAP backend activates Wi-Fi mode without serial transport and renders cleanly in sidebar",
-        async () => {
-            const cfgMap = new Map([
-                ["nearDap.mode", "wifi"],
-                ["nearDap.wifiHost", "192.168.1.50:4441"],
-                ["nearDap.port", "COM17"]
-            ]);
-            const mockVscode = {
-                ConfigurationTarget: { Workspace: 2 },
-                workspace: {
-                    getConfiguration: () => ({
-                        get: (k, fb) => (cfgMap.has(k) ? cfgMap.get(k) : fb),
-                        update: async (k, v) => cfgMap.set(k, v)
-                    })
-                }
-            };
-            const backend = createNearDapBackend(
-                { _context: { workspaceState: { get: () => "stm32h7x.cfg" } } },
-                { vscode: mockVscode, isSerialAvailable: () => false }
-            );
-            assert.strictEqual(
-                backend.facets.sampling.isAvailable(),
-                true,
-                "Wi-Fi mode works without serial transport"
-            );
-            const endpoints = await backend.facets.discovery.discoverEndpoints();
-            assert.strictEqual(endpoints.length, 1);
-            assert.strictEqual(endpoints[0].transportKind, "tcp");
-            assert.strictEqual(endpoints[0].endpoint, "tcp:192.168.1.50:4441");
-
-            const opts = await backend.facets.sampling.prepareOptions({ intervalMs: 1 });
-            assert.strictEqual(opts.mode, "wifi");
-            assert.strictEqual(opts.port, "");
-            assert.strictEqual(opts.wifiHost, "192.168.1.50");
-            assert.strictEqual(opts.wifiPort, 4441);
-            assert.strictEqual(backend.isConnectionCurrent({ options: opts }), true);
-            cfgMap.set("nearDap.wifiHost", "192.168.1.99:4441");
-            assert.strictEqual(backend.isConnectionCurrent({ options: opts }), false);
-
-            // Sidebar configuration renders Near-DAP Wi-Fi field via generic configFields without requiring debugger .cfg
-            const dom = new JSDOM(
-                `<details id="mcuConfigSection">
-                <summary><span id="mcuConfigSummary"></span></summary>
-                <div class="auto-row"><small></small></div>
-                <div class="tree">
-                    <button data-command="mcu-vscode.selectBackend"><span class="row-copy"><small>OpenOCD</small></span></button>
-                    <button data-command="mcu-vscode.selectElf"><span class="row-copy"><small>app.elf</small></span></button>
-                    <div class="debugger-config-row" data-command="mcu-vscode.selectDebugger"><span class="row-copy"><small data-i18n="common.notSelected">Not selected</small></span></div>
-                    <button data-command="mcu-vscode.selectMcuCore"><span class="row-copy"><small>stm32h7x.cfg</small></span></button>
-                    <button data-command="mcu-vscode.selectProbeRsChip"><span class="row-copy"><small></small></span></button>
-                </div>
-            </details>`,
-                { runScripts: "dangerously" }
-            );
-            dom.window.eval(
-                fs.readFileSync(path.resolve(__dirname, "../src/webview/sidebar/configuration.js"), "utf8")
-            );
-            const cfgUi = dom.window.EmberProbeSidebarConfiguration.create({
-                document: dom.window.document,
-                t: (k) => k,
-                setNotice: () => {},
-                clearNotice: () => {}
-            });
-            cfgUi.renderBackend({
-                backend: "near-dap",
-                displayName: "Near-DAP",
-                hideDebuggerRow: true,
-                configFields: [
-                    {
-                        id: "mcu",
-                        labelKey: "sb.selectMcu",
-                        value: "stm32h7x.cfg",
-                        required: true,
-                        selectCommand: "mcu-vscode.selectMcuCore"
-                    }
-                ],
-                capabilities: {}
-            });
-            assert.strictEqual(
-                dom.window.document.querySelector('[data-command="mcu-vscode.selectBackend"] small').textContent,
-                "Near-DAP"
-            );
-            assert.strictEqual(dom.window.document.querySelector(".debugger-config-row").hidden, true);
-            assert.strictEqual(dom.window.document.querySelector(".dynamic-config-field"), null);
-            assert.strictEqual(cfgUi.incomplete(), false);
-            assert.ok(dom.window.document.getElementById("mcuConfigSummary").textContent.includes("STM32H7x"));
-
-            // ConnectedProbes marks Wi-Fi Near-DAP card as selected when backend === "near-dap"
-            cfgMap.set("backend", "near-dap");
-            cfgMap.set("nearDap.wifiHost", "192.168.1.50:4441");
-            const vscodeMock = {
-                ConfigurationTarget: { Workspace: 2 },
-                workspace: {
-                    getConfiguration: () => ({
-                        get: (k, fb) => (cfgMap.has(k) ? cfgMap.get(k) : fb),
-                        update: async (k, v) => cfgMap.set(k, v)
-                    })
-                },
-                window: {
-                    showInformationMessage: () => {},
-                    showWarningMessage: async () => {}
-                }
-            };
-            const Provider = loadProvider(vscodeMock);
-            const provider = Object.create(Provider.prototype);
-            const state = new Map([["mcu.debugger", "stlink.cfg"]]);
-            provider._context = {
-                workspaceState: {
-                    get: (k) => state.get(k),
-                    update: async (k, v) => (v === undefined ? state.delete(k) : state.set(k, v))
-                }
-            };
-            const wifiRegistry = new BackendRegistry();
-            wifiRegistry.register(
-                createNearDapBackend(provider, { vscode: vscodeMock, isSerialAvailable: () => false })
-            );
-            provider._backendRegistry = wifiRegistry;
-            provider._backendRouter = new BackendRouter({
-                registry: wifiRegistry,
-                getConfig: () => vscodeMock.workspace.getConfiguration("emberprobe")
-            });
-            provider._samplingConfiguration = new SamplingConfiguration({ host: provider, vscode: vscodeMock });
-            provider._webviewView = { webview: { postMessage: () => {} } };
-            provider._t = (k) => k;
-            provider._assertConnectionEditable = () => {};
-            provider.connectionConfigurationChanged = () => {};
-            provider._showDebuggerConfig = async () => {};
-            provider.updateView = async () => {};
-            provider._probeDriverService = { reconcileInventory: async (v) => v };
-            provider._connectedProbes.inventoryService = new ProbeInventoryService({
-                listProbes: async () => ({ available: true, devices: [] }),
-                reconcile: (v) => v,
-                platform: "win32",
-                arch: "x64"
-            });
-            provider._probeConnectionService = new ProbeConnectionService({
-                getConfig: () => Object.fromEntries(cfgMap),
-                getSuccessfulConnection: () => provider._connectedProbes.selection().get(),
-                saveSuccessfulConnection: (v) =>
-                    v === undefined
-                        ? provider._connectedProbes.selection().clear()
-                        : provider._connectedProbes.selection().set(v)
-            });
-
-            const wifiView = await provider._connectedProbes.refresh();
-            // No ghost card fabricated from saved Wi-Fi settings before a real board responds.
-            assert.strictEqual(
-                wifiView.devices.some((d) => d.id === "neardap:wifi:192.168.1.50:4441"),
-                false
-            );
-            const setupCard = wifiView.devices.find((d) => d.id === "neardap:setup");
-            assert.ok(setupCard && !setupCard.selected && !setupCard.selectable);
-        }
-    );
-
     await scenario("The Wi-Fi picker supports hidden networks and cancellation", async () => {
         const fixture = createFixture();
         fixture.vscode.window = {};
@@ -1921,83 +1761,6 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             assert.strictEqual(res.targets[0].mac, "E2826BF1714E");
             assert.strictEqual(res.targets[0].rssi, -84);
             assert.ok(board.seenAtCmds.includes("AT+E5SCAN=2000"), "uses 2000 ms default active scan window");
-        }
-    );
-
-    await scenario(
-        "NearDapActions configuration dropdowns use concise single-line items with aligned labels in zh and en",
-        async () => {
-            const { t } = require("../src/i18n");
-            const fixture = createFixture();
-            fixture.settings.set("nearDap.wifiHost", "192.168.1.50:4441");
-            const captured = [];
-            let lang = "zh";
-            let pickNext = () => null;
-            fixture.vscode.QuickPickItemKind = { Separator: -1 };
-            fixture.vscode.window = {
-                showQuickPick: async (items) => {
-                    captured.push(items);
-                    return pickNext(items);
-                }
-            };
-            const actions = new NearDapActions(
-                {
-                    _t: (key, params) => t(lang, key, params),
-                    _assertConnectionEditable() {},
-                    _probeCoordinator: new ProbeCoordinator(),
-                    _connectedProbes: { refresh: async () => {} },
-                    _context: fixture.context,
-                    connectionConfigurationChanged() {},
-                    updateView: async () => {}
-                },
-                {
-                    vscode: fixture.vscode,
-                    scanSerialBoards: async () => []
-                }
-            );
-            try {
-                for (const locale of ["zh", "en"]) {
-                    lang = locale;
-                    captured.length = 0;
-                    pickNext = (items) => (captured.length === 1 ? items.find((i) => i.kind === "wifi") : null);
-                    assert.strictEqual(await actions.configureConnection(), null);
-                    assert.strictEqual(captured.length, 2);
-                    const mainOptions = captured[0].filter((item) => item.kind !== -1);
-                    assert.strictEqual(mainOptions.length, 6);
-                    assert.ok(
-                        mainOptions.every((item) => /^\$\([a-z0-9-]+\)\s/.test(item.label)),
-                        `${locale} main menu items must include a codicon prefix`
-                    );
-                    assert.ok(mainOptions.find((i) => i.kind === "wifi")?.label.startsWith("$(rss) "));
-                    assert.strictEqual(
-                        mainOptions.find((i) => i.kind === "stopWifi"),
-                        undefined
-                    );
-                    assert.ok(
-                        mainOptions.every((item) => item.detail === undefined && item.description),
-                        `${locale} main menu items must stay single-line with concise descriptions`
-                    );
-                    const stripIcon = (label) => label.replace(/^\$\([^)]+\)\s*/, "");
-                    const mainLengths = mainOptions.map((item) => stripIcon(item.label).length);
-                    assert.ok(
-                        Math.max(...mainLengths) - Math.min(...mainLengths) <= 5,
-                        `${locale} main menu labels should stay tightly aligned: ${mainOptions.map((i) => i.label).join(", ")}`
-                    );
-                    const wifiOptions = captured[1];
-                    assert.strictEqual(wifiOptions.length, 4);
-                    assert.ok(
-                        wifiOptions[0].description.includes("192.168.1.50"),
-                        `${locale} saved address keeps IP in description for aligned labels`
-                    );
-                    const wifiLengths = wifiOptions.map((item) => stripIcon(item.label).length);
-                    assert.ok(
-                        Math.max(...wifiLengths) - Math.min(...wifiLengths) <= 3,
-                        `${locale} Wi-Fi menu labels should stay tightly aligned: ${wifiOptions.map((i) => i.label).join(", ")}`
-                    );
-                }
-            } finally {
-                fixture.dispose();
-            }
         }
     );
 

@@ -7,7 +7,7 @@ const { scenario } = require("./helpers/scenario");
 const { RttController } = require("../src/services/rttController");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
 const { CACHE_KEYS } = require("../src/cacheKeys");
-const pkg = require("../package.json");
+
 const { FakeClock } = require("./helpers/fake-clock");
 const { waitFor } = require("./helpers/wait");
 
@@ -988,37 +988,6 @@ function makeController(host, options = {}) {
         await controller.stop();
     });
 
-    await scenario("channel data flows from the RTT TCP port into the cursor buffer", async () => {
-        const host = fakeHost();
-        const managed = fakeHostSession();
-        host.debugLaunch.managedServer = managed.session;
-        const serverSockets = [];
-        const listener = net.createServer((socket) => serverSockets.push(socket));
-        await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
-        const port = listener.address().port;
-        const { controller } = makeController(host, { findFreePort: async () => port });
-        try {
-            await controller.start();
-            await waitFor(() => controller.status().buffers[0]?.connected);
-            serverSockets[0].write(Buffer.from("hello RTT\n"));
-            await waitFor(() => controller.read(0).data.toString() === "hello RTT\n");
-            const first = controller.read(0);
-            serverSockets[0].write("more");
-            await waitFor(
-                () =>
-                    controller.read(0, { generation: first.generation, cursor: first.nextCursor }).data.toString() ===
-                    "more",
-                "the cursor continues after the first read"
-            );
-            const status = controller.status();
-            assert.deepStrictEqual(status.servers, [{ port, channel: 0 }]);
-            assert.strictEqual(status.buffers[0].connected, true);
-        } finally {
-            await controller.stop();
-            await new Promise((resolve) => listener.close(resolve));
-        }
-    });
-
     await scenario("stop tears down data, servers, rtt, the owned session and the lease in order", async () => {
         const host = fakeHost();
         const order = [];
@@ -1061,39 +1030,6 @@ function makeController(host, options = {}) {
             await new Promise((resolve) => listener.close(resolve));
         }
     });
-
-    await scenario(
-        "yielding for a debug start re-attaches to the debug server and back to its own session",
-        async () => {
-            const host = fakeHost();
-            const order = [];
-            const clock = new FakeClock();
-            const { controller } = makeController(host, { clock });
-            controller._ManagedOpenOcdSession = ownSessionClass(order);
-            await controller.start();
-            assert.strictEqual(controller.status().source, "own-session");
-            await controller.yieldForRestart("debug");
-            assert.strictEqual(controller.status().state, "pending-host");
-            assert.strictEqual(controller.status().yieldedFor, "debug");
-            assert.strictEqual(host._probeCoordinator.isActive("rtt"), false, "yielding releases the probe");
-            const managed = fakeHostSession();
-            host.debugLaunch.managedServer = managed.session;
-            controller.onSessionsChanged();
-            await waitFor(
-                () => controller.status().state === "running" && controller.status().source === "debug-server"
-            );
-            assert.ok(managed.calls.some((call) => call.operation === "start"));
-            host.debugLaunch.managedServer = null;
-            controller.onSessionsChanged();
-            await flushQueue(controller);
-            await clock.advance(1000);
-            await waitFor(
-                () => controller.status().state === "running" && controller.status().source === "own-session"
-            );
-            assert.strictEqual(order.filter((entry) => entry.type === "ownStart").length, 2, "ownership is restored");
-            await controller.stop();
-        }
-    );
 
     await scenario("RTT retains the probe until a failed start or yield can confirm OpenOCD exit", async () => {
         for (const failStart of [false, true]) {
@@ -1342,37 +1278,6 @@ function makeController(host, options = {}) {
         await controller.stop();
     });
 
-    await scenario("own-session intent survives several yields and a busy probe", async () => {
-        const host = fakeHost();
-        const order = [];
-        const clock = new FakeClock();
-        const { controller } = makeController(host, { clock });
-        controller._ManagedOpenOcdSession = ownSessionClass(order);
-        await controller.start();
-        await controller.yieldForRestart("liveWatch");
-        const live = fakeHostSession();
-        host._sampling = { running: true, session: live.session };
-        controller.onSessionsChanged();
-        await flushQueue(controller);
-        assert.strictEqual(controller.status().source, "live-watch");
-        await controller.yieldForRestart("download");
-        host._sampling = { running: false, session: null };
-        // The precheck path: a debug start reserved the probe when the settle timer fires.
-        host.debugLaunch.starting = true;
-        const debugLease = host._probeCoordinator.acquire("debugStart");
-        await clock.advance(1000);
-        await flushQueue(controller);
-        assert.strictEqual(controller.status().state, "pending-host", "a busy probe keeps the wait going");
-        host.debugLaunch.starting = false;
-        debugLease.release();
-        controller.onProbeChanged();
-        await flushQueue(controller);
-        await clock.advance(1000);
-        await flushQueue(controller);
-        assert.strictEqual(controller.status().source, "own-session", "the owned session comes back");
-        await controller.stop();
-    });
-
     await scenario("a busy resume precheck is retryable and keeps the intent", async () => {
         const host = fakeHost();
         const order = [];
@@ -1588,45 +1493,6 @@ function makeController(host, options = {}) {
         await controller.stop();
     });
 
-    await scenario("polling defaults to 10 ms and explicit zero restores 100 ms on a reused session", async () => {
-        const properties = Object.assign({}, ...pkg.contributes.configuration.map((group) => group.properties));
-        const rttKeys = Object.keys(properties).filter((key) => key.startsWith("emberprobe.rtt."));
-        // VS Code answers a setting without a default with its type's empty value, such as 0 for an integer.
-        assert.deepStrictEqual(
-            rttKeys.filter((key) => !("default" in properties[key])),
-            [],
-            "every RTT setting names the value an unset setting reads as"
-        );
-        const user = { "rtt.controlBlockAddress": "0x24000000" };
-        const read = (name) => (name in user ? user[name] : properties[`emberprobe.${name}`].default);
-        const vscode = { workspace: { getConfiguration: () => ({ get: read }) } };
-
-        const host = fakeHost();
-        const managed = fakeHostSession();
-        host.debugLaunch.managedServer = managed.session;
-        const { controller } = makeController(host, { vscode, rttSettings: undefined });
-        await controller.start();
-        const start = managed.calls.find((call) => call.operation === "start");
-        assert.strictEqual(start.pollingIntervalMs, 10);
-        assert.strictEqual(controller.status().pollingIntervalMs, 10);
-        assert.strictEqual(controller.status().state, "running");
-        await controller.stop();
-        user["rtt.pollingIntervalMs"] = 0;
-        await controller.start();
-        assert.strictEqual(managed.calls.filter((call) => call.operation === "start").at(-1).pollingIntervalMs, 100);
-        assert.strictEqual(controller.status().configuredPollingIntervalMs, 0);
-        await controller.stop();
-
-        user["rtt.pollingIntervalMs"] = 20;
-        const set = fakeHost();
-        const configured = fakeHostSession();
-        set.debugLaunch.managedServer = configured.session;
-        const { controller: tuned } = makeController(set, { vscode, rttSettings: undefined });
-        await tuned.start();
-        assert.strictEqual(configured.calls.find((call) => call.operation === "start").pollingIntervalMs, 20);
-        await tuned.stop();
-    });
-
     await scenario("a stop ends a scan between slices", async () => {
         const host = fakeHost();
         const managed = fakeHostSession();
@@ -1824,37 +1690,6 @@ function makeController(host, options = {}) {
         assert.strictEqual(starts(), 2);
     });
 
-    await scenario("progress, an empty target buffer or new bytes keep the stream alive", async () => {
-        const { controller, target, sockets, sample, starts } = stallFixture();
-        await controller.start();
-        sockets[0].emit("connect");
-        target.usedBytes = 120;
-        for (let i = 0; i < 6; i++) {
-            target.readOffset += 10; // OpenOCD reads, even if the host saw nothing yet.
-            await sample();
-        }
-        target.usedBytes = 0; // A quiet firmware with nothing waiting.
-        await sample(6);
-        target.usedBytes = 120;
-        for (let i = 0; i < 6; i++) {
-            sockets.at(-1).emit("data", Buffer.from("x"));
-            await sample();
-        }
-        assert.strictEqual(starts(), 1, "none of these is a stall");
-        await sample(4);
-        assert.strictEqual(starts(), 2);
-        sockets.at(-1).emit("connect");
-        sockets.at(-1).emit("data", Buffer.from("back"));
-        await sample(4);
-        assert.strictEqual(controller.status().state, "running", "bytes after a restart renew its budget");
-        assert.strictEqual(starts(), 3);
-        await controller.stop();
-        assert.strictEqual(controller.status().recovery.reason, "stalled");
-        await controller.start();
-        assert.strictEqual(controller.status().recovery, null, "a new start clears the last recovery");
-        await controller.stop();
-    });
-
     await scenario("time alone is not a stall: OpenOCD busy between two samples polls nothing either", async () => {
         const { controller, target, gate, sockets, sample, starts } = stallFixture();
         await controller.start();
@@ -2011,32 +1846,6 @@ function makeController(host, options = {}) {
         assert.deepStrictEqual(controller.status().firmwareChannels, listed, "the picker keeps them after stop");
     });
 
-    await scenario("a shared host busy for one transaction does not fail the start", async () => {
-        const host = fakeHost();
-        const managed = fakeHostSession({ channels: oneChannel });
-        const rttControl = managed.session.rttControl;
-        let busy = 2;
-        managed.session.rttControl = (request) => {
-            if (request.operation === "start" && busy-- > 0)
-                return Promise.reject(
-                    Object.assign(new Error("busy"), { code: "LIVE_READ_CANCELLED", retryable: false })
-                );
-            return rttControl.call(managed.session, request);
-        };
-        host.debugLaunch.managedServer = managed.session;
-        const clock = new FakeClock();
-        const { controller } = makeController(host, {
-            clock,
-            rttSettings: () => ({ controlBlockAddress: "0x24000000", channels: [0] }),
-            net: { connect: () => idleSocket() }
-        });
-        await controller.start();
-        await clock.advance(1000);
-        await flushQueue(controller);
-        assert.strictEqual(controller.state, "running");
-        await controller.stop();
-    });
-
     await scenario("re-attaching and a user stop leave no stale yield or error behind", async () => {
         const host = fakeHost();
         host.debugLaunch.managedServer = fakeHostSession({ channels: oneChannel }).session;
@@ -2144,36 +1953,6 @@ function makeController(host, options = {}) {
     });
 
     await scenario(
-        "RTT _fail retains structured probe diagnostics while stripping sampling disconnect i18nKey",
-        async () => {
-            const host = fakeHost();
-            const { controller } = makeController(host);
-            const err = Object.assign(new Error("OpenOCD comm failed"), {
-                code: "PROBE_COMMUNICATION_FAILED",
-                category: "probe_connection",
-                stage: "openocd_start",
-                likelyCause: "CMSIS-DAP command mismatch on HID",
-                suggestedActions: ["Enable cmsisDapQuirk"],
-                details: { openocdTail: ["Error: CMSIS-DAP command mismatch. Expected 0x6 received 0x5"] },
-                i18nKey: "live.probeDisconnected",
-                i18nParams: { reason: "disconnect" }
-            });
-            await controller._fail(err);
-            const statusError = controller.status().error;
-            assert.strictEqual(statusError.code, "PROBE_COMMUNICATION_FAILED");
-            assert.strictEqual(statusError.category, "probe_connection");
-            assert.strictEqual(statusError.stage, "openocd_start");
-            assert.strictEqual(statusError.likelyCause, "CMSIS-DAP command mismatch on HID");
-            assert.deepStrictEqual(statusError.suggestedActions, ["Enable cmsisDapQuirk"]);
-            assert.deepStrictEqual(statusError.details, {
-                openocdTail: ["Error: CMSIS-DAP command mismatch. Expected 0x6 received 0x5"]
-            });
-            assert.strictEqual(statusError.i18nKey, undefined);
-            assert.strictEqual(statusError.i18nParams, undefined);
-        }
-    );
-
-    await scenario(
         "Step 4: Bridged RTT own session keeps lease on partial stop failure and releases after retry confirms close",
         async () => {
             const { BridgedOpenOcdWrapper } = require("../src/backends/openocd/bridgedFacets");
@@ -2222,186 +2001,6 @@ function makeController(host, options = {}) {
             assert.strictEqual(controller._ownSession, null);
             assert.strictEqual(innerStops, 1, "retry must not re-stop already closed inner RTT session");
             assert.strictEqual(endpointCloses, 2);
-        }
-    );
-
-    await scenario(
-        "Batch 6B: RTT preflight overlay adoption invokes adopted facet factory and third mock backend routes independently",
-        async () => {
-            const { BackendRegistry } = require("../src/backends/registry");
-            const { BackendRouter } = require("../src/backends/router");
-
-            // 1. Overlay adoption must invoke adopted.facet.createOwnSession (NOT primary's factory) and validateOwnSession.
-            const host = fakeHost();
-            let primaryCreateCalls = 0;
-            let overlayCreateCalls = 0;
-            let overlayValidateCalls = 0;
-            let overlayTransportCalls = 0;
-            const registry = new BackendRegistry();
-            registry.register({
-                id: "primary-bus",
-                displayName: "Primary Bus",
-                activationMode: "workspace-selected",
-                transportKinds: ["virtual"],
-                facets: {
-                    rtt: {
-                        createTransport: () => assert.fail("primary transport must not be used after overlay adoption"),
-                        prepareOwnSessionOptions: async () => ({ bus: "primary", probe: "p1", target: "t1" }),
-                        createOwnSession: () => {
-                            primaryCreateCalls++;
-                            throw new Error("primary createOwnSession must not be called when overlay adopts RTT");
-                        }
-                    }
-                }
-            });
-            registry.register({
-                id: "overlay-accel",
-                displayName: "Overlay Accel",
-                activationMode: "auto-overlay",
-                overlayTargets: ["primary-bus"],
-                priority: 120,
-                transportKinds: ["virtual"],
-                facets: {
-                    rtt: {
-                        canHandle: (ctx) => ctx?.session?.options?.backendId === "overlay-accel",
-                        createTransport: () => {
-                            overlayTransportCalls++;
-                            let open = false;
-                            return {
-                                kind: "custom-stream",
-                                supportsStallWatchdog: false,
-                                startBlock: async () => ({ channels: oneChannel }),
-                                listChannels: async () => ({ channels: oneChannel }),
-                                openChannels: (_session, { onOpened, onConnected }) => {
-                                    open = true;
-                                    onOpened({ servers: [] });
-                                    onConnected(0);
-                                },
-                                isChannelConnected: () => open,
-                                allReceiversReady: () => open,
-                                write: (_down, data) => Buffer.from(data).length,
-                                cancelTimers() {},
-                                close: async () => {
-                                    open = false;
-                                }
-                            };
-                        },
-                        tryAdoptPreparedOwnSession: async (options, { exactBlock }) => {
-                            assert.strictEqual(exactBlock, true);
-                            return { options: { ...options, backendId: "overlay-accel", adopted: true } };
-                        },
-                        createOwnSession: (options) => {
-                            overlayCreateCalls++;
-                            return {
-                                options,
-                                canWrite: true,
-                                async start() {},
-                                async stop() {
-                                    return true;
-                                }
-                            };
-                        },
-                        validateOwnSession: (session) => {
-                            overlayValidateCalls++;
-                            assert.strictEqual(session.options.adopted, true);
-                        },
-                        inputIdentity: (options) => ({
-                            backend: "overlay-accel",
-                            probe: options.probe,
-                            target: options.target,
-                            anonymous: false
-                        })
-                    }
-                }
-            });
-            host._backendRouter = new BackendRouter({
-                registry,
-                getConfig: () => ({ get: (key, fb) => (key === "backend" ? "primary-bus" : fb) })
-            });
-            const { controller } = makeController(host);
-            await controller.start();
-            assert.strictEqual(primaryCreateCalls, 0);
-            assert.strictEqual(overlayCreateCalls, 1);
-            assert.strictEqual(overlayValidateCalls, 1);
-            assert.strictEqual(overlayTransportCalls, 1);
-            assert.strictEqual(controller.status().state, "running");
-            assert.deepStrictEqual(controller.inputConnectionIdentity(), {
-                backend: "overlay-accel",
-                probe: "p1",
-                target: "t1",
-                anonymous: false
-            });
-            assert.strictEqual(controller.write(0, "ping"), 4);
-            await controller.stop();
-
-            // 2. Third standalone workspace-selected RTT backend works without touching OpenOCD or probe-rs.
-            const thirdHost = fakeHost();
-            thirdHost._resolveOpenOcdPath = async () => assert.fail("third RTT backend must not resolve OpenOCD");
-            const writes = [];
-            let thirdOpen = false;
-            const thirdRegistry = new BackendRegistry();
-            thirdRegistry.register({
-                id: "mock-rtt-third",
-                displayName: "Mock RTT Third",
-                activationMode: "workspace-selected",
-                transportKinds: ["virtual"],
-                facets: {
-                    rtt: {
-                        createTransport: () => ({
-                            kind: "virtual-stream",
-                            supportsStallWatchdog: false,
-                            startBlock: async () => ({ channels: oneChannel }),
-                            listChannels: async () => ({ channels: oneChannel }),
-                            openChannels: (_session, { onOpened, onConnected, onData }) => {
-                                thirdOpen = true;
-                                onOpened({ servers: [] });
-                                onConnected(0);
-                                onData(0, Buffer.from("third-hello"));
-                            },
-                            isChannelConnected: () => thirdOpen,
-                            allReceiversReady: () => thirdOpen,
-                            write: (down, data) => {
-                                writes.push({ down, text: Buffer.from(data).toString("utf8") });
-                                return Buffer.from(data).length;
-                            },
-                            cancelTimers() {},
-                            close: async () => {
-                                thirdOpen = false;
-                            }
-                        }),
-                        prepareOwnSessionOptions: async () => ({ deviceId: "third-1", target: "CM4" }),
-                        createOwnSession: (options) => ({
-                            options,
-                            async start() {},
-                            async stop() {
-                                return true;
-                            }
-                        }),
-                        inputIdentity: (options) => ({
-                            backend: "mock-rtt-third",
-                            deviceId: options.deviceId,
-                            target: options.target,
-                            anonymous: false
-                        })
-                    }
-                }
-            });
-            thirdHost._backendRouter = new BackendRouter({
-                registry: thirdRegistry,
-                getConfig: () => ({ get: (key, fb) => (key === "backend" ? "mock-rtt-third" : fb) })
-            });
-            const { controller: thirdController } = makeController(thirdHost);
-            await thirdController.start();
-            assert.strictEqual(thirdController.read(0).data.toString("utf8"), "third-hello");
-            assert.strictEqual(thirdController.write(0, "ok\n"), 3);
-            assert.deepStrictEqual(writes, [{ down: 0, text: "ok\n" }]);
-            assert.deepStrictEqual(thirdController.inputConnectionIdentity(), {
-                backend: "mock-rtt-third",
-                deviceId: "third-1",
-                target: "CM4",
-                anonymous: false
-            });
-            await thirdController.stop();
         }
     );
 

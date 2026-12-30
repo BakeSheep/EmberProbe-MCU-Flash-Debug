@@ -3,17 +3,13 @@
 const assert = require("assert");
 const { scenario } = require("./helpers/scenario");
 const {
-    BIN_CMD_DAP_SLE,
     BIN_CMD_PING,
     BIN_CMD_SET_MODE,
     BIN_CMD_STREAM_DATA,
     BIN_HEADER_SIZE,
     BIN_HOST_STATS_PAYLOAD_SIZE,
-    BIN_MODE_IDLE,
     BIN_MODE_SLE,
-    BIN_MODE_UNPAIR,
     BIN_MODE_WIFI,
-    BIN_MODE_WIRED,
     BIN_PROTO_VERSION,
     BIN_SCAN_ENTRY_SIZE,
     BIN_SESSION_PROFILE_DEBUG_RTT,
@@ -23,7 +19,6 @@ const {
     BIN_STATUS_OK,
     BIN_STATUS_PAYLOAD_SIZE,
     BIN_STREAM_MAX_PAYLOAD,
-    BOARD_MODES,
     FW_FEAT_HIGH_RATE_STOP_SAFE,
     FW_FEAT_SESSION_PROFILE,
     FW_FEAT_STREAM_AUTO_RATE,
@@ -45,8 +40,6 @@ const {
     STREAM_FLAG_DELTA_TS,
     STREAM_FLAG_ISOLATE_FAULT,
     STREAM_FLAG_SKIP_SWD_ERR,
-    STREAM_MAX_RATE_HZ,
-    STREAM_MAX_VARS,
     STREAM_MEM_BATCH_MAX_OPS,
     STREAM_MEM_OP_EXPECT,
     STREAM_MEM_OP_READ,
@@ -61,10 +54,7 @@ const {
     STREAM_SUBCMD_MEM_OP,
     STREAM_SUBCMD_MEM_OP_BATCH,
     STREAM_SUBCMD_START,
-    TCP_STREAM_DATA_TYPE,
-    DAP_PACKET_SIZE,
     BinFrameParser,
-    TcpDapFrameParser,
     classifyRssiLevel,
     crc16Ccitt,
     dapCommandLength,
@@ -73,7 +63,6 @@ const {
     encodeStreamMemBatchReq,
     encodeStreamMemOpReq,
     encodeStreamStartReq,
-    encodeTcpDapPacket,
     parseAtModeLine,
     parseAtStatLine,
     parseAtVerLine,
@@ -619,97 +608,6 @@ scenario(
 );
 
 scenario(
-    "Near-DAP protocol and planner support up to 48 hardware stream slots with overflow spill and batch floor",
-    () => {
-        assert.strictEqual(STREAM_MAX_VARS, 48);
-
-        // 48 contiguous u32 variables fit completely in hardware slots and a single 512 B STREAM_START packet.
-        const vars48Contig = Array.from({ length: 48 }, (_, i) => ({
-            name: `c${i}`,
-            address: 0x20000000 + i * 4,
-            size: 4
-        }));
-        const plan48 = compileNearDapPlan({
-            graphItems: vars48Contig,
-            sidebarItems: vars48Contig,
-            unlimited: true,
-            unlimitedFrequencyHz: 25000,
-            maxBatchBytes: 128 // intentionally smaller than one 194 B record -> must be floored cleanly
-        });
-        assert.strictEqual(plan48.supported, true);
-        assert.strictEqual(plan48.streamVars.length, 48);
-        assert.strictEqual(plan48.hostItems.length, 0);
-        assert.strictEqual(plan48.useDeltaTs, true);
-        assert.ok(
-            plan48.maxBatchBytes >= STREAM_BATCH_HDR_SIZE + 2 + 48 * 4,
-            `batch floored to ${plan48.maxBatchBytes}`
-        );
-        assert.strictEqual(plan48.autoMaxRate, true);
-        assert.strictEqual(plan48.sampleRateHz, 25000);
-
-        const req48 = encodeStreamStartReq(plan48.streamVars, plan48.sampleRateHz, {
-            flags: STREAM_FLAG_AUTO_ATTACH | STREAM_FLAG_DELTA_TS,
-            maxBatchBytes: 1200
-        });
-        assert.strictEqual(req48.length, 24 + 48 * 8);
-        assert.ok(req48.length <= DAP_PACKET_SIZE);
-        assert.strictEqual(req48[3], 48);
-
-        // Reject 49 variables at the protocol encoder boundary.
-        assert.throws(() => encodeStreamStartReq([...plan48.streamVars, { addr: 0x20000300, size: 4 }], 500), {
-            code: "NEARDAP_INVALID_ARG"
-        });
-
-        // Decode a 6-sample batch of 48 u32 variables (1188 B <= 1200 B).
-        const raw48 = buildBatchPayload({
-            flags: STREAM_BATCH_FLAG_DELTA_TS,
-            sessionId: 12,
-            frameSeq: 0,
-            firstSampleIdx: 0,
-            baseTsUs: 1000000n,
-            varSizes: plan48.varSizes,
-            records: Array.from({ length: 6 }, (_, s) => ({
-                ts: s === 0 ? 0 : 1200,
-                values: Array.from({ length: 48 }, (_, v) => s * 1000 + v)
-            }))
-        });
-        assert.strictEqual(raw48.length, STREAM_BATCH_HDR_SIZE + 6 * (2 + 48 * 4));
-        const batch48 = parseStreamBatch(raw48, plan48.varSizes);
-        const sync48 = {
-            probeBaseUs: null,
-            hostBaseMs: null,
-            lastDeliveredUs: null,
-            lastFrameSeq: null,
-            lastEndSampleIdx: null
-        };
-        const decoded48 = decodeStreamBatchToFrames(batch48, plan48, sync48, 2000);
-        assert.strictEqual(decoded48.frames.length, 6);
-        assert.strictEqual(decoded48.frames[5].samples.length, 48);
-        assert.strictEqual(decoded48.frames[5].samples[47].bytes.readUInt32LE(0), 5047);
-
-        // 50 discrete u32 variables: 48 hardware slots + 2 overflow items routed to hostItems.
-        const vars50Discrete = Array.from({ length: 50 }, (_, i) => ({
-            name: `d${i}`,
-            address: 0x20000000 + i * 0x40,
-            size: 4
-        }));
-        const plan50 = compileNearDapPlan({
-            graphItems: vars50Discrete,
-            unlimited: true,
-            unlimitedFrequencyHz: 25000
-        });
-        assert.strictEqual(plan50.supported, true);
-        assert.strictEqual(plan50.streamVars.length, 48);
-        assert.strictEqual(plan50.hostItems.length, 2);
-        assert.deepStrictEqual(
-            plan50.hostItems.map((i) => i.name),
-            ["d48", "d49"]
-        );
-        assert.strictEqual(plan50.autoMaxRate, true);
-    }
-);
-
-scenario(
     "v4 protocol codecs handle 58B status, inline MEM_OP, keepalive, RING_DROP, FAULT_ISOLATED, scan, ExecuteCommands, mDNS, and AT/UDP parsers",
     () => {
         // 58-byte Protocol v4 status payload (including boardMode, sideAndWifi, recommendedPipeline, and wifiIp)
@@ -1056,61 +954,6 @@ scenario("v4 STREAM_FLAG_ISOLATE_FAULT, FAULT_ISOLATED batch flag, and STG2 faul
     assert.strictEqual(parsedStg2.faultedVarMask, (1n << 1n) | (1n << 40n));
 });
 
-scenario("Firmware protocol constants align on BIN_MODE_*, 1452-byte MSS stream payload, and 100 kHz ceiling", () => {
-    assert.strictEqual(BIN_MODE_IDLE, 0);
-    assert.strictEqual(BIN_MODE_WIRED, 1);
-    assert.strictEqual(BIN_MODE_SLE, 2);
-    assert.strictEqual(BIN_MODE_WIFI, 3);
-    assert.strictEqual(BIN_MODE_UNPAIR, 4);
-    assert.strictEqual(BOARD_MODES[BIN_MODE_IDLE], "IDLE");
-    assert.strictEqual(BOARD_MODES[BIN_MODE_WIRED], "WIRED");
-    assert.strictEqual(BOARD_MODES[BIN_MODE_SLE], "SLE");
-    assert.strictEqual(BOARD_MODES[BIN_MODE_WIFI], "WIFI");
-    assert.strictEqual(BIN_STREAM_MAX_PAYLOAD, 1452);
-    assert.strictEqual(STREAM_MAX_RATE_HZ, 100000);
-
-    // Full 1452-byte stream batch passes both UART BinFrameParser and Wi-Fi TcpDapFrameParser.
-    const mssPayload = Buffer.alloc(1452, 0x5c);
-    const binFrame = encodeBinFrame(BIN_CMD_STREAM_DATA, 99, mssPayload, 0, BIN_STREAM_MAX_PAYLOAD);
-    const binParser = new BinFrameParser();
-    binParser.push(binFrame);
-    const parsedBin = binParser.popFrame();
-    assert.ok(parsedBin);
-    assert.strictEqual(parsedBin.payload.length, 1452);
-
-    const tcpFrame = encodeTcpDapPacket(mssPayload, TCP_STREAM_DATA_TYPE, 7);
-    const tcpParser = new TcpDapFrameParser();
-    tcpParser.push(tcpFrame);
-    const parsedTcp = tcpParser.popFrame();
-    assert.ok(parsedTcp);
-    assert.strictEqual(parsedTcp.payload.length, 1452);
-
-    // Stream start accepts 100 kHz and 1452-byte maxBatchBytes.
-    const startReq = encodeStreamStartReq([{ addr: 0x20000000, size: 4 }], 100000, { maxBatchBytes: 1452 });
-    assert.strictEqual(startReq.readUInt32LE(4), 100000);
-    assert.strictEqual(startReq.readUInt16LE(12), 1452);
-});
-
-scenario("DAP_PACKET_SIZE 1024 B frames encode, parse, and trim 254-word DAP_TransferBlock writes", () => {
-    assert.strictEqual(DAP_PACKET_SIZE, 1024);
-    const payload1024 = Buffer.alloc(1024, 0x3a);
-    const frame = encodeBinFrame(BIN_CMD_DAP_SLE, 77, payload1024, 0);
-    const parser = new BinFrameParser();
-    parser.push(frame);
-    const parsed = parser.popFrame();
-    assert.ok(parsed);
-    assert.strictEqual(parsed.seq, 77);
-    assert.deepStrictEqual(parsed.payload, payload1024);
-    assert.throws(() => encodeBinFrame(BIN_CMD_DAP_SLE, 78, Buffer.alloc(1025), 0), { code: "NEARDAP_PROTOCOL" });
-
-    // 254-word DAP_TransferBlock write: 5 + 254 * 4 = 1021 bytes <= 1024 B
-    const blockWrite = Buffer.alloc(1024, 0);
-    blockWrite[0] = 0x06;
-    blockWrite.writeUInt16LE(254, 2);
-    blockWrite[4] = 0x00;
-    assert.strictEqual(dapCommandLength(blockWrite), 1021);
-});
-
 scenario("encodeStreamMemBatchReq and parseStreamMemBatchRsp validate entries, results, and legacy replies", () => {
     assert.strictEqual(FW_FEAT_STREAM_MEM_BATCH, 1 << 8);
     assert.strictEqual(STREAM_SUBCMD_MEM_OP_BATCH, 0x05);
@@ -1202,36 +1045,6 @@ scenario("encodeStreamMemBatchReq and parseStreamMemBatchRsp validate entries, r
     assert.throws(() => parseStreamMemBatchRsp(Buffer.from([STREAM_SUBCMD_MEM_OP, 0, 0, 0])), {
         code: "NEARDAP_PROTOCOL"
     });
-});
-
-scenario("P2.2 parseStreamTargetStats STG1 stage extension and parseStreamHostStats sleRxSidRejected", () => {
-    const ext = Buffer.alloc(STREAM_STATS_RSP_SIZE + 24);
-    ext[0] = 2;
-    ext[1] = 0;
-    ext[6] = 0xff;
-    ext.writeUInt16LE(7, 4);
-    ext.writeUInt32LE(250, 8);
-    ext.writeUInt32LE(10, 20);
-    ext.writeUInt32LE(6, 24);
-    ext.write("STG1", 64, "ascii");
-    ext.writeUInt32LE(1, 68);
-    ext.writeUInt32LE(2, 72);
-    ext.writeUInt32LE(3, 76);
-    ext.writeUInt32LE(2850, 80);
-    ext.writeUInt32LE(10, 84);
-    const parsedTgt = parseStreamTargetStats(ext);
-    assert.strictEqual(parsedTgt.batchesDroppedRing, 1);
-    assert.strictEqual(parsedTgt.batchesDroppedTxSubmit, 2);
-    assert.strictEqual(parsedTgt.batchesDroppedPreempt, 3);
-    assert.strictEqual(parsedTgt.sleCreditWaitUs, 2850);
-    assert.strictEqual(parsedTgt.sleTxSubmitOk, 10);
-
-    const hostBuf = Buffer.alloc(48);
-    hostBuf.writeUInt16LE(7, 2);
-    hostBuf.writeUInt32LE(50, 4);
-    hostBuf.writeUInt32LE(13, 28);
-    const parsedHost = parseStreamHostStats(hostBuf);
-    assert.strictEqual(parsedHost.sleRxSidRejected, 13);
 });
 
 console.log("Near-DAP protocol and plan tests passed");

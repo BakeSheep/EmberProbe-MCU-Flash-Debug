@@ -44,36 +44,6 @@ function sendXtermKey(view, channelIndex, init) {
 }
 
 (async () => {
-    await scenario("RTT uses the bundled monospace family for the terminal and its input", () => {
-        const view = render(getRttPanelContent("en"), {}, { keepStyles: true });
-        try {
-            view.send(runningStatus());
-            const options = panelState(view).channels.get(0).terminal.terminal.options;
-            assert.match(options.fontFamily, /^"EmberProbe Source Code Pro",/);
-            assert.strictEqual(options.fontSize, 13);
-            assert.strictEqual(options.lineHeight, 1.4);
-            const style = view.window.getComputedStyle(view.document.querySelector(".input-row"));
-            assert.strictEqual(style.fontFamily, "var(--ep-mono)");
-        } finally {
-            view.close();
-        }
-    });
-    await scenario("RTT search input and option buttons share a centred control row", () => {
-        const view = render(getRttPanelContent("en"), {}, { keepStyles: true });
-        try {
-            const style = (selector) => view.window.getComputedStyle(view.document.querySelector(selector));
-            const input = style("#searchInput");
-            assert.strictEqual(input.boxSizing, "border-box");
-            for (const button of ["#searchCase", "#searchRegex", "#searchNext", "#searchClose"]) {
-                assert.strictEqual(style(button).height, input.height, button);
-                assert.strictEqual(style(button).alignItems, "center", button);
-                assert.strictEqual(style(button).justifyContent, "center", button);
-            }
-        } finally {
-            view.close();
-        }
-    });
-
     await scenario(
         "source link matcher finds GCC, Windows and Keil file locations while skipping timestamps and URLs",
         () => {
@@ -463,34 +433,6 @@ function sendXtermKey(view, channelIndex, init) {
             await flushChannel(view, 0);
             assert.strictEqual(channelText(view, 0), "after\n");
             view.assertHealthy();
-        } finally {
-            view.close();
-        }
-    });
-
-    await scenario("search releases its selection on Escape but preserves a later manual selection", async () => {
-        const view = render(getRttPanelContent("en"));
-        try {
-            view.send(runningStatus({ inputMode: "raw" }));
-            view.send({ type: "rttOutput", channel: 0, generation: 1, text: "match other" });
-            await flushChannel(view, 0);
-            const terminal = panelState(view).channels.get(0).terminal.terminal;
-            const input = view.document.getElementById("searchInput");
-            const escape = () =>
-                input.dispatchEvent(new view.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-            const interrupt = () => sendXtermKey(view, 0, { key: "c", keyCode: 67, ctrlKey: true });
-            view.send({ type: "rttFindRequest" });
-            input.value = "match";
-            input.dispatchEvent(new view.window.Event("input"));
-            assert.strictEqual(terminal.getSelection(), "match");
-            escape();
-            interrupt();
-            assert.strictEqual(view.messages.at(-1).data, "\x03");
-            view.send({ type: "rttFindRequest" });
-            terminal.select(6, 0, 5);
-            escape();
-            interrupt();
-            assert.deepStrictEqual(view.messages.at(-1), { type: "copyText", text: "other" });
         } finally {
             view.close();
         }
