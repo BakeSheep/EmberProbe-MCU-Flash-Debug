@@ -275,7 +275,20 @@ class ChipInfoService {
             assertCurrent();
             openOcdMs = Date.now() - openOcdStartedAt;
             const saveStartedAt = Date.now();
-            if (!lease.released && (info.cpuid || info.core || info.idcode || info.uid))
+            const { allZeroIdentityFields } = require("../chip/targetIdentity");
+            const zeroFields = allZeroIdentityFields(info);
+            if (zeroFields.length) {
+                info.warnings = [
+                    ...(Array.isArray(info.warnings) ? info.warnings : []),
+                    {
+                        code: "TARGET_IDENTITY_ALL_ZERO",
+                        fields: zeroFields,
+                        message:
+                            "Observed all-zero chip identity fields; target may be in low-power/WFI, DBGMCU disabled, unpowered, or SWD disconnected"
+                    }
+                ];
+            }
+            if (!lease.released && (info.cpuid || info.core || info.idcode || info.uid) && !zeroFields.length)
                 await this.recordSuccess(actualConnection);
             saveMs = Date.now() - saveStartedAt;
             info.readAt = new Date().toISOString();

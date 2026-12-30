@@ -3,6 +3,7 @@
 // still hold. Any other (state-changing) method has an unknown result after a timeout: query the actual state and never
 // resend automatically. Unknown methods are treated as state-changing.
 const READ_ONLY_METHODS = new Set([
+    "workspace.status",
     "cubemx.inspect",
     "cubemx.query",
     "config.get",

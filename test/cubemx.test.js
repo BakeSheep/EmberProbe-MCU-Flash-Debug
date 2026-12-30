@@ -150,112 +150,36 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
             await fs.writeFile(path.join(dir, "Core/Src/main.c"), "int main(void){return 0;}");
             return fakeRun(tool, dir, name);
         };
-        await scenario("Retain a standalone CubeMX job and its stage until late process exit", async () => {
-            const directory = path.join(root, "pending-classic");
-            const exit = Promise.withResolvers();
-            let stage;
-            const init = require("../src/mcp/projectBootstrap").projectInitializer({
-                platform: "win32",
-                installation: async () => tool,
-                run: async (_tool, dir, _name, options) => {
-                    stage = dir;
-                    options.onExitUnconfirmed(exit.promise, () => {});
-                    throw Object.assign(new Error("still running"), { code: "CUBEMX_EXIT_UNCONFIRMED" });
-                }
-            });
-            const request = () =>
-                init(
-                    { directory, name: "demo", content },
-                    { EMBERPROBE_CUBEMX_PATH: tool.executable },
-                    async () => true,
-                    {}
-                );
-            let temp;
-            try {
-                await assert.rejects(request(), (e) => {
-                    temp = e.details?.stagePath;
-                    return e.code === "CUBEMX_EXIT_UNCONFIRMED" && !!temp;
-                });
-                assert.ok((await fs.stat(stage)).isDirectory());
-                await assert.rejects(request(), { code: "CUBEMX_BUSY" });
-            } finally {
-                exit.resolve();
-            }
-            await waitFor(() => !require("fs").existsSync(temp), "standalone CubeMX retained its stage after exit");
-        });
-        await scenario("Generate a classic CMake project in an approved empty directory without IDE", async () => {
-            const directory = path.join(root, "empty");
-            await fs.mkdir(directory);
-            const initialize = require("../src/mcp/projectBootstrap").projectInitializer({
-                platform: "win32",
-                installation: async () => tool,
-                run: generateDemo
-            });
-            const env = { EMBERPROBE_CUBEMX_PATH: tool.executable };
-            const args = { directory, name: "demo", content };
-            await assert.rejects(
-                initialize(args, env, async () => null, {}),
-                { code: "PROJECT_APPROVAL_REQUIRED" }
-            );
-            assert.deepEqual(await fs.readdir(directory), []);
-            const result = await initialize(
-                args,
-                env,
-                async (plan) => {
-                    assert.ok(plan.question.includes(JSON.stringify(directory)));
-                    assert.equal(plan.ioc.sha256, hash(content));
-                    return { confirmationId: "approved" };
-                },
-                {}
-            );
-            assert.equal(result.generated, true);
-            assert.equal(await fs.readFile(path.join(directory, "main.c"), "utf8"), "baud=9600;\n");
-        });
         await scenario(
-            "Failed CMake keeps generated sources. A replaced folder cannot proceed to build or editor",
+            "Workspace-scoped cubemx_init generates a classic CubeMX project in an empty subdir",
             async () => {
-                const env = {
-                    EMBERPROBE_CUBEMX_PATH: tool.executable,
-                    EMBERPROBE_CMAKE_PATH: process.execPath,
-                    EMBERPROBE_EDITOR_PATH: process.execPath
-                };
-                for (const replace of [false, true]) {
-                    const directory = path.join(root, replace ? "moved" : "failed");
-                    const args = { directory, name: "demo", content, buildPreset: "Debug", openEditor: true };
-                    const commands = [];
-                    const initialize = require("../src/mcp/projectBootstrap").projectInitializer({
-                        platform: "win32",
-                        installation: async () => tool,
-                        run: generateDemo,
-                        launchEditor: () => assert.fail("must not open editor"),
-                        cmakeSpawn(exe, argv) {
-                            commands.push(argv);
-                            const child = new EventEmitter();
-                            if (replace) {
-                                require("fs").renameSync(directory, directory + "-old");
-                                require("fs").mkdirSync(directory);
-                            }
-                            setImmediate(() => child.emit("close", replace ? 0 : 1));
-                            return child;
-                        }
-                    });
-                    await assert.rejects(
-                        initialize(args, { ...env, EMBERPROBE_PROJECTS_ROOT: root }, async () => null, {}),
-                        { code: "PROJECT_APPROVAL_REQUIRED" }
-                    );
-                    const action = initialize(args, env, async () => ({ confirmationId: "once" }), {});
-                    if (replace) await assert.rejects(action, { code: "CONTEXT_STALE" });
-                    else {
-                        const failed = await action;
-                        assert.equal(failed.generated, true);
-                        assert.equal(failed.compiled, false);
-                        assert.equal(failed.build.error, "flash.buildFailed");
-                        assert.equal(failed.editor, undefined);
-                        assert.match(failed.nextStep, /project_build/);
-                        assert.equal(await fs.readFile(path.join(directory, "demo.ioc"), "utf8"), content);
-                    }
-                    assert.deepEqual(commands, [["--preset", "Debug"]]);
-                }
+                const ws = path.join(root, "classic-init-ws");
+                await fs.mkdir(ws);
+                let fullAccess = false;
+                const initSvc = new CubeMxService({
+                    platform: "win32",
+                    storage,
+                    storageDir: path.join(root, "classic-init-storage"),
+                    stagingDir: path.join(root, "classic-init-staging"),
+                    fullAccess: () => fullAccess,
+                    installation: async () => tool,
+                    config: () => ({ cubemxPath: tool.executable }),
+                    roots: () => [ws],
+                    run: generateDemo
+                });
+                const args = { directory: "empty", name: "demo", content };
+                const first = await initSvc.init(args);
+                assert.strictEqual(first.confirmationRequired, true);
+                assert.deepStrictEqual(await fs.readdir(ws), []);
+                const result = await initSvc.init({ ...args, confirmationId: first.confirmationId });
+                assert.strictEqual(result.initialized, true);
+                assert.strictEqual(result.generated, true);
+                assert.strictEqual(await fs.readFile(path.join(ws, "empty", "main.c"), "utf8"), "baud=9600;\n");
+                await assert.rejects(initSvc.init(args), { code: "PROJECT_NOT_EMPTY" });
+                fullAccess = true;
+                const direct = await initSvc.init({ directory: "auto", name: "demo", content });
+                assert.strictEqual(direct.initialized, true);
+                assert.strictEqual(direct.authorization.mode, "full");
             }
         );
         const service = new CubeMxService({
@@ -647,55 +571,48 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
             };
         assert((await runCubeMx(tool, runnerDir, "demo.ioc", { spawn: spawn("ok") })).log.includes("successfully"));
         await scenario(
-            "Classic MCU initialization saves a private IOC and checks its identity before generation",
+            "Workspace cubemx_init rejects invalid MCU names, conflicting modes, and symlink escapes; inline cubemx_prepare stages by candidateHash",
             async () => {
-                const directory = path.join(root, "new-from-mcu");
-                const args = { directory, name: "demo", mcu: "STM32F407VGTx" };
-                const env = { EMBERPROBE_CUBEMX_PATH: tool.executable };
-                let runs = 0;
-                let saved = content.replace("STM32F407VGTx", "STM32F407ZGTx");
-                const initialize = require("../src/mcp/projectBootstrap").projectInitializer({
+                const ws = path.join(root, "classic-val-ws");
+                await fs.mkdir(ws);
+                const outside = path.join(root, "outside-dir");
+                await fs.mkdir(outside);
+                const link = path.join(ws, "escape-link");
+                await fs.symlink(outside, link).catch(() => {});
+                const initSvc = new CubeMxService({
                     platform: "win32",
+                    storage,
+                    storageDir: path.join(root, "classic-val-storage"),
+                    stagingDir: path.join(root, "classic-val-staging"),
+                    fullAccess: () => true,
                     installation: async () => tool,
-                    spawn(exe, argv, options) {
-                        const file = argv.at(-1);
-                        const ioc = path.join(path.dirname(file), "demo.ioc");
-                        assert.deepEqual(require("fs").readFileSync(file, "utf8").split("\n"), [
-                            "load STM32F407VGTx",
-                            "project name demo",
-                            "project toolchain CMake",
-                            'config save "' + ioc + '"',
-                            "exit",
-                            ""
-                        ]);
-                        require("fs").writeFileSync(ioc, saved, { flag: "wx" });
-                        runs++;
-                        return spawn("ok", "OK")(exe, argv, options);
-                    },
+                    config: () => ({ cubemxPath: tool.executable }),
+                    roots: () => [ws],
                     run: generateDemo
                 });
-                const approve = async (plan) => {
-                    assert.equal(plan.target, args.mcu);
-                    return { confirmationId: "once" };
-                };
-                await assert.rejects(initialize({ ...args, mcu: "STM32F407VGTx\nexit" }, env, approve, {}), {
+                await assert.rejects(initSvc.init({ directory: "a", name: "demo", mcu: "STM32F407VGTx\nexit" }), {
                     code: "PROJECT_INIT_INVALID"
                 });
-                await assert.rejects(initialize({ ...args, content }, env, approve, {}), {
+                await assert.rejects(initSvc.init({ directory: "a", name: "demo", mcu: "STM32F407VGTx", content }), {
                     code: "PROJECT_INIT_INVALID"
                 });
-                await assert.rejects(
-                    initialize(args, env, async () => null, {}),
-                    { code: "PROJECT_APPROVAL_REQUIRED" }
-                );
-                assert.equal(runs, 0);
-                await assert.rejects(initialize(args, env, approve, {}), { code: "CUBEMX_IOC_INVALID" });
-                await assert.rejects(fs.stat(directory), { code: "ENOENT" });
-                saved = content;
-                const created = await initialize(args, env, approve, {});
-                assert.equal(created.generated, true);
-                assert.equal(await fs.readFile(path.join(directory, "demo.ioc"), "utf8"), content);
-                assert.equal(runs, 2);
+                if (
+                    await fs.lstat(link).then(
+                        () => true,
+                        () => false
+                    )
+                ) {
+                    await assert.rejects(initSvc.init({ directory: "escape-link/sub", name: "demo", content }), {
+                        code: "PATH_OUTSIDE_WORKSPACE"
+                    });
+                }
+                // Classic cubemx_prepare supports inline changes without polluting the workspace with candidate files.
+                const prepared = await service.prepare({ summary: true, changes: { "USART2.BaudRate": "230400" } });
+                assert.match(prepared.candidateHash, /^[0-9a-f]{64}$/);
+                assert.strictEqual(prepared.candidatePath, undefined);
+                assert.strictEqual(prepared.changes[0].requested, "230400");
+                const commands = await service.inspect({ mode: "commands" });
+                assert.ok(Array.isArray(commands.query) && Array.isArray(commands.mutating));
             }
         );
         const scriptPath = path.join(runnerDir, ".emberprobe-cubemx-script.txt");

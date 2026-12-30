@@ -58,9 +58,11 @@ class ConfigurationStore {
         this.onChanged = options.onChanged || (() => {});
         this.beforeChange = options.beforeChange || (() => {});
         this.t = options.t || ((key) => key);
+        this.fullAccess = options.fullAccess || (() => false);
         this.getBackendRouter = options.getBackendRouter || null;
         this.getBackendRegistry = options.getBackendRegistry || null;
         this._fallbackRouter = null;
+        this.revision = 0;
     }
 
     _router() {
@@ -128,6 +130,7 @@ class ConfigurationStore {
             ({ key }) => HOST_CONFIRMATION_KEYS.has(key) || (key === "rtt.channels" && hasChannelModes)
         );
         if (!protectedOperations.length) return;
+        if (this.fullAccess()) return;
         const approve = this.t("agent.settingsApprove");
         const changes = protectedOperations.map(
             ({ key, value, target }) =>
@@ -275,7 +278,7 @@ class ConfigurationStore {
                 }
             }
             try {
-                await this.onChanged();
+                await this.onChanged(changes);
             } catch (error) {
                 rollbackErrors.push({ key: "notification", message: error.message });
             }
@@ -285,7 +288,8 @@ class ConfigurationStore {
                 details: { rollbackErrors, actual: this.snapshot() }
             });
         }
-        await this.onChanged();
+        this.revision++;
+        await this.onChanged(changes);
         return this.snapshot();
     }
 }

@@ -358,12 +358,19 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
         cleanPath: validation.cleanWindowsPath,
         isSafeCfg: openocdRunner.isSafeCfg,
         t: (key) => host._t(key),
+        fullAccess,
         getBackendRouter: () => host._backendRouter,
         getBackendRegistry: () => host._backendRegistry,
         beforeChange: (values) => host._assertConnectionEditable(values),
-        onChanged: async () => {
+        onChanged: async (changes) => {
             host.connectionConfigurationChanged();
-            await host._elfView.refreshBindings();
+            try {
+                await host._elfView.refreshBindings();
+            } catch (error) {
+                const elfChanged = !changes || Object.hasOwn(changes, "elf");
+                const missingElf = error?.code === "ENOENT" || error?.code === "ELF_READ_FAILED";
+                if (elfChanged || !missingElf) throw error;
+            }
             host.updateView();
             for (const entry of host._livePanels.values()) host._syncGraphTarget(entry);
         }
@@ -431,6 +438,7 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
         context,
         cacheKeys: CACHE_KEYS,
         t: (key, params) => host._t(key, params),
+        fullAccess,
         getChipInfo: () => host._chipInfoService.info,
         notify: (notice) =>
             host._notices.notify(
@@ -531,7 +539,13 @@ function createServices(host, context, { vscode }) {
         channelEnabled: () => host._agentAccessDecision().enabled,
         enableChannel: () => host.setAgentAccess("enabled")
     });
-    const fullAccess = agentPermissions.isAllowed;
+    const { AgentAuthorizationPolicy } = require("./services/agentAuthorizationPolicy");
+    const agentAuthorizationPolicy = new AgentAuthorizationPolicy({
+        isTrusted: () => !!vscode.workspace.isTrusted && !!vscode.workspace.workspaceFolders?.length,
+        isAgentEnabled: () => host._agentAccessDecision().enabled,
+        isFullAccess: agentPermissions.isAllowed
+    });
+    const fullAccess = () => agentAuthorizationPolicy.isFullAccess();
     const probe = createProbeServices(host, context, vscode);
     const sampling = createSamplingServices(host, context, vscode);
     const { debugBridge } = sampling;
@@ -676,6 +690,7 @@ function createServices(host, context, { vscode }) {
                 host._samplingConfiguration?.status().capabilities?.rtos?.state === "unsupported"
         }),
         agentPermissions,
+        agentAuthorizationPolicy,
         writeAuthorization,
         rttInputAuthorization,
         peripheralWriteAuthorization,

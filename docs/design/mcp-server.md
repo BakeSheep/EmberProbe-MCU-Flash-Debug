@@ -93,8 +93,9 @@ SDK 和自定义 profile 保持原状。条目使用 `@deepseek-ai/dsh-mcp-clien
 
 1. 设置了 `EMBERPROBE_BRIDGE_INSTANCE` 时只使用该实例。同时指定 `EMBERPROBE_WORKSPACE` 时，规范化路径必须与该实例的主根相同，嵌套工作区和次根都不能借父窗口执行。
 2. 其余请求按显式工作区、全部客户端 `file:` roots、当前目录的顺序解析。一次读取注册表，对每个根取最长匹配，跨窗口冲突或匹配次根时要求重新选择，禁用的子工程不会落到父工程。收到 `roots/list_changed` 后刷新。
-3. `workspace_list` 列出可用且兼容的窗口，最多 64 个，隐藏路径和凭据。用 `context_get(workspaceId)` 合并配置、能力、后端健康以及调试、采样、RTT、RTOS 状态。后续传 `contextId` 时只重读已绑定的登记文件并核验窗口、端口、PID、主根及凭据。`backend` 表示实际运行的后端，`requestedBackend` 表示设置中的后端。probe-rs 的目标身份包括芯片名与目标描述文件路径。服务端每次调用复核目标、探针、ELF 和调试代次，变化时报 `CONTEXT_STALE`。这些标识限本 stdio 实例，最多保留 256 个绑定。无标识的旧调用仍可使用单工程自动定位。
-4. 同一次工具调用的预检、授权和执行复用同一窗口。绑定本身不授予操作权限。硬件服务保留启动前的目标、文件和租约复核。
+3. `workspace_list` 列出可用且兼容的窗口，最多 64 个，隐藏路径和凭据，并返回稳定的 `workspaceId`（限本 stdio 实例，最多保留 256 个绑定）。`workspaceId` 仅绑定目标窗口本身（实例 ID 与规范化主根），配置、构建、探针、ELF 或调试代次变化不会使其失效；后续调用只重读已绑定的登记文件并核验窗口、端口、PID、主根及凭据。无标识的调用仍可使用单工程自动定位。
+4. `workspace_status` 默认只返回紧凑的 `overview`（< 1 KB，不触发磁盘发现或外部工具探测）与 `stateVersion`（`{ configRev, elfSha256, backendGeneration, debugStopEpoch }`）。需要详细信息时按 `sections` 按需读取 `config`、`capabilities`、`permissions`、`build`、`sampling`、`rtt`、`debug`、`charts`、`watch`，以及显式探测段 `discover`、`backend`、`cubemx`；多段查询中单段失败会返回 `status: "partial"`、`succeeded`、`failed`、`failedIndices` 与 `errors`，不影响其他段返回。`backend` 表示实际运行的后端，`requestedBackend` 表示设置中的后端。probe-rs 的目标身份包括芯片名与目标描述文件路径。
+5. 同一次工具调用的预检、授权和执行复用同一窗口。绑定本身不授予操作权限。读操作按各自对象代次校验（RTT `generation`、图表 `historyRevision`、调试句柄 `stopEpoch`），写操作在宿主提交前由各领域服务独立复核工作区信任、文件边界、物理连接/目标身份、ELF 摘要与探针租约。
 
 两个窗口（例如 VS Code 与 Cursor）打开同一文件夹时返回 `BRIDGE_AMBIGUOUS`，`details.instances` 列出 `hostApp`、`pid`、`startedAt`；用 `EMBERPROBE_BRIDGE_INSTANCE=<instanceId>` 指定实例，EmberProbe 不会自动挑选。找不到时返回 `BRIDGE_UNAVAILABLE`，`details` 中包含 `searchedFrom`、注册表条目数，以及命中了但未启用 Agent 访问的工作区 `bridgeDisabledFor`。协议范围（`protocol` / `minClientProtocol`）与端口、token 同源写入登记，不兼容时返回 `BRIDGE_PROTOCOL_MISMATCH`。
 
@@ -102,75 +103,72 @@ SDK 和自定义 profile 保持原状。条目使用 `@deepseek-ai/dsh-mcp-clien
 
 ## 工具
 
-MCP 固定暴露 `core`、`debug` 和 `cubemx` 的全部工具和工作流提示。旧设置 `emberprobe.mcp.toolsets` 和环境变量 `EMBERPROBE_MCP_TOOLSETS` 已失效。完整清单以[工具定义](../../src/mcp/tools.js)和运行时的 `tools/list` 为准。
+MCP 固定暴露 `core`、`debug` 和 `cubemx` 的全部 **41 个工具**和 6 个工作流提示。旧设置 `emberprobe.mcp.toolsets` 和环境变量 `EMBERPROBE_MCP_TOOLSETS` 已失效。工具按领域拆分为 `src/mcp/tools/` 下的 8 个模块（`workspace`、`probe`、`flash`、`variables`、`rtt`、`peripherals`、`debug`、`cubemx`），由[工具入口](../../src/mcp/tools/index.js)统一汇总；`tools/list` 总 JSON 负载受测试门禁约束在 ≤ 28 KiB（当前约 26 KiB），单工具 schema ≤ 2.5 KiB。
 
 | 工具集 | 职责 |
 | --- | --- |
-| `core` | 工作区配置、探针与芯片、烧录、权限、变量与采样、RTT、外设 |
-| `debug` | 调试会话与执行控制、栈和变量检查、内存读取、断点、RTOS |
-| `cubemx` | 工具和工程检测、只读查询、候选计划、生成与一致性检查 |
+| `core` | 工作区状态/配置/构建、探针与芯片、烧录、变量与采样/历史/CSV、RTT、SVD 与外设 |
+| `debug` | 调试启停与执行控制、现场检查与断点列表、求值、内存读取、断点更新、RTOS |
+| `cubemx` | 工程初始化、工程/命令/状态检查、只读查询、候选准备、生成、深度校验与取消 |
 
-- `readOnlyHint` 由 `agent-client.js` 的 `READ_ONLY_METHODS`（可重试的只读方法）与 `OBSERVATION_METHODS`（不改变状态但可能访问硬件的方法）派生。`flash_program`、写入、CubeMX 生成与 `debug_control` 标记为 `destructiveHint`。`svd_download` 会下载官方 CMSIS-Pack，因此其 `openWorldHint` 为 `true`，其余工具为 `false`。
-- schema 手写在 `src/mcp/tools.js`，全部 `additionalProperties: false`；`probeSerial` 保持字符串原样传递。最终校验仍由 Bridge 完成。
-- 漂移测试（`test/mcp-tools.test.js`）要求每个工具对应现有的 Bridge 路由，每个路由要么被映射，要么列入显式排除清单。
-- `config_get` 返回贡献清单中的全部设置和既有工作区选择。`config_set.values` 从同一清单生成字段，使用省略 `emberprobe.` 的平铺键。Bridge 复验类型、取值及 RTT 搜索范围等运行时约束。绑定上下文的更新在出队时和用户确认后、首次写入前复核选择。值未变的工作区状态跳过写入。机器级工具路径写入用户设置，资源级外部 GDB 设置在多根工作区按 Bridge 主文件夹保存，其余设置写入工作区。修改工具路径、脚本、外部 GDB、RTT 日志文件设置，或保存含 `mode` 的 `rtt.channels` 时，VS Code 会显示具体变更并请求确认。
-- `flash_program` / `flash_verify` 先在服务器进程内运行与 skill 相同的预检（`flash-common.preflight`）；`ready === false` 时直接返回 `diagnostics` 与 `notes`，不进入确认。已有 24 小时工作区授权时直接执行，并在结果的 `authorization.trustedExpiresAt` 中报告到期时间。
-- `debug_inspect` 的 `frame` 与 `reference` 是 Bridge 在上一次列表中返回的字符串句柄（`stackFrames[].frame`、`scopes[].reference`、`variables[].reference`），不是 DAP 整数；整数在 schema 校验时即被拒绝。句柄在恢复运行、写入、控制台命令或切换会话后失效，需要重新列出。
-- `debug_evaluate` 在已暂停的原生会话中以 DAP `hover` 上下文求值，只接受无副作用的变量路径（全局/局部变量、成员、下标、`*ptr`）；含赋值、`++`/`--` 或函数调用的表达式在到达调试器前以 `DEBUG_EXPRESSION_REJECTED` 拒绝。读取方式与 Variables 视图相同：经指针访问外设地址时同样会读取该地址。返回的 `reference` 是与 `debug_inspect` 共用的句柄。
-- `memory_read` 在已暂停的原生会话中读取最多 4096 字节，只允许 Cortex-M 的 Code 与 SRAM 区（`0x00000000`–`0x3FFFFFFF`），其他地址返回 `MEMORY_REGION_NOT_ALLOWED`：外设、外部设备与系统区的读取可能清除状态位或弹出 FIFO，外设寄存器改用按 SVD 检查读副作用的 `peripherals_read`。
-- `target_control` 不需要调试会话即可暂停、继续或复位目标，对应侧栏芯片卡片的按钮；需要先用 `chip_read` 在相同探针与目标上读取一次（否则 `CHIP_NOT_READ` / `CHIP_INFO_STALE`），调试、采样或烧录期间返回 `PROBE_BUSY`。动作已生效但随后的芯片信息刷新失败时，结果仍返回新的 `targetState` 并附 `refreshError`，不按失败处理。
-- `variables_list` 在扩展已加载的 ELF 符号表（`variables_read` 解析名称所用的同一份）中按名称、显示名或源文件做不区分大小写的子串搜索，分页返回地址、大小、DWARF 标量类型与 `composite` 标记；`nextStart` 存在时还有下一页。它对应 skill 的 `read.js --list`，但后者在本地解析工作区中最新的 ELF。
-- `chart_panels_list` 返回活动面板 ID、可见性、就绪状态和最近聚焦的面板。`watch_list`、`watch_add`、`watch_remove` 接受可选 `panelId`。显式 ID 只接受已就绪面板，省略时沿用聚焦面板和默认列表回退行为。`watch_remove` 识别原始名称、显示名和复合变量路径，已记录的历史保留。
-- `chart_history_status` 读取该面板在当前会话的归档摘要。`chart_history_clear` 需要显式 `panelId`，与波形页面共用 `ChartHistoryFeed.clear`。宿主递增历史版本并通知页面，使晚到的视口和导出结果失效。归档按会话和面板的存储键隔离。
-- `sampling_configure` 调用 `LiveWatchController` 的频率、不限速、指针采样和 SWD 时钟设置。时钟沿用采样占用检查，`sampling_status.settings` 同时暴露配置值与有效时钟。
-- `rtt_configure` 与 RTT 终端共用设置和通道重启流程。重启继续使用 Agent 启动来源。`rtt_record` 在 Bridge 所属工作区中新建录制目录，复用终端的逐通道写入、格式化和轮转。写入和轮转校验目录身份与文件类型。停止操作仅结束 Agent 录制，持久日志设置通过 `config_set` 修改时需要 VS Code 确认。`rtt_status` 返回固件报告的通道、当前配置和录制状态。
-- `probe_select` 接收用户指定的、由 `probe_list` 返回的准确设备 ID。Bridge 复用侧栏选择服务校验设备和占用状态，然后更新工作区探针记录。详见[探针选择设计](probe-selection.md#agent-与命令行)。
-- `project_discover` 复用侧栏工程发现和 CubeMX 工程扫描，返回推荐值、候选和排除原因。需要采用推荐值时调用 `config_set`。`openocd_check` 复用侧栏状态服务检查当前配置的可执行文件。
-- `probe_scan_targets` 复用连接探针卡片的芯片身份读取。它校验目标配置变化和探针占用，取得 `targetScan` 租约后执行短连接。结果按设备给出身份或失败原因，且仅更新连接探针读数缓存。
-- `svd_list` 和 `svd_bind` 使用 SVD 库的 SHA-256 条目 ID。`svd_download` 复用官方 CMSIS-Pack 来源、候选选择、许可证确认和验证流程。下载结果会重新核对目标身份和绑定版本，再写入当前工作区绑定。
-- `memory_source_get` 和 `memory_source_set` 与侧栏共用按 ELF 路径保存的内存分析来源。路径由分析服务校验，保存后重新分析并更新文件监听。单次 `elf_analyze` 的布局参数优先于保存的选择。
+- `readOnlyHint` 由 `src/agent/methods.js` 的 `READ_ONLY_METHODS`（可重试的只读方法）与 `OBSERVATION_METHODS`（不改变状态但可能访问硬件的方法）派生。`project_build`、`flash_program`、变量/外设/RTT 写入、CubeMX 生成与初始化、`debug_control`、`target_control`、`chart_history_clear` 标记为 `destructiveHint`。仅 `svd_download` 的 `openWorldHint` 为 `true`，其余工具为 `false`。
+- schema 手写在 `src/mcp/tools/*.js`，全部 `additionalProperties: false`；`probeSerial` 保持字符串原样传递。每个工具必须声明 `resolveMethod(args)`，用于失败和诊断中的精确动作归因。最终校验仍由 Bridge 完成。
+- 漂移测试（`test/mcp-tools.test.js`）要求每个工具对应现有的 Bridge 路由，每个路由要么被映射，要么列入显式排除清单，并守卫 `tools/list` 总字节数与单工具 schema 上限。
+- `workspace_config` 统一修改高频绑定（`elf`、`mcu`、`debugger`、`svd`、`iocPath`、`adapterSpeedKhz`、`transport`）、`svdHash`、`memorySource`、`probeSerial`、`debugSession`、`resetPermissions` 以及其他 `settings` 扩展键，并返回最新 `stateVersion`。修改非 `elf` 项时容忍旧 `elf` 文件已删除或移动。机器级工具路径写入用户设置，资源级外部 GDB 设置在多根工作区按 Bridge 主文件夹保存，其余设置写入工作区。修改工具路径、脚本、外部 GDB、RTT 日志文件设置或含 `mode` 的 `rtt.channels` 时，默认由宿主弹窗确认；若已在侧栏开启完全访问，则免弹窗执行。
+- `project_build` 在已绑定的受信任工作区中仅保存工作区内的已修改文档（拒绝未命名的脏文档），执行 IDE/CMake 构建并同步刷新 ELF 索引，返回 `stage`、`exitCode`、`buildDir`、`preset`、脱敏有界 `diagnosticTail`（≤ 8 KiB）、`elfCandidates` 与 `stateVersion`。
+- `flash_plan` 合并只读烧录预检与离线部署预览（传 `profile`/`scope` 时路由到 `deployment.plan`）。`flash_program` / `flash_verify` 先运行预检（`flashCommon.preflight`）；`ready === false` 时直接返回诊断。烧录成功响应剥离内部 OpenOCD Tcl `commands`/`lines` 与冗余 `preflight`，保持紧凑结果。
+- `probe_list` 支持 `scanTargets: true` 读取已连接芯片身份。`probe_select` 支持 `deviceId` 与 `rebindTarget: true`（用于在确认板卡恢复后重新核验并解除 `PROBE_TARGET_MISMATCH`；若观测读数为全 0 则拒绝重绑）。
+- `debug_control` 合并 `start`、`attach`、`pause`、`continue`、`stepOver`、`stepIn`、`stepOut`、`restart`、`stop`。`debug_inspect` 合并 `snapshot`、`threads`、`stack`、`scopes`、`variables`、`breakpoints`；`frame` 与 `reference` 是 Bridge 返回的字符串句柄，非 DAP 整数。`debug_breakpoints` 负责增删启停源码、函数与硬件数据断点。
+- `debug_evaluate` 在已暂停的原生会话中以 DAP `hover` 上下文求值，只接受无副作用的变量路径；`memory_read` 读取最多 4096 字节的 Code/SRAM 区（`0x00000000`–`0x3FFFFFFF`）。
+- `target_control` 在非调试状态下暂停、继续或复位目标（需先 `chip_read`）。
+- `variables_list` 按 `query`/`userOnly` 分页搜索 ELF 符号，传入 `symbol` 时分页展开该变量的 DWARF 成员。`variables_read` 默认单次读取，传 `count >= 2` 时执行有界短采样（≤ 25 分钟）。`watch_update` 统一增删观测变量，`sampling_control` 统一 `start`、`stop`、`configure`。
+- `chart_history_query` 统一 `mode: "raw" | "summary" | "fft"`，读取历史归档而无需接触硬件。`chart_history_clear` 需显式 `panelId`；`chart_export_csv` 导出工作区相对 `.csv` 文件或 ≤ 32 KiB 内联内容。
+- `rtt_control` 合并 `start`、`stop`、`configure`、`record_start`、`record_stop`。`rtt_read` 支持事件驱动有界等待（`waitMs` 0..10000、`minBytes`，单通道同时最多 8 个等待者，超限报 `RTT_WAIT_LIMIT_EXCEEDED`），数据到达、取消或会话停止时立即唤醒。`rtt_write` 返回 `generation`、`beforeCursor`、`afterCursor`，可直接衔接下一次 `rtt_read`。
+- `svd_list` 返回库条目与哈希（绑定改用 `workspace_config({ svdHash })`）；`svd_download` 在非交互 Agent 环境下对多候选或未接受许可明确返回 `SVD_CANDIDATE_AMBIGUOUS` / `SVD_LICENSE_REQUIRED` 而非阻塞弹窗。
+- `elf_analyze` 返回双口径内存指标：`allocatedBytes`/`allocatedPercent`（实际段占用为主指标）与 `spanBytes`/`spanPercent`（地址高水位跨度）及 `reservedBytes`/`unallocatedGapBytes`。
+- `cubemx_inspect` 合并 `mode: "summary" | "keys" | "commands" | "quick_check" | "status"`，其中 `commands` 暴露 CubeMX2 只读/写命令白名单。`cubemx_query` 跳过无需 `-p` 的命令（如 `peripherals description`），返回结构化 `ok`/`partial`/`error` 与逐项 `index`。`cubemx_prepare` 统一传统 `.ioc` 内联 `changes`/`deletions`/`changesFile`/`candidatePath` 与 `.ioc2` `operations`。`cubemx_generate` 以 `wait`（默认 `true`）统一同步等待与后台启动。`cubemx_operation` 合并 `deep_check` 与 `cancel`。`cubemx_init` 在已绑定的受信任工作区内初始化 `.ioc`/`.ioc2` 工程（替代已移除的独立 `project_initialize`）。
 
 ## 确认
 
-敏感工具（`flash_program`、`flash_verify`、`variables_write`、`peripherals_write`、`rtt_write`、`cubemx_start`、`cubemx_execute`）收到 Bridge 的确认响应后：
+敏感工具（`flash_program`、`flash_verify`、`variables_write`、`peripherals_write`、`rtt_write`、`cubemx_generate`、`cubemx_init`）收到 Bridge 的确认响应后：
 
-- 侧栏“Agent 配置”中开启“完全允许 Agent 操作”后，Bridge 对适用操作返回 `mode: "full"`，MCP 直接执行烧录、Flash 校验、写入和 CubeMX 生成，不再发起操作确认。关闭后恢复原有授权流程；探针、目标、数据与工作区校验仍保留，匿名探针和 ELF 不匹配等限制仍生效。见 [Agent 权限](../guide/agent.md#agent-权限)。
-- 客户端声明了 elicitation 能力时，服务器发起 `elicitation/create`：消息包含问题与按 Bridge 实际响应渲染的计划摘要——烧录的 ELF 路径与 SHA-256、target、probe 与 serial、transport、速度；变量写入的 ELF 路径与 SHA-256、连接（target、probe、serial 或调试会话）及每个写入项的名称、地址、类型与新值；外设写入的 SVD 路径与 SHA-256、寄存器地址、新旧寄存器值与所请求的全部字段；CubeMX 的 `.ioc`、候选文件、CubeMX 版本与配置变更（最多 16 项，其余给出数量与完整 diff 路径）。变量与外设写入逐项列出全部写入（schema 限制为最多 64 项），用户批准的每一项都在消息中可见；单个值超过 200 个字符时只截断该值本身。表单只提供 Bridge 给出的 `choices` 加 `deny`，默认值为 `deny`。`once` 以确认 ID 重调；`workspace` 同时带 `remember: true`；拒绝、关闭、取消或弹窗失败都返回 `CONFIRMATION_DENIED`，操作结束。确认 ID 只在服务器内部使用，不出现在返回给 agent 的内容中。
-- 客户端不支持 elicitation 时，返回计划、确认 ID 与 `nextStep` 说明：agent 必须把计划展示给用户、等待明确回答，再带 `confirmationId`（以及用户明确选择的 `remember`）重调，与 skill 流程一致。
+- 侧栏“Agent 配置”中开启“完全允许 Agent 操作”后，统一宿主策略模块 `src/services/agentAuthorizationPolicy.js` 对适用操作返回 `mode: "full"`，MCP 直接执行烧录、Flash 校验、写入、CubeMX 生成/初始化、敏感配置更新与 `project_build`，零弹窗且零 elicitation。关闭后恢复原有授权流程；探针、目标、数据、文件边界与固件一致性检查仍保留。详见 [Agent 信任边界](agent-trust-boundaries.md)。
+- 客户端声明了 elicitation 能力时，服务器发起 `elicitation/create`：消息包含问题与按 Bridge 实际响应渲染的计划摘要，表单只提供 Bridge 给出的 `choices` 加 `deny`，默认值为 `deny`。确认 ID 只在服务器内部使用，不出现在返回给 agent 的内容中。
+- 客户端不支持 elicitation 时，返回计划、确认 ID 与 `nextStep` 说明：agent 必须把计划展示给用户、等待明确回答，再带 `confirmationId`（以及用户明确选择的 `remember`）重调。
 - 确认 ID 过期或已使用时透传 `*_CONFIRMATION_INVALID`，服务器不会自动重新申请。
-- CubeMX 生成方法 `cubemx.start` / `cubemx.execute` 只消费确认，计划由 `cubemx.prepare` 签发。因此 `cubemx_start` / `cubemx_execute` 未带确认 ID 时，服务器先以相同候选文件及其内容哈希调用 `cubemx.prepare`，再按上述方式确认；已有 24 小时项目授权时直接执行。`cubemx_prepare` 只返回计划与 `nextStep`，不返回确认 ID，agent 无法用它绕过 `cubemx_execute` / `cubemx_start` 的确认。
+- `cubemx_generate` 消费确认，计划由 `cubemx.prepare` 签发；未带确认 ID 时服务器先以相同候选或 `candidateHash` 调用 `cubemx.prepare` 再确认。`cubemx_prepare` 不向 agent 返回确认 ID。
 
-在同一显式上下文内，聊天确认返回同一个确认 ID 时，服务器可复用至多 5 分钟的一次性 Flash 预检结果。参数或操作变化直接拒绝。执行仍由宿主检查 ELF 摘要、设备身份、授权和租约。`flash_plan` 预览不签发授权，也不会触发烧录。
+在同一工作区绑定内，聊天确认返回同一个确认 ID 时，服务器可复用至多 5 分钟的一次性 Flash 预检结果。参数或操作变化直接拒绝。执行仍由宿主检查 ELF 摘要、设备身份、授权和租约。`flash_plan` 预览不签发授权，也不会触发烧录。
 
-MCP 服务器不会因为用户的初始请求就选择 `remember`，也不会自动接受确认。elicitation 由客户端渲染，比聊天文本更接近人的操作证据，但 Bridge 仍不对此做认证（客户端可以被配置为自动应答），确认 ID 的计划绑定与一次性校验保持不变，见 [Agent 信任边界](agent-trust-boundaries.md)。
+MCP 服务器不会因为用户的初始请求就选择 `remember`，也不会自动接受确认。elicitation 由客户端渲染，但 Bridge 仍不对此做认证，确认 ID 的计划绑定与一次性校验保持不变，见 [Agent 信任边界](agent-trust-boundaries.md)。
 
 ## 长任务、超时与取消
 
-- Bridge 是请求/响应模式。请求带 `progressToken` 时，服务器在等待期间每 5 秒发送一次只含已耗时的 `notifications/progress`，避免客户端判定无响应；阶段性进度要等 Bridge 支持流式输出。
-- 超时预算复用 `agent-client.js` 的方法表。状态变更类调用超时后结果未知（`details.resultUnknown: true`），按诊断建议先查询状态，不自动重发。
-- 收到 `notifications/cancelled` 后关闭该请求，`cubemx_execute` 和 `variables_sample` 只取消本次任务。显式 `cubemx_cancel` 必须提供 `operationId`。取消借用的短采样不会停止用户常驻会话。短采样上限仍为 25 分钟，烧录和写入结果未知时禁止自动重放。
+- Bridge 是请求/响应模式。请求带 `progressToken` 时，服务器在等待期间每 5 秒发送一次只含已耗时的 `notifications/progress`，避免客户端判定无响应。
+- 超时预算复用 `src/agent/client.js` 的方法表。状态变更类调用超时后返回 `status: "unknown"`（`details.resultUnknown: true`），按诊断建议先用 `workspace_status` 或回读核对，不自动重发。
+- 收到 `notifications/cancelled` 后关闭该请求，`cubemx_generate(wait: true)`、`cubemx_init`、`variables_read(count >= 2)`、`rtt_read(waitMs > 0)`、`project_build` 与 `svd_download` 均支持取消本次任务。显式取消后台 CubeMX 任务通过 `cubemx_operation({ action: "cancel", operationId })`。短采样上限仍为 25 分钟，烧录和写入结果未知时禁止自动重放。
 
 ## 归档和批量读取
 
 `chart_history_query` 在历史 Worker 中按归档块的时间索引定位，跳过未选列。首次读取在等待写入前固定已写入和已排队数据的字节上限，等索引覆盖该上限后按上限裁剪末块。后续请求携带 `cursor`，多面板时继续指定相同的 `panelId`。游标绑定归档文件、scope 和清空代次，有效期 5 分钟，每个归档最多保留 64 个。新追加的同时间戳数据不会混入已有分页。归档已满或出错时检查 `historyTruncated`。
 
-原始点每页默认 200 行，最多 1000 行或约 32000 个 JSON 字符。每页扫描最多约 16 MiB，按块检查。统计仅覆盖当前页，摘要模式跳过行数限制和原始点回传，仍需检查 `nextCursor`。跨页均值用各页 `count` 加权。数字字符串按原值保留，不参与浮点统计。查询不会触发采样启动、重配置、目标读取或用户面板操作。
+原始点每页默认 200 行，最多 1000 行或约 32000 个 JSON 字符。每页扫描最多约 16 MiB，按块检查。统计仅覆盖当前页，摘要模式（`mode: "summary"`）跳过行数限制和原始点回传，仍需检查 `nextCursor`。`mode: "fft"` 提取已打开波形图的频谱峰值。查询不会触发采样启动、重配置、目标读取或用户面板操作。
 
-`debug_snapshot` 复用线程清单，读取栈、作用域和局部变量。多个线程时先指定 `threadId`。`memory_read.ranges` 在 4096 字节总预算内合并相邻或重叠的 Code/SRAM 区间，按原序返回。`debug_evaluate.expressions` 只允许无副作用路径。两者上限均为 16 项。用 `peripherals_list` 的 `start/count` 按寄存器分页，`includeFields: false` 跳过字段和枚举展开。`rtos_snapshot.task` 在宿主按名称筛选任务，`includeStackUsage: false` 可省去栈余量读取。`cubemx_status.summary` 仅传状态和简短诊断。`peripherals_read.partial` 复用界面批读和逐项错误，继续禁止读清零寄存器。`rtt_read.channels` 支持最多 8 个独立游标。
+`debug_inspect(action: "snapshot")` 复用线程清单，读取栈、作用域和局部变量。`memory_read.ranges` 在 4096 字节总预算内合并相邻或重叠的 Code/SRAM 区间，按原序返回。`debug_evaluate.expressions` 只允许无副作用路径。两者上限均为 16 项。用 `peripherals_list` 的 `start/count` 按寄存器分页，`includeFields: false` 跳过字段和枚举展开。`rtos_snapshot.task` 在宿主按名称筛选任务，`includeStackUsage: false` 可省去栈余量读取。`cubemx_inspect(mode: "status", summary: true)` 仅传状态和简短诊断。`peripherals_read.partial` 与 `variables_read` 的部分失败均返回统一的 `status: "partial"`、`succeeded`、`failed` 与 `failedIndices`。`rtt_read.channels` 支持最多 8 个独立游标。
 
 用 `node test/perf/mcp-bench.js` 复测。设置 `EMBER_BENCH_ROOT` 指向装好依赖的基线目录，使用相同脚本和数据比较。定位及本地 HTTP 各预热 20 次、测量 200 次。归档比较在 3 万行、4 列中选同一列和同一 2 秒，预热 5 次、测量 50 次。输出包含 HTTP 调用数、结果 JSON 字节数、p50/p95 毫秒，断言 CSV、两页原始点及摘要一致。测试不衡量实板或模型耗时。
 
 ## 结果与诊断
 
-成功时 `structuredContent` 是 Bridge 的原始结果（数组或标量包在 `result` 中），`content` 是紧凑的 JSON 文本。多数客户端只把 `content` 交给模型，因此文本超过 60000 字符时逐步缩短数组（保留开头若干项）与长字符串，在省略处标注 `… N more items` / `more characters`，并在顶层加 `textTruncated` 说明；文本始终是合法 JSON，`structuredContent` 仍是完整结果。
+成功时 `structuredContent` 是 Bridge 的原始结果（数组或标量包在 `result` 中），`content` 是紧凑的 JSON 文本。多数客户端只把 `content` 交给模型，因此文本超过 60000 字符时逐步缩短数组与长字符串，在省略处标注 `… N more items` / `more characters`，并在顶层加 `textTruncated` 说明；截断器显式保护控制字段（`ok`、`tool`、`action`、`stage`、`status`、`error`、`nextCursor`、`failedIndices`、`nextActions`），确保分页游标、失败索引和诊断建议永不被裁掉；文本始终是合法 JSON，`structuredContent` 仍是完整结果。
 
-`variables_export_csv` 带 `outputPath` 时由宿主直接写入工作区内的相对 .csv 文件，临时文件完成后复核目标选择和图表版本，再原子改名，Bridge 只返回元数据。旧宿主兼容路径仍可能传输正文，客户端同样检查 `.csv` 扩展名及解析链接后的工作区边界。结果包含元数据、`output` 绝对路径与 `bytes`。省略 `outputPath` 时，32 KiB 以内的 CSV 内联在 `csv` 中。更大的导出返回 `csvOmitted: true`、`bytes` 与 `nextStep`。
+`chart_export_csv` 带 `outputPath` 时由宿主直接写入工作区内的相对 `.csv` 文件，临时文件完成后复核图表版本，再原子改名，Bridge 只返回元数据。旧宿主兼容路径仍可能传输正文，客户端同样检查 `.csv` 扩展名及解析链接后的工作区边界。结果包含元数据、`output` 绝对路径与 `bytes`。省略 `outputPath` 时，32 KiB 以内的 CSV 内联在 `csv` 中。更大的导出返回 `csvOmitted: true`、`bytes` 与 `nextStep`。
 
-失败时 `isError: true`。`diagnosticForError` 生成 `structuredContent`，其中含错误码、分类、阶段、原因、重试建议和详情。建议使用 MCP 工具名，例如 `debug_start`。`actions: [{ method: "debug.start" }]` 提供对应的机器可读 Bridge 方法。
+失败或超时时 `isError: true`，返回统一外层结构 `{ ok: false, tool, action, stage, status, type: "diagnostic", operation, error, nextActions }`。`action`/`operation` 严格取本次实际执行的 Bridge 方法（来自 `resolveMethod` 与运行期跟踪）。`src/agent/diagnostics.js` 为 `src/` 下全部非 Webview 错误码提供显式归类、中文成因与 41 工具体系的 `nextActions` 建议（由 `test/agent-diagnostics.test.js` 全量门禁守卫）；对 `PROBE_TARGET_MISMATCH` 区分全 0 读数（`suspected_sleep_or_bus_fault`）与明确换板（`different_chip`），`FLASH_CONFIRMATION_REQUIRED` 保持后端无关。
 
 ## 工作流提示
 
-服务器提供 `flash`、`fault_triage`、`variable_debug`、`rtos_inspect`、`rtt_logging` 与 `cubemx_generate` 六个 prompt，接受可选的 `goal`。`src/mcp/prompts.js` 定义每个工作流的 MCP 工具顺序及通用确认和失败处理规则。构建将提示词直接打包到服务器中，测试校验提示词引用的工具。
+服务器提供 `flash`、`fault_triage`、`variable_debug`、`rtos_inspect`、`rtt_logging` 与 `cubemx_generate` 六个 prompt，接受可选的 `goal`。`src/mcp/prompts.js` 定义每个工作流的 MCP 工具顺序及通用确认和失败处理规则。构建将提示词直接打包到服务器中，测试校验提示词引用的工具均存在于 41 工具清单。
 
 每次 Bridge 调用都会在「EmberProbe Agent Bridge」输出面板记录通道、客户端、方法与结果码。
 

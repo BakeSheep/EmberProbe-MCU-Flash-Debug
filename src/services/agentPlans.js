@@ -154,7 +154,13 @@ function readPlan(params, readElf, layoutErrors = null) {
             first.details = { ...(first.details || {}), variableErrors: failures.map(variableErrorEntry) };
         throw first;
     }
-    return { elfResult, plan, compositePlan, variableErrors: failures.map(variableErrorEntry) };
+    return {
+        elfResult,
+        plan,
+        compositePlan,
+        variableErrors: failures.map(variableErrorEntry),
+        failedIndices: failures.map((entry) => entry.index)
+    };
 }
 
 // Decodes one sample of a read plan into the values the Agent receives, keyed by requested name.

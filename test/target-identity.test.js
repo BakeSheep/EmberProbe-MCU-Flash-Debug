@@ -162,10 +162,22 @@ async function main() {
         target: "stm32f4x.cfg",
         field: "idcode",
         expected: F407,
-        observed: H750
+        observed: H750,
+        mismatchKind: "different_chip"
     });
     assert.deepStrictEqual(mismatches, [mismatch], "listeners hear a mismatch once");
     stop();
+
+    // All-zero readings (e.g. target in low-power sleep/WFI or SWD fault) are classified as suspected_sleep_or_bus_fault.
+    const zeroMonitor = targetCheckMonitor({ checkId: "check-zero", target: "stm32f4x.cfg", expected: F407 });
+    assert(zeroMonitor.line("EP_TARGET_ID cpuid=410FC241 idcode=00000000 uid=000000000000000000000000"));
+    assert(zeroMonitor.line("EP_TARGET_MISMATCH idcode"));
+    const zeroMismatch = zeroMonitor.error();
+    assert.strictEqual(zeroMismatch.code, "PROBE_TARGET_MISMATCH");
+    assert.strictEqual(zeroMismatch.category, "target_connection");
+    assert.strictEqual(zeroMismatch.retryable, true);
+    assert.strictEqual(zeroMismatch.details.mismatchKind, "suspected_sleep_or_bus_fault");
+    assert.deepStrictEqual(zeroMismatch.details.allZeroFields, ["idcode", "uid"]);
 
     // One-shot OpenOCD runs carry the check and report a mismatch instead of a bare exit status.
     const launch = {

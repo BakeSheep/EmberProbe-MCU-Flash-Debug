@@ -1,7 +1,12 @@
 "use strict";
 const crypto = require("crypto");
 const { ConfirmationStore } = require("./confirmationStore");
-const { resolvedConnectionIdentity, assertWriteIdentity, canRememberWrite } = require("./hardware/probeConnection");
+const {
+    resolvedConnectionIdentity,
+    assertWriteIdentity,
+    canRememberWrite,
+    canExecuteOnVerifiedConnection
+} = require("./hardware/probeConnection");
 const { normalizeTargetSelection } = require("./hardware/openocdLaunch");
 const { normalizeConnectionIdentity, hasConnectionTarget } = require("./backends/contract");
 const { normalizeTargetIdentity } = require("./chip/targetIdentity");
@@ -205,7 +210,9 @@ class WriteAuthorization {
     }
 
     authorize(plan, options = {}) {
-        const canRemember = canRememberWrite(writeConnectionIdentity(plan?.connection));
+        const identity = writeConnectionIdentity(plan?.connection);
+        const canRemember = canRememberWrite(identity);
+        const canExecute = canExecuteOnVerifiedConnection(identity);
         if (options.remember && !canRemember)
             throw authorizationError(
                 "This probe supports one-time write permission only",
@@ -221,7 +228,7 @@ class WriteAuthorization {
             !options.remember &&
             options.allowTrusted !== false &&
             this.fullAccess() &&
-            canRemember
+            canExecute
         )
             return { authorized: true, mode: "full", remember: false };
         if (options.allowTrusted !== false && this.isTrusted(plan))

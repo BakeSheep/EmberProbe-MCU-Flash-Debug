@@ -1,6 +1,5 @@
 "use strict";
-const { OBSERVATION_METHODS } = require("../agent/methods");
-const { createHash } = require("node:crypto");
+const path = require("node:path");
 const { listProbes } = require("../hardware/probeInventory");
 const { matchesUsbIds, normalizeInventoryQuery } = require("../hardware/probeProfile");
 const { AgentDebugInspection } = require("./agentDebugInspection");
@@ -26,8 +25,70 @@ const FEATURES = {
     "rtos.snapshot": "rtos"
 };
 
+const WORKSPACE_STATUS_SECTIONS = new Set([
+    "overview",
+    "config",
+    "capabilities",
+    "permissions",
+    "build",
+    "sampling",
+    "rtt",
+    "debug",
+    "charts",
+    "watch",
+    "discover",
+    "backend",
+    "cubemx"
+]);
+
+const WORKSPACE_CONFIG_KEYS = new Set([
+    "elf",
+    "mcu",
+    "debugger",
+    "svd",
+    "svdHash",
+    "iocPath",
+    "memorySource",
+    "adapterSpeedKhz",
+    "transport",
+    "probeSerial",
+    "debugSession",
+    "resetPermissions",
+    "settings"
+]);
+
+const DIRECT_CONFIG_KEYS = ["elf", "mcu", "debugger", "svd", "iocPath", "adapterSpeedKhz", "transport"];
+const PERMISSION_ROUTE = {
+    flash: "flash.permission",
+    variables: "variables.write.permission",
+    cubemx: "cubemx.permission",
+    rtt: "rtt.input.permission"
+};
+
+function safeNumber(value) {
+    return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function stateVersion(host) {
+    const sha = host._elfService?.cache?.sha256;
+    return {
+        configRev: safeNumber(host._configurationStore?.revision),
+        elfSha256: typeof sha === "string" && sha ? sha : null,
+        backendGeneration: safeNumber(host._backendRouter?.generation),
+        debugStopEpoch: safeNumber(host._debugBridge?.stopEpoch)
+    };
+}
+
+function attachStateVersion(host, value) {
+    const attach = (resolved) =>
+        resolved && typeof resolved === "object" && !Array.isArray(resolved)
+            ? { ...resolved, stateVersion: stateVersion(host) }
+            : resolved;
+    return typeof value?.then === "function" ? value.then(attach) : attach(value);
+}
+
 function targetIdentity(host, config) {
-    const active = host._backendRouter.activeBackend?.();
+    const active = host._backendRouter?.activeBackend?.();
     const backend = active?.id ?? config.backendStatus?.backend ?? config.backend;
     const requestedBackend = config.backendStatus?.requestedBackend ?? config.backend;
     return {
@@ -38,51 +99,13 @@ function targetIdentity(host, config) {
     };
 }
 
-function selection(host) {
-    const config = host._configurationStore.snapshot();
-    const probe = host._connectedProbes.selection().get();
-    const debug = host._debugBridge;
-    const folder = host._commandContext().folder?.uri.fsPath;
-    const primary = host._agentOps._vscode?.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    if (primary && folder && primary !== folder)
-        throw Object.assign(new Error("Select the primary project ELF before binding a context"), {
-            code: "CONTEXT_STALE"
-        });
-    return createHash("sha256")
-        .update(
-            JSON.stringify([
-                targetIdentity(host, config),
-                config.elf,
-                host._elfService?.generation,
-                config.debugger,
-                config.mcu,
-                config.iocPath,
-                config.transport,
-                config["xrdap.spec"],
-                config["nearDap.peer"],
-                config["nearDap.wifiHost"],
-                probe,
-                host._backendRouter.generation,
-                debug.activeSession?.id,
-                debug.stopEpoch,
-                debug.inspectionEpoch,
-                folder
-            ])
-        )
-        .digest("hex");
-}
-
 async function readContext(host, routes, rtt) {
-    const initial = selection(host);
     const config = await host._configurationSnapshot();
     const debug = routes["debug.status"]();
     const sampling = await routes["sampling.status"]({});
     const rttState = rtt.status();
     const rtos = routes["rtos.status"]();
-    if (selection(host) !== initial)
-        throw Object.assign(new Error("Target changed during lookup"), { code: "CONTEXT_STALE" });
     return {
-        selection: initial,
         ...targetIdentity(host, config),
         elf: config.elf,
         probe: config.selectedProbe || null,
@@ -94,8 +117,281 @@ async function readContext(host, routes, rtt) {
         rtt: { state: rttState.state, channels: rttState.channels },
         rtos,
         operations: host._probeCoordinator.snapshot(),
-        fullAccess: host._agentPermissions.isAllowed()
+        fullAccess: host._agentPermissions.isAllowed(),
+        stateVersion: stateVersion(host)
     };
+}
+
+async function readWorkspaceStatus(host, routes, rtt, params = {}) {
+    const requested = params?.sections === undefined ? ["overview"] : params.sections;
+    if (
+        !Array.isArray(requested) ||
+        !requested.length ||
+        requested.some((name) => typeof name !== "string" || !WORKSPACE_STATUS_SECTIONS.has(name))
+    ) {
+        throw Object.assign(new Error("Invalid workspace_status sections"), { code: "INVALID_PARAMS" });
+    }
+    const sections = [...new Set(requested)];
+    if (sections.length !== requested.length) {
+        throw Object.assign(new Error("Duplicate workspace_status sections"), { code: "INVALID_PARAMS" });
+    }
+
+    let snapshotPromise = null;
+    const getSnapshot = () => (snapshotPromise ||= Promise.resolve(host._configurationSnapshot()));
+    const readPerm = async (routeName) => {
+        try {
+            return await routes[routeName]({ action: "status" });
+        } catch (error) {
+            return { error: { code: error?.code || "ERROR", message: String(error?.message || error) } };
+        }
+    };
+
+    const readSection = async (name) => {
+        switch (name) {
+            case "overview": {
+                const config = await getSnapshot();
+                const debug = await Promise.resolve(routes["debug.status"]());
+                const sampling = await Promise.resolve(routes["sampling.status"]({}));
+                const rttState = await Promise.resolve(rtt.status());
+                const folder =
+                    host._commandContext?.()?.folder?.uri?.fsPath ||
+                    host._agentOps?._vscode?.workspace?.workspaceFolders?.[0]?.uri?.fsPath ||
+                    "";
+                const ops = host._probeCoordinator?.snapshot?.() || {};
+                const activeOperations = Object.entries(ops)
+                    .filter(([, active]) => active === true)
+                    .map(([op]) => op);
+                const probe = config.selectedProbe
+                    ? {
+                          deviceId: config.selectedProbe.deviceId || "",
+                          family: config.selectedProbe.family || "",
+                          probe: config.selectedProbe.probe || "",
+                          probeSerial: config.selectedProbe.probeSerial || ""
+                      }
+                    : null;
+                return {
+                    workspace: typeof folder === "string" && folder ? path.basename(folder) : "",
+                    ...targetIdentity(host, config),
+                    elf: typeof config.elf === "string" ? config.elf : "",
+                    debugger: typeof config.debugger === "string" ? config.debugger : "",
+                    mcu: typeof config.mcu === "string" ? config.mcu : "",
+                    iocPath: typeof config.iocPath === "string" ? config.iocPath : "",
+                    svd: typeof config.svd === "string" ? config.svd : "",
+                    probe,
+                    fullAccess: Boolean(host._agentPermissions?.isAllowed?.()),
+                    debugState: debug?.state || (debug?.paused ? "paused" : "inactive"),
+                    samplingRunning: Boolean(sampling?.running),
+                    rttState: rttState?.state || "idle",
+                    activeOperations
+                };
+            }
+            case "config": {
+                const config = await routes["config.get"](
+                    params?.resolveOpenOcd === true ? { resolveOpenOcd: true } : {}
+                );
+                let memorySource = null;
+                try {
+                    memorySource = await routes["memory.source.get"]();
+                } catch {
+                    memorySource = null;
+                }
+                return { ...config, memorySource };
+            }
+            case "capabilities": {
+                const config = await getSnapshot();
+                return (
+                    config.backendStatus || {
+                        backend: config.backend,
+                        capabilities: null,
+                        availableBackends: [],
+                        health: null
+                    }
+                );
+            }
+            case "permissions":
+                return {
+                    fullAccess: Boolean(host._agentPermissions?.isAllowed?.()),
+                    flash: await readPerm("flash.permission"),
+                    variables: await readPerm("variables.write.permission"),
+                    cubemx: await readPerm("cubemx.permission"),
+                    rtt: await readPerm("rtt.input.permission")
+                };
+            case "build":
+                return routes["build.status"]();
+            case "sampling":
+                return routes["sampling.status"]({});
+            case "rtt":
+                return rtt.status();
+            case "debug": {
+                const debug = await Promise.resolve(routes["debug.status"]());
+                const rtos = await Promise.resolve(routes["rtos.status"]());
+                return { ...debug, rtos };
+            }
+            case "charts": {
+                const panels = await Promise.resolve(routes["chart.panels.list"]());
+                let history = null;
+                try {
+                    history = await Promise.resolve(
+                        routes["chart.history.status"](params?.panelId !== undefined ? { panelId: params.panelId } : {})
+                    );
+                } catch (error) {
+                    if (error?.code !== "LIVE_PANEL_NOT_OPEN") throw error;
+                }
+                return { panels, history };
+            }
+            case "watch":
+                return routes["watch.list"](params?.panelId !== undefined ? { panelId: params.panelId } : {});
+            case "discover":
+                return routes["project.discover"]();
+            case "backend":
+                return routes["openocd.check"]();
+            case "cubemx":
+                return routes["cubemx.detect"]();
+            default:
+                throw Object.assign(new Error(`Unknown section: ${name}`), { code: "INVALID_PARAMS" });
+        }
+    };
+
+    const output = {};
+    const errors = {};
+    const failedIndices = [];
+    let firstError = null;
+    for (let index = 0; index < sections.length; index++) {
+        const name = sections[index];
+        try {
+            output[name] = await readSection(name);
+        } catch (error) {
+            firstError ||= error;
+            failedIndices.push(index);
+            errors[name] = {
+                index,
+                section: name,
+                code: error?.code || "ERROR",
+                message: String(error?.message || error)
+            };
+        }
+    }
+    if (failedIndices.length === sections.length) throw firstError;
+    if (failedIndices.length > 0) {
+        return {
+            status: "partial",
+            succeeded: sections.length - failedIndices.length,
+            failed: failedIndices.length,
+            failedIndices,
+            ...output,
+            errors,
+            stateVersion: stateVersion(host)
+        };
+    }
+    return { ...output, stateVersion: stateVersion(host) };
+}
+
+async function updateWorkspaceConfig(host, routes, params, context) {
+    if (!params || typeof params !== "object" || Array.isArray(params)) {
+        throw Object.assign(new Error("Configuration update must be an object"), { code: "INVALID_PARAMS" });
+    }
+    const keys = Object.keys(params);
+    if (!keys.length) {
+        throw Object.assign(new Error("Provide at least one configuration field to update"), {
+            code: "INVALID_PARAMS"
+        });
+    }
+    for (const key of keys) {
+        if (!WORKSPACE_CONFIG_KEYS.has(key)) {
+            throw Object.assign(new Error(`Unsupported workspace_config key: ${key}`), { code: "INVALID_PARAMS" });
+        }
+    }
+    if (params.svd !== undefined && params.svdHash !== undefined) {
+        throw Object.assign(new Error("Pass either svd or svdHash, not both"), { code: "INVALID_PARAMS" });
+    }
+
+    const configValues = {};
+    for (const key of DIRECT_CONFIG_KEYS) {
+        if (params[key] !== undefined) configValues[key] = params[key];
+    }
+    if (params.settings !== undefined) {
+        if (!params.settings || typeof params.settings !== "object" || Array.isArray(params.settings)) {
+            throw Object.assign(new Error("settings must be a plain object"), { code: "INVALID_PARAMS" });
+        }
+        for (const [key, value] of Object.entries(params.settings)) {
+            if (Object.hasOwn(configValues, key)) {
+                throw Object.assign(new Error(`Duplicate configuration key: ${key}`), { code: "INVALID_PARAMS" });
+            }
+            configValues[key] = value;
+        }
+    }
+
+    let resetScopes = null;
+    if (params.resetPermissions !== undefined) {
+        if (
+            !Array.isArray(params.resetPermissions) ||
+            !params.resetPermissions.length ||
+            params.resetPermissions.some((scope) => !["flash", "variables", "cubemx", "rtt", "all"].includes(scope))
+        ) {
+            throw Object.assign(new Error("Invalid resetPermissions scope"), { code: "INVALID_PARAMS" });
+        }
+        resetScopes = params.resetPermissions.includes("all")
+            ? ["flash", "variables", "cubemx", "rtt"]
+            : [...new Set(params.resetPermissions)];
+    }
+
+    const updated = [];
+    const details = {};
+
+    if (Object.keys(configValues).length) {
+        details.config = await routes["config.set"]({ values: configValues }, context);
+        updated.push(...Object.keys(configValues));
+    }
+    if (params.svdHash !== undefined) {
+        details.svd = await routes["svd.bind"]({ hash: params.svdHash });
+        updated.push("svdHash");
+    }
+    if (params.memorySource !== undefined) {
+        details.memorySource = await routes["memory.source.set"]({ file: params.memorySource });
+        updated.push("memorySource");
+    }
+    if (params.probeSerial !== undefined) {
+        if (typeof params.probeSerial !== "string") {
+            throw Object.assign(new Error("probeSerial must be a string"), { code: "INVALID_PARAMS" });
+        }
+        const trimmed = params.probeSerial.trim();
+        if (!trimmed) {
+            await host._connectedProbes.select("");
+            details.probe = { deviceId: "", state: "cleared" };
+        } else {
+            const inventory = await routes["probe.list"]({});
+            const matches = (inventory?.devices || []).filter((device) => {
+                const candidates = [device?.trustedSerial, device?.serial].filter(Boolean);
+                return candidates.some((serial) => String(serial).trim().toLowerCase() === trimmed.toLowerCase());
+            });
+            if (!matches.length) {
+                throw Object.assign(new Error(`No connected probe matches serial ${trimmed}`), {
+                    code: "PROBE_SELECTED_NOT_FOUND"
+                });
+            }
+            if (matches.length > 1) {
+                throw Object.assign(new Error(`Multiple probes match serial ${trimmed}; use probe_select(deviceId)`), {
+                    code: "PROBE_SELECTION_REQUIRED"
+                });
+            }
+            details.probe = await routes["probe.select"]({ deviceId: matches[0].id });
+        }
+        updated.push("probeSerial");
+    }
+    if (params.debugSession !== undefined) {
+        details.debugSession = await routes["debug.select"](params.debugSession);
+        updated.push("debugSession");
+    }
+    if (resetScopes) {
+        const resetResults = {};
+        for (const scope of resetScopes) {
+            resetResults[scope] = await routes[PERMISSION_ROUTE[scope]]({ action: "reset" });
+        }
+        details.resetPermissions = resetResults;
+        updated.push("resetPermissions");
+    }
+
+    return { updated, ...details, stateVersion: stateVersion(host) };
 }
 
 async function operationStatus(host, params) {
@@ -173,6 +469,8 @@ function createAgentRoutes(host, probes = listProbes) {
             group: host._sidebarDataBreakpoints
         }));
     const routes = {
+        "workspace.status": (params) => readWorkspaceStatus(host, routes, rtt, params || {}),
+        "workspace.config": (params, context) => updateWorkspaceConfig(host, routes, params, context),
         "context.get": () => readContext(host, routes, rtt),
         "config.get": async (params) => {
             const snapshot = await host._configurationSnapshot();
@@ -263,7 +561,7 @@ function createAgentRoutes(host, probes = listProbes) {
                 ...(hasEndpoints ? { endpoints } : {})
             };
         },
-        "probe.select": (params) => host._connectedProbes.selectForAgent(params),
+        "probe.select": (params) => attachStateVersion(host, host._connectedProbes.selectForAgent(params)),
         "probe.scan.targets": (params, context) => host._connectedProbes.scanTargets(params || {}, { context }),
         "project.discover": () => host._agentOps.discoverProject(),
         "openocd.check": () => {
@@ -277,8 +575,7 @@ function createAgentRoutes(host, probes = listProbes) {
             }
             return host._openOcdStatusService.checkEnvironment(false);
         },
-        "config.set": (params, context, checkSelection) =>
-            host._agentOps.setConfiguration(params.values || {}, context, checkSelection),
+        "config.set": (params, context) => host._agentOps.setConfiguration(params.values || {}, context),
         "cubemx.detect": async () => {
             // Both generators are reported; the selected project file decides which one runs.
             const cubemx2 = await host._cubemxConfiguration.detect("cubemx2");
@@ -298,6 +595,7 @@ function createAgentRoutes(host, probes = listProbes) {
             return result;
         },
         "cubemx.execute": (params, context) => host._agentOps.executeCubeMx(params || {}, context),
+        "cubemx.init": (params, context) => host._cubemxService.init(params || {}, context),
         "cubemx.permission": (params) => host._cubemxService.permission(params || {}),
         "cubemx.cancel": (params) => {
             if (typeof params?.operationId !== "string" || !params.operationId.trim())
@@ -308,12 +606,12 @@ function createAgentRoutes(host, probes = listProbes) {
         "variables.describe": (params) => host._agentOps.describeVariable(params || {}),
         "chart.fft": (params) => host._agentOps.chartFft(params || {}),
         "build.status": () => host._agentOps.buildStatus(),
-        "project.build": (params, context, checkSelection) =>
-            host._agentOps.buildProject(params || {}, context, checkSelection),
+        "project.build": (params, context) =>
+            attachStateVersion(host, host._agentOps.buildProject(params || {}, context)),
         "deployment.plan": (params) => host._deploymentController.offlinePlan(params),
         "flash.authorize": (params) => host._agentFlashService.authorize(params || {}),
-        "flash.execute": (params) => host._agentFlashService.execute(params || {}),
-        "flash.verify": (params) => host._agentFlashService.execute(params || {}, true),
+        "flash.execute": (params) => attachStateVersion(host, host._agentFlashService.execute(params || {})),
+        "flash.verify": (params) => attachStateVersion(host, host._agentFlashService.execute(params || {}, true)),
         "flash.permission": (params) => host._agentFlashService.permission(params || {}),
         "watch.add": (params) => host._agentOps.addWatch(params),
         "watch.list": (params) => host._agentOps.listWatch(params),
@@ -323,8 +621,7 @@ function createAgentRoutes(host, probes = listProbes) {
         "chart.history.status": (params) => host._agentOps.historyStatus(params || {}),
         "chart.history.clear": (params) => host._agentOps.clearHistory(params || {}),
         "variables.list": (params) => host._agentOps.listVariables(params || {}),
-        "variables.exportCsv": (params, _context, checkSelection) =>
-            host._agentOps.exportCsv(params || {}, checkSelection),
+        "variables.exportCsv": (params) => host._agentOps.exportCsv(params || {}),
         "variables.read": (params) => host._agentOps.readVariables(params),
         "variables.sample": (params, context) => host._agentOps.sampleVariables(params, true, context),
         "sampling.status": (params) => host._agentOps.controlSampling("status", params),
@@ -334,7 +631,7 @@ function createAgentRoutes(host, probes = listProbes) {
         "rtt.status": (params) => rtt.status(params),
         "rtt.configure": (params) => rtt.configure(params),
         "rtt.record": (params) => rtt.record(params),
-        "rtt.read": (params) => rtt.read(params),
+        "rtt.read": (params, context) => rtt.read(params, context),
         "rtt.start": (params) => rtt.start(params),
         "rtt.stop": (params) => rtt.stop(params),
         "rtt.write": (params) => rtt.write(params),
@@ -349,7 +646,7 @@ function createAgentRoutes(host, probes = listProbes) {
         "memory.source.set": (params) => host._getMemoryAnalysisController().setSource(params),
         "svd.list": (params) => host._svdManager.listLibrary(params || {}),
         "svd.bind": (params) => host._svdManager.bindLibrary(params),
-        "svd.download": (_params, context) => host._svdManager.downloadForAgent(context),
+        "svd.download": (params, context) => host._svdManager.downloadForAgent(params || {}, context),
         "peripherals.list": (params) => host._svdPeripheralService.list(params || {}),
         "peripherals.read": (params) => host._svdPeripheralService.read(params || {}),
         "peripherals.write": (params) => host._svdPeripheralService.write(params || {}),
@@ -372,10 +669,13 @@ function createAgentRoutes(host, probes = listProbes) {
             const feature = params?.attach === true ? "attachDebug" : "debug";
             host._samplingConfiguration?.assertAvailable(feature);
             if (requiresFlashConfirmationForDebugLaunch() && params?.attach !== true)
-                throw Object.assign(new Error("Use the Flash confirmation flow before attaching with this backend"), {
-                    code: "FLASH_CONFIRMATION_REQUIRED",
-                    retryable: false
-                });
+                throw Object.assign(
+                    new Error("Use flash_program confirmation before starting debug with flash on this backend"),
+                    {
+                        code: "FLASH_CONFIRMATION_REQUIRED",
+                        retryable: false
+                    }
+                );
             return host._debugControlService.start(params || {});
         },
         "debug.control": (params) => host._debugControlService.control(params || {}),
@@ -404,27 +704,6 @@ function createAgentRoutes(host, probes = listProbes) {
             return handle(...args);
         };
     }
-    for (const [method, handle] of Object.entries(/** @type {Record<string,Function>} */ (routes))) {
-        routes[method] = (params, context) => {
-            if (!Object.hasOwn(params || {}, "_expectedSelection")) return handle(params, context);
-            const { _expectedSelection, ...args } = params;
-            const assertCurrent = () => {
-                if (_expectedSelection !== selection(host))
-                    throw Object.assign(new Error("Target or session changed. Refresh context_get."), {
-                        code: "CONTEXT_STALE"
-                    });
-            };
-            assertCurrent();
-            const result = handle(args, context, assertCurrent);
-            // A read may span a target switch. Writes can themselves change the selection.
-            if (OBSERVATION_METHODS.has(method) && typeof result?.then === "function")
-                return result.then((value) => {
-                    assertCurrent();
-                    return value;
-                });
-            return result;
-        };
-    }
     return routes;
 }
-module.exports = { createAgentRoutes };
+module.exports = { createAgentRoutes, stateVersion, WORKSPACE_STATUS_SECTIONS };

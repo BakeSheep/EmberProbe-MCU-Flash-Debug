@@ -104,6 +104,45 @@ function board(bugs = {}) {
         return { code: 0 };
     };
     const handlers = {
+        "workspace.status": (params) => {
+            const sections = params.sections || ["overview"];
+            const out = { stateVersion: { configRev: 0, elfSha256: null, backendGeneration: 0, debugStopEpoch: 0 } };
+            for (const name of sections) {
+                if (name === "overview")
+                    out.overview = { mcu: config.mcu, elf: config.elf, fullAccess: !!bugs.fullAccess };
+                else if (name === "config") out.config = config;
+                else if (name === "permissions") {
+                    out.permissions = {
+                        fullAccess: !!bugs.fullAccess,
+                        flash: handlers["flash.permission"]({ action: "status" }),
+                        variables: handlers["variables.write.permission"]({ action: "status" }),
+                        cubemx: handlers["cubemx.permission"]({ action: "status" }),
+                        rtt: { trusted: false }
+                    };
+                } else if (name === "debug")
+                    out.debug = { ...handlers["debug.status"](), rtos: handlers["rtos.status"]() };
+                else if (name === "sampling") out.sampling = handlers["sampling.status"]();
+                else if (name === "rtt") out.rtt = handlers["rtt.status"]();
+                else if (name === "cubemx") out.cubemx = handlers["cubemx.detect"]();
+            }
+            return out;
+        },
+        "workspace.config": (params) => {
+            for (const key of ["elf", "mcu", "debugger", "svd", "iocPath", "adapterSpeedKhz", "transport"]) {
+                if (params[key] !== undefined) config[key] = params[key];
+            }
+            if (params.debugSession !== undefined) handlers["debug.select"](params.debugSession);
+            if (Array.isArray(params.resetPermissions)) {
+                for (const kind of params.resetPermissions) {
+                    if (kind === "variables" || kind === "all")
+                        handlers["variables.write.permission"]({ action: "reset" });
+                }
+            }
+            return {
+                updated: Object.keys(params),
+                stateVersion: { configRev: 1, elfSha256: null, backendGeneration: 0, debugStopEpoch: 0 }
+            };
+        },
         "config.get": () => config,
         "config.set": (params) => {
             Object.assign(config, params.values);
@@ -265,38 +304,17 @@ const named = (report, status) => report.steps.filter((step) => step.status === 
             // These tools have separate software tests. The board baseline leaves editor panels, settings and RTT
             // files alone. RTT input depends on the firmware under test.
             const notInBaseline = new Set([
-                "probe_select",
-                "probe_scan_targets",
-                "project_discover",
-                "openocd_check",
-                "memory_source_get",
-                "deployment_plan",
-                "memory_source_set",
-                "svd_list",
-                "svd_bind",
-                "svd_download",
-                "rtt_write",
-                "rtt_configure",
-                "rtt_record",
-                "target_control",
-                "watch_list",
-                "watch_remove",
-                "chart_panels_list",
-                "project_initialize",
-                "variables_describe",
-                "deployment_list",
-                "chart_fft",
-                "project_build",
-                "build_status",
-                "flash_plan",
                 "workspace_list",
-                "context_get",
-                "chart_history_query",
-                "chart_history_status",
-                "chart_history_clear",
-                "sampling_configure",
+                "project_build",
+                "probe_select",
+                "target_control",
+                "flash_plan",
                 "variables_list",
-                "debug_snapshot",
+                "chart_history_query",
+                "chart_history_clear",
+                "rtt_write",
+                "svd_list",
+                "svd_download",
                 "debug_evaluate",
                 "memory_read"
             ]);

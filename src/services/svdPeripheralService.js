@@ -946,7 +946,20 @@ class SvdPeripheralService {
             )
                 throw Object.assign(new Error("Choose 1..64 SVD targets"), { code: "INVALID_PARAMS" });
             const result = await this.readForView(params.targets, params.accessGeneration);
-            return { ...result, partial: result.registers.some((r) => !!r.error) };
+            const failedIndices = [];
+            for (let index = 0; index < result.registers.length; index++) {
+                if (result.registers[index]?.error) failedIndices.push(index);
+            }
+            const failed = failedIndices.length;
+            const succeeded = result.registers.length - failed;
+            return {
+                ...result,
+                partial: failed > 0,
+                status: failed === 0 ? "ok" : succeeded > 0 ? "partial" : "error",
+                succeeded,
+                failed,
+                ...(failed > 0 ? { failedIndices } : {})
+            };
         }
         if (this.accessProvider) return this._withAccess("read", [params]);
         const model = await this.model();

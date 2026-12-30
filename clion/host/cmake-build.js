@@ -40,7 +40,14 @@ async function buildBeforeFlash(rpc, workspace, elfPath) {
         if (plan.buildDir !== current.buildDir || plan.target !== current.target)
             throw new Error("ELF changed location");
     }
-    return result.exitCode;
+    return {
+        exitCode: result.exitCode,
+        stage: typeof result.stage === "string" ? result.stage : "build",
+        buildDir: plan.buildDir,
+        ...(typeof result.diagnosticTail === "string" && result.diagnosticTail
+            ? { diagnosticTail: result.diagnosticTail }
+            : {})
+    };
 }
 
 module.exports = { buildBeforeFlash, buildPlan };

@@ -11,7 +11,8 @@ const {
     normalizeOpenOcdFlashPreset,
     probeFamily,
     assertWriteIdentity,
-    canRememberWrite
+    canRememberWrite,
+    canExecuteOnVerifiedConnection
 } = require("./hardware/probeConnection");
 
 const DEFAULT_TTL_MS = 5 * 60 * 1000;
@@ -240,11 +241,12 @@ class FlashAuthorization {
     }
 
     isFullyAllowed(plan) {
-        if (!this.fullAccess() || !canRememberWrite(plan)) return false;
+        if (!this.fullAccess()) return false;
         const summary = stableIdentitySummary(plan);
-        if (summary.anonymous) return false;
-        if (isCustomOrBridgedPlan(plan) && !summary.verifiedDevice) return false;
-        return true;
+        if (isCustomOrBridgedPlan(plan)) {
+            return !summary.anonymous && summary.verifiedDevice;
+        }
+        return canExecuteOnVerifiedConnection(plan);
     }
 
     _saved() {

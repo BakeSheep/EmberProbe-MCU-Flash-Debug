@@ -232,6 +232,15 @@ class CubeMxService {
     }
 
     async inspect(params = {}) {
+        if (params?.mode === "commands") {
+            return {
+                generator: this._usesCubeMx2() ? "cubemx2" : "cubemx",
+                ...require("./cubemx2Commands").describeCommands()
+            };
+        }
+        if (params?.mode === "quick_check") {
+            return this.check({ mode: "quick" });
+        }
         if (this._usesCubeMx2()) return /** @type {any} */ (await this.cubemx2.inspect(params));
         if (!supportedPlatform(this.options.platform || process.platform))
             throw failure("CUBEMX_PLATFORM_UNSUPPORTED", "CubeMX generation supports Windows and Linux");
@@ -286,6 +295,18 @@ class CubeMxService {
         return { workspace, root, ioc, tool, content, values: filteredValues };
     }
 
+    async _managedCandidate(root, candidateHash) {
+        if (typeof candidateHash !== "string" || !/^[0-9a-f]{64}$/.test(candidateHash))
+            throw failure("INVALID_ARGUMENT", "candidateHash must be the SHA-256 returned by cubemx_prepare");
+        const file = path.join(this.store.projectDir(root), "candidates", candidateHash + ".ioc");
+        const content = await fs.readFile(file, "utf8").catch(() => null);
+        if (content === null || hash(content) !== candidateHash)
+            throw failure("CUBEMX_PROJECT_CHANGED", "Prepared CubeMX candidate is missing; prepare again", {
+                candidateHash
+            });
+        return content;
+    }
+
     async plan(params = {}) {
         if (this._usesCubeMx2()) return this.cubemx2.plan(params);
         const project = await this.inspect();
@@ -302,6 +323,8 @@ class CubeMxService {
             if ((await fs.stat(candidate)).size > 1024 * 1024)
                 throw failure("CUBEMX_IOC_INVALID", "Candidate exceeds 1 MiB");
             content = await fs.readFile(candidate, "utf8");
+        } else if (params.content === undefined && params.candidateHash) {
+            content = await this._managedCandidate(project.root, params.candidateHash);
         }
         if (params.candidateHash && hash(content) !== params.candidateHash)
             throw failure("CUBEMX_PROJECT_CHANGED", "Candidate changed before execution");
@@ -344,8 +367,65 @@ class CubeMxService {
     async prepare(params = {}) {
         if (this._usesCubeMx2()) return this.cubemx2.prepare(params);
         if (params.operations !== undefined)
-            throw failure("INVALID_ARGUMENT", "operations apply to CubeMX2 .ioc2 projects; use candidatePath for .ioc");
-        const plan = await this.plan(params);
+            throw failure(
+                "INVALID_ARGUMENT",
+                "operations apply to CubeMX2 .ioc2 projects; use changes/candidatePath for .ioc"
+            );
+        let planParams = params;
+        let stagedCandidatePath;
+        let stagedCandidateHash;
+        const hasInlineEdits =
+            params.changes !== undefined || params.deletions !== undefined || params.changesFile !== undefined;
+        if (hasInlineEdits) {
+            if (params.candidatePath !== undefined || params.content !== undefined) {
+                throw failure(
+                    "INVALID_ARGUMENT",
+                    "Provide inline changes/deletions/changesFile or candidatePath, not both"
+                );
+            }
+            if (params.outputPath !== undefined) {
+                const created = await this.generateCandidate({
+                    outputPath: params.outputPath,
+                    changes: params.changes,
+                    deletions: params.deletions,
+                    changesFile: params.changesFile
+                });
+                stagedCandidatePath = created.candidatePath;
+                stagedCandidateHash = created.candidateHash;
+                planParams = {
+                    ...params,
+                    candidatePath: created.candidatePath,
+                    candidateHash: created.candidateHash
+                };
+            } else {
+                const { workspace, root, ioc } = await this._resolveProjectRoot();
+                const currentContent = await fs.readFile(ioc, "utf8");
+                const { deriveCandidate } = require("./cubemxCandidate");
+                let changesObj = params.changes || {};
+                let deletionsArr = params.deletions || [];
+                if (params.changesFile !== undefined) {
+                    const resolved = await fs.realpath(path.resolve(workspace, params.changesFile));
+                    if (!inside(workspace, resolved)) {
+                        throw failure("PATH_OUTSIDE_WORKSPACE", "changesFile must be inside the workspace");
+                    }
+                    const parsedFile = JSON.parse(await fs.readFile(resolved, "utf8"));
+                    changesObj = { ...(parsedFile.changes || parsedFile), ...changesObj };
+                    if (Array.isArray(parsedFile.deletions)) {
+                        deletionsArr = [...new Set([...parsedFile.deletions, ...deletionsArr])];
+                    }
+                }
+                const derived = deriveCandidate(currentContent, changesObj, deletionsArr).content;
+                if (Buffer.byteLength(derived, "utf8") > MAX_IOC_BYTES) {
+                    throw failure("CUBEMX_IOC_INVALID", "Candidate exceeds 1 MiB");
+                }
+                stagedCandidateHash = hash(derived);
+                const candidatesDir = path.join(this.store.projectDir(root), "candidates");
+                await fs.mkdir(candidatesDir, { recursive: true });
+                await fs.writeFile(path.join(candidatesDir, `${stagedCandidateHash}.ioc`), derived, "utf8");
+                planParams = { ...params, candidateHash: stagedCandidateHash };
+            }
+        }
+        const plan = await this.plan(planParams);
         const auth = this.authorization.request(plan);
         const verification = {
             propertiesSyntax: "passed",
@@ -354,6 +434,10 @@ class CubeMxService {
             writeback: "notRun",
             build: "notRun",
             hardware: "notRun"
+        };
+        const candidateMeta = {
+            ...(stagedCandidatePath ? { candidatePath: stagedCandidatePath } : {}),
+            ...(stagedCandidateHash ? { candidateHash: stagedCandidateHash } : {})
         };
         if (params.summary && !params.full) {
             const diffsDir = path.join(this.store.projectDir(plan.root), "diffs");
@@ -370,6 +454,7 @@ class CubeMxService {
             return {
                 ioc: plan.ioc,
                 output: plan.root,
+                ...candidateMeta,
                 changes: displayedChanges,
                 changesSummary: {
                     total: plan.changes.length,
@@ -392,12 +477,17 @@ class CubeMxService {
         return {
             ioc: plan.ioc,
             output: plan.root,
+            ...candidateMeta,
             changes: plan.changes,
             categorizedChanges: plan.categorizedChanges,
             tool: plan.tool,
             verification,
             ...auth
         };
+    }
+
+    async init(params = {}, context = null) {
+        return require("./cubemxInit").initWorkspaceProject(this, params, context);
     }
 
     async permission(params = {}) {

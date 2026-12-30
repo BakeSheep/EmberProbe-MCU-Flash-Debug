@@ -284,8 +284,22 @@ const inspection = new AgentDebugInspection(debugBridge);
 (async () => {
     let svdDownloadAborted = false;
     const bridge = await startBridge(workspace, {
-        "context.get": () => ({ selection: "bound", target: "sim" }),
+        "context.get": () => ({ target: "sim" }),
         "config.get": () => ({ workspace }),
+        "workspace.status": async (params = {}) => {
+            const sections = params.sections || ["overview"];
+            const out = { stateVersion: { configRev: 0, elfSha256: null, backendGeneration: 0, debugStopEpoch: 0 } };
+            if (sections.includes("overview")) out.overview = { workspace };
+            if (sections.includes("config")) out.config = { workspace };
+            if (sections.includes("debug")) {
+                await new Promise((resolve) => setTimeout(resolve, 120));
+                out.debug = { state: "paused" };
+            }
+            return out;
+        },
+        "rtt.start": () => {
+            throw Object.assign(new Error("No probe connected for RTT"), { code: "PROBE_NOT_CONNECTED" });
+        },
         "deployment.plan": ({ profile, scope }) => ({ offline: true, profile, scope }),
         "svd.download": (_params, _calls, context) =>
             new Promise((resolve) =>
@@ -312,8 +326,15 @@ const inspection = new AgentDebugInspection(debugBridge);
         "flash.verify": (params) => flash.execute(params, true)
     });
     const other = await startBridge(path.join(base, "other"), {
-        "context.get": () => ({ selection: "other-selection" }),
-        "config.get": () => ({ workspace: "other" })
+        "context.get": () => ({ target: "other" }),
+        "config.get": () => ({ workspace: "other" }),
+        "workspace.status": (params = {}) => {
+            const sections = params.sections || ["overview"];
+            const out = { stateVersion: { configRev: 0, elfSha256: null, backendGeneration: 0, debugStopEpoch: 0 } };
+            if (sections.includes("overview")) out.overview = { workspace: "other" };
+            if (sections.includes("config")) out.config = { workspace: "other" };
+            return out;
+        }
     });
     const callsSince = (before) => bridge.calls.slice(before).map((call) => call.method);
     try {
@@ -322,7 +343,10 @@ const inspection = new AgentDebugInspection(debugBridge);
             const { client } = await connect();
             const { tools } = await client.listTools();
             const names = tools.map((tool) => tool.name);
-            assert.ok(names.includes("variables_write") && names.includes("cubemx_execute"));
+            assert.strictEqual(names.length, 41);
+            assert.ok(
+                names.includes("variables_write") && names.includes("cubemx_generate") && names.includes("cubemx_init")
+            );
             const write = tools.find((tool) => tool.name === "variables_write");
             assert.strictEqual(write.annotations.destructiveHint, true);
             assert.strictEqual(write.annotations.readOnlyHint, false);
@@ -345,9 +369,12 @@ const inspection = new AgentDebugInspection(debugBridge);
                             (await client.listPrompts()).prompts.map((prompt) => prompt.name),
                             require("../src/mcp/prompts").PROMPTS.map((prompt) => prompt.name)
                         );
-                        const result = await client.callTool({ name: "debug_status", arguments: {} });
+                        const result = await client.callTool({
+                            name: "workspace_status",
+                            arguments: { sections: ["debug"] }
+                        });
                         assert.strictEqual(result.isError, undefined);
-                        assert.deepStrictEqual(result.structuredContent, { state: "paused" });
+                        assert.deepStrictEqual(result.structuredContent.debug, { state: "paused" });
                         assert.ok((await client.getPrompt({ name: "cubemx_generate" })).messages.length);
                     } finally {
                         await client.close();
@@ -358,119 +385,180 @@ const inspection = new AgentDebugInspection(debugBridge);
 
         await scenario("Call the Bridge as the MCP channel and resolve the workspace from roots", async () => {
             const { client, state } = await connect({ roots: [workspace] });
-            const first = await client.callTool({ name: "config_get", arguments: {} });
-            assert.deepStrictEqual(first.structuredContent, { workspace });
+            const first = await client.callTool({ name: "workspace_status", arguments: {} });
+            assert.strictEqual(first.structuredContent.overview.workspace, workspace);
             assert.deepStrictEqual(bridge.metas.at(-1), { channel: "mcp", client: "test-client/9.9.9" });
             state.roots = [path.join(base, "other")];
             await client.sendRootsListChanged();
             await new Promise((resolve) => setTimeout(resolve, 20));
-            const second = await client.callTool({ name: "config_get", arguments: {} });
-            assert.deepStrictEqual(second.structuredContent, { workspace: "other" }, "roots changes re-locate");
+            const second = await client.callTool({ name: "workspace_status", arguments: {} });
+            assert.strictEqual(second.structuredContent.overview.workspace, "other", "roots changes re-locate");
             await client.close();
         });
 
         await scenario("Resolve all roots, reject ambiguous projects and pin a window from outside", async () => {
-            const other = path.join(base, "other");
+            const otherDir = path.join(base, "other");
             for (const [settings, expected] of [
                 [{ roots: [base, workspace] }, workspace],
-                [{ roots: [workspace, other] }, "BRIDGE_AMBIGUOUS"],
+                [{ roots: [workspace, otherDir] }, "BRIDGE_AMBIGUOUS"],
                 [{ env: { EMBERPROBE_BRIDGE_INSTANCE: bridge.service.instanceId() } }, workspace],
                 [
-                    { env: { EMBERPROBE_BRIDGE_INSTANCE: bridge.service.instanceId(), EMBERPROBE_WORKSPACE: other } },
+                    {
+                        env: { EMBERPROBE_BRIDGE_INSTANCE: bridge.service.instanceId(), EMBERPROBE_WORKSPACE: otherDir }
+                    },
                     "BRIDGE_AMBIGUOUS"
                 ]
             ]) {
                 const { client } = await connect(settings);
                 try {
-                    const r = (await client.callTool({ name: "config_get", arguments: {} })).structuredContent;
-                    assert.strictEqual(r.workspace || r.error?.code, expected);
+                    const r = (await client.callTool({ name: "workspace_status", arguments: {} })).structuredContent;
+                    assert.strictEqual(r.overview?.workspace || r.error?.code, expected);
                 } finally {
                     await client.close();
                 }
             }
         });
 
-        await scenario("Select from unrelated cwd and isolate each client context", async () => {
+        await scenario("Select from unrelated cwd and isolate each client workspaceId binding", async () => {
             const { client } = await connect();
             const list = await client.callTool({ name: "workspace_list", arguments: {} });
             const project = list.structuredContent.workspaces.find((w) => w.name === "project");
             assert.ok(project && !JSON.stringify(project).includes("token"));
-            const ctx = await client.callTool({ name: "context_get", arguments: { workspaceId: project.workspaceId } });
-            const { contextId } = ctx.structuredContent;
-            assert.ok(contextId);
-            const r = await client.callTool({ name: "config_get", arguments: { contextId } });
-            assert.strictEqual(r.structuredContent.workspace, workspace);
-            assert.strictEqual(bridge.calls.at(-1).params._expectedSelection, "bound");
             const second = list.structuredContent.workspaces.find((w) => w.name === "other");
-            const { structuredContent: secondCtx } = await client.callTool({
-                name: "context_get",
-                arguments: { workspaceId: second.workspaceId }
+            assert.ok(project.workspaceId && second.workspaceId);
+            const r = await client.callTool({
+                name: "workspace_status",
+                arguments: { workspaceId: project.workspaceId }
             });
-            assert.ok(secondCtx.contextId);
-            const ids = [contextId, secondCtx.contextId, contextId, secondCtx.contextId];
+            assert.strictEqual(r.structuredContent.overview.workspace, workspace);
+            assert.strictEqual(bridge.calls.at(-1).params._expectedSelection, undefined);
+            const ids = [project.workspaceId, second.workspaceId, project.workspaceId, second.workspaceId];
             const replies = await Promise.all(
-                ids.map((id) => client.callTool({ name: "config_get", arguments: { contextId: id } }))
+                ids.map((id) => client.callTool({ name: "workspace_status", arguments: { workspaceId: id } }))
             );
             assert.deepStrictEqual(
-                replies.map((r) => r.structuredContent.workspace),
+                replies.map((reply) => reply.structuredContent.overview.workspace),
                 [workspace, "other", workspace, "other"]
             );
-            assert.equal(other.calls.at(-1).params._expectedSelection, "other-selection");
             const another = await connect();
-            const bad = await another.client.callTool({ name: "config_get", arguments: { contextId } });
+            const bad = await another.client.callTool({
+                name: "workspace_status",
+                arguments: { workspaceId: project.workspaceId }
+            });
             assert.strictEqual(bad.structuredContent.error.code, "CONTEXT_STALE");
             await another.client.close();
             await client.close();
         });
 
-        await scenario("Apply typed settings and keep host changes behind native approval", async () => {
-            const { store, vscode, temp, dispose } = createFixture();
-            let dialogCount = 0;
-            let decision = (_approve) => undefined;
-            vscode.window = {
-                async showWarningMessage(_title, options, approve) {
-                    dialogCount++;
-                    assert.strictEqual(options.modal, true);
-                    return decision(approve);
+        await scenario(
+            "Apply typed settings, enforce host approval, and honor fullAccess with zero dialogs",
+            async () => {
+                const { store, vscode, temp, dispose } = createFixture();
+                let dialogCount = 0;
+                let decision = (_approve) => undefined;
+                let fullAccessEnabled = false;
+                store.fullAccess = () => fullAccessEnabled;
+                vscode.window = {
+                    async showWarningMessage(_title, options, approve) {
+                        if (fullAccessEnabled) assert.fail("fullAccess must never open a settings approval dialog");
+                        dialogCount++;
+                        assert.strictEqual(options.modal, true);
+                        return decision(approve);
+                    }
+                };
+                const settingsBridge = await startBridge(temp, {
+                    "workspace.status": () => ({
+                        config: store.snapshot(),
+                        stateVersion: {
+                            configRev: store.revision,
+                            elfSha256: null,
+                            backendGeneration: 0,
+                            debugStopEpoch: 0
+                        }
+                    }),
+                    "workspace.config": async (params, _calls, context) => {
+                        const values = { ...(params.settings || {}) };
+                        for (const key of [
+                            "elf",
+                            "mcu",
+                            "debugger",
+                            "svd",
+                            "iocPath",
+                            "adapterSpeedKhz",
+                            "transport"
+                        ]) {
+                            if (params[key] !== undefined) values[key] = params[key];
+                        }
+                        const config = await store.update(values, context);
+                        return {
+                            updated: Object.keys(values),
+                            config,
+                            stateVersion: {
+                                configRev: store.revision,
+                                elfSha256: null,
+                                backendGeneration: 0,
+                                debugStopEpoch: 0
+                            }
+                        };
+                    }
+                });
+                const { client, elicitations } = await connect({
+                    env: { EMBERPROBE_WORKSPACE: temp },
+                    elicitation: true,
+                    answer: () => assert.fail("settings updates never trigger MCP elicitation")
+                });
+                try {
+                    const set = (settings) => client.callTool({ name: "workspace_config", arguments: { settings } });
+                    const updated = await set({
+                        "rtt.timestamps": true,
+                        "rtt.channels": [{ index: 2, format: "hex" }]
+                    });
+                    assert.strictEqual(updated.structuredContent.config["rtt.timestamps"], true);
+                    assert.strictEqual(dialogCount, 0);
+                    assert.strictEqual(
+                        (await set({ openocdPath: "" })).structuredContent.error.code,
+                        "CONFIRMATION_DENIED"
+                    );
+                    assert.strictEqual(store.snapshot().openocdPath, "openocd");
+                    decision = (approve) => approve;
+                    assert.strictEqual((await set({ openocdPath: "" })).structuredContent.config.openocdPath, "");
+                    assert.strictEqual(dialogCount, 2);
+                    // Under fullAccess, updating sensitive paths requires zero dialogs and zero elicitations.
+                    fullAccessEnabled = true;
+                    const autoAllowed = await set({ openocdPath: "openocd", cubemx2Path: "/opt/cubemx2" });
+                    assert.strictEqual(autoAllowed.isError, undefined);
+                    assert.strictEqual(autoAllowed.structuredContent.config.cubemx2Path, "/opt/cubemx2");
+                    assert.strictEqual(dialogCount, 2);
+                    assert.deepStrictEqual(elicitations, [], "MCP cannot answer a settings dialog");
+                    const snapshot = await client.callTool({
+                        name: "workspace_status",
+                        arguments: { sections: ["config"] }
+                    });
+                    assert.deepStrictEqual(snapshot.structuredContent.config["rtt.channels"], [
+                        { index: 2, format: "hex" }
+                    ]);
+                } finally {
+                    await client.close();
+                    await settingsBridge.service.stop();
+                    dispose();
                 }
-            };
-            const settingsBridge = await startBridge(temp, {
-                "config.get": () => store.snapshot(),
-                "config.set": (params, _calls, context) => store.update(params.values, context)
-            });
-            const { client, elicitations } = await connect({ env: { EMBERPROBE_WORKSPACE: temp }, elicitation: true });
-            try {
-                const set = (values) => client.callTool({ name: "config_set", arguments: { values } });
-                const updated = await set({ "rtt.timestamps": true, "rtt.channels": [{ index: 2, format: "hex" }] });
-                assert.strictEqual(updated.structuredContent["rtt.timestamps"], true);
-                assert.strictEqual(dialogCount, 0);
-                assert.strictEqual(
-                    (await set({ openocdPath: "" })).structuredContent.error.code,
-                    "CONFIRMATION_DENIED"
-                );
-                assert.strictEqual(store.snapshot().openocdPath, "openocd");
-                decision = (approve) => approve;
-                assert.strictEqual((await set({ openocdPath: "" })).structuredContent.openocdPath, "");
-                assert.strictEqual(dialogCount, 2);
-                assert.deepStrictEqual(elicitations, [], "MCP cannot answer a settings dialog");
-                const snapshot = await client.callTool({ name: "config_get", arguments: {} });
-                assert.deepStrictEqual(snapshot.structuredContent["rtt.channels"], [{ index: 2, format: "hex" }]);
-            } finally {
-                await client.close();
-                await settingsBridge.service.stop();
-                dispose();
             }
-        });
+        );
 
         await scenario("Fall back to the working directory and honor EMBERPROBE_WORKSPACE", async () => {
             const { client } = await connect({ env: { EMBERPROBE_WORKSPACE: path.join(workspace, "src") } });
-            assert.deepStrictEqual((await client.callTool({ name: "config_get", arguments: {} })).structuredContent, {
+            assert.strictEqual(
+                (await client.callTool({ name: "workspace_status", arguments: {} })).structuredContent.overview
+                    .workspace,
                 workspace
-            });
+            );
             await client.close();
             const fallback = await connect();
-            const missing = await fallback.client.callTool({ name: "config_get", arguments: {} });
+            const missing = await fallback.client.callTool({ name: "workspace_status", arguments: {} });
             assert.strictEqual(missing.isError, true);
+            assert.strictEqual(missing.structuredContent.ok, false);
+            assert.strictEqual(missing.structuredContent.tool, "workspace_status");
+            assert.strictEqual(missing.structuredContent.action, "workspace.status");
             assert.strictEqual(missing.structuredContent.error.code, "BRIDGE_UNAVAILABLE");
             assert.strictEqual(missing.structuredContent.type, "diagnostic", "same shape as skill diagnostics");
             await fallback.client.close();
@@ -516,15 +604,15 @@ const inspection = new AgentDebugInspection(debugBridge);
                     try {
                         await client.connect(transport);
                         const tools = await client.listTools();
-                        assert.ok(tools.tools.some((tool) => tool.name === "config_get"));
+                        assert.ok(tools.tools.some((tool) => tool.name === "workspace_status"));
                         assert.deepStrictEqual(
                             tools.tools.map((tool) => tool.name),
                             require("../src/mcp/tools").TOOLS.map((tool) => tool.name),
                             "legacy client environments cannot restrict the catalog"
                         );
-                        const result = await client.callTool({ name: "config_get", arguments: {} });
+                        const result = await client.callTool({ name: "workspace_status", arguments: {} });
                         assert.ok(!result.isError, JSON.stringify(result));
-                        assert.deepStrictEqual(result.structuredContent, { workspace });
+                        assert.strictEqual(result.structuredContent.overview.workspace, workspace);
                     } finally {
                         await client.close();
                         await transport.close();
@@ -734,7 +822,7 @@ const inspection = new AgentDebugInspection(debugBridge);
             await client.close();
         });
 
-        await scenario("Report timeouts of state-changing calls as unknown results", async () => {
+        await scenario("Report timeouts of state-changing calls as unknown results with unified envelope", async () => {
             const server = createServer({
                 env: { EMBERPROBE_WORKSPACE: workspace },
                 call: async (_channel, _workspace, method) => {
@@ -748,13 +836,35 @@ const inspection = new AgentDebugInspection(debugBridge);
             const [a, b] = InMemoryTransport.createLinkedPair();
             await Promise.all([client.connect(a), server.connect(b)]);
             const result = await client.callTool({ name: "debug_control", arguments: { action: "pause" } });
+            assert.strictEqual(result.structuredContent.ok, false);
+            assert.strictEqual(result.structuredContent.tool, "debug_control");
+            assert.strictEqual(result.structuredContent.action, "debug.control");
+            assert.strictEqual(result.structuredContent.status, "unknown");
             assert.strictEqual(result.structuredContent.error.code, "BRIDGE_TIMEOUT");
             assert.strictEqual(result.structuredContent.error.details.resultUnknown, true);
             assert.strictEqual(result.structuredContent.error.retryable, false);
+            assert.ok(
+                Array.isArray(result.structuredContent.nextActions) && result.structuredContent.nextActions.length > 0
+            );
             // Suggested actions point at MCP tools rather than CLI arguments
             const advice = result.structuredContent.error.suggestedActions.join("\n");
-            assert.ok(advice.includes("debug_status") && !advice.includes("--status"));
+            assert.ok(advice.includes("workspace_status") && !advice.includes("--status"));
             assert.deepStrictEqual(result.structuredContent.error.actions, [{ method: "debug.status" }]);
+            await client.close();
+        });
+
+        await scenario("Report exact executed action on multi-action tool failures", async () => {
+            const { client } = await connect({ env: { EMBERPROBE_WORKSPACE: workspace } });
+            const failed = await client.callTool({ name: "rtt_control", arguments: { action: "start" } });
+            assert.strictEqual(failed.isError, true);
+            assert.strictEqual(failed.structuredContent.ok, false);
+            assert.strictEqual(failed.structuredContent.tool, "rtt_control");
+            assert.strictEqual(failed.structuredContent.action, "rtt.start");
+            assert.strictEqual(failed.structuredContent.operation, "rtt.start");
+            assert.strictEqual(failed.structuredContent.error.code, "PROBE_NOT_CONNECTED");
+            assert.ok(
+                Array.isArray(failed.structuredContent.nextActions) && failed.structuredContent.nextActions.length > 0
+            );
             await client.close();
         });
 
@@ -771,11 +881,11 @@ const inspection = new AgentDebugInspection(debugBridge);
             assert.ok(!prepared.isError, JSON.stringify(prepared.structuredContent));
             assert.strictEqual(prepared.structuredContent.confirmationRequired, true);
             assert.strictEqual(prepared.structuredContent.confirmationId, undefined);
-            assert.ok(prepared.structuredContent.nextStep.includes("cubemx_execute"));
+            assert.ok(prepared.structuredContent.nextStep.includes("cubemx_generate"));
             assert.strictEqual(prepared.structuredContent.changes[0].requested, "115200");
 
             const before = bridge.calls.length;
-            const result = await client.callTool({ name: "cubemx_execute", arguments: { candidatePath } });
+            const result = await client.callTool({ name: "cubemx_generate", arguments: { candidatePath } });
             assert.ok(!result.isError, JSON.stringify(result.structuredContent));
             assert.strictEqual(result.structuredContent.generated, true);
             assert.deepStrictEqual(callsSince(before), ["cubemx.prepare", "cubemx.execute"]);
@@ -806,8 +916,11 @@ const inspection = new AgentDebugInspection(debugBridge);
                 answer: { action: "accept", content: { decision: "deny" } }
             });
             const before = bridge.calls.length;
-            for (const name of ["cubemx_execute", "cubemx_start"]) {
-                const result = await client.callTool({ name, arguments: { candidatePath: candidate(4800) } });
+            for (const wait of [true, false]) {
+                const result = await client.callTool({
+                    name: "cubemx_generate",
+                    arguments: { wait, candidatePath: candidate(4800) }
+                });
                 assert.strictEqual(result.structuredContent.error.code, "CONFIRMATION_DENIED");
             }
             assert.deepStrictEqual(callsSince(before), ["cubemx.prepare", "cubemx.prepare"]);
@@ -821,7 +934,7 @@ const inspection = new AgentDebugInspection(debugBridge);
             });
             const candidatePath = candidate(57600);
             const before = bridge.calls.length;
-            const pending = await client.callTool({ name: "cubemx_execute", arguments: { candidatePath } });
+            const pending = await client.callTool({ name: "cubemx_generate", arguments: { candidatePath } });
             assert.ok(!pending.isError, JSON.stringify(pending.structuredContent));
             assert.deepStrictEqual(callsSince(before), ["cubemx.prepare"]);
             const plan = pending.structuredContent;
@@ -831,7 +944,7 @@ const inspection = new AgentDebugInspection(debugBridge);
             assert.strictEqual(plan.changes[0].requested, "57600");
             assert.strictEqual(currentBaud(), "115200", "nothing runs before the user answers");
             const done = await client.callTool({
-                name: "cubemx_execute",
+                name: "cubemx_generate",
                 arguments: { candidatePath, confirmationId: plan.confirmationId, requestId: plan.requestId }
             });
             assert.ok(!done.isError, JSON.stringify(done.structuredContent));
@@ -848,13 +961,14 @@ const inspection = new AgentDebugInspection(debugBridge);
             const relative = path.join("candidates", "relative.ioc");
             const absolute = path.join(candidates, "relative.ioc");
             const written = await client.callTool({
-                name: "cubemx_candidate",
+                name: "cubemx_prepare",
                 arguments: { outputPath: relative, changes: { "USART2.BaudRate": "230400" } }
             });
             assert.ok(!written.isError, JSON.stringify(written.structuredContent));
             assert.strictEqual(bridge.calls.at(-1).params.outputPath, absolute);
             assert.ok(fs.readFileSync(absolute, "utf8").includes("USART2.BaudRate=230400"));
             assert.ok(!fs.existsSync(path.join(base, relative)), "nothing is written under the server's cwd");
+            assert.strictEqual(written.structuredContent.changes[0].requested, "230400");
 
             const prepared = await client.callTool({ name: "cubemx_prepare", arguments: { candidatePath: relative } });
             assert.ok(!prepared.isError, JSON.stringify(prepared.structuredContent));
@@ -862,7 +976,7 @@ const inspection = new AgentDebugInspection(debugBridge);
             assert.strictEqual(prepared.structuredContent.changes[0].requested, "230400");
 
             const before = bridge.calls.length;
-            const pending = await client.callTool({ name: "cubemx_execute", arguments: { candidatePath: relative } });
+            const pending = await client.callTool({ name: "cubemx_generate", arguments: { candidatePath: relative } });
             assert.ok(!pending.isError, JSON.stringify(pending.structuredContent));
             assert.deepStrictEqual(callsSince(before), ["cubemx.prepare"]);
             assert.strictEqual(bridge.calls.at(-1).params.candidateHash, sha256(fs.readFileSync(absolute)));
@@ -879,15 +993,15 @@ const inspection = new AgentDebugInspection(debugBridge);
                 answer: () => ({ action: "accept", content: { decision: decisions.shift() || "deny" } })
             });
             const remembered = await client.callTool({
-                name: "cubemx_execute",
+                name: "cubemx_generate",
                 arguments: { candidatePath: candidate(38400) }
             });
             assert.ok(!remembered.isError, JSON.stringify(remembered.structuredContent));
             assert.strictEqual(bridge.calls.at(-1).params.remember, true);
             const before = bridge.calls.length;
             const started = await client.callTool({
-                name: "cubemx_start",
-                arguments: { candidatePath: candidate(19200) }
+                name: "cubemx_generate",
+                arguments: { wait: false, candidatePath: candidate(19200) }
             });
             assert.ok(!started.isError, JSON.stringify(started.structuredContent));
             assert.strictEqual(elicitations.length, 1, "a remembered permission skips the dialog");
@@ -913,7 +1027,7 @@ const inspection = new AgentDebugInspection(debugBridge);
                 });
             const controller = new AbortController();
             const pending = client
-                .callTool({ name: "cubemx_execute", arguments: { requestId: "r-1" } }, CallToolResultSchema, {
+                .callTool({ name: "cubemx_generate", arguments: { requestId: "r-1" } }, CallToolResultSchema, {
                     signal: controller.signal
                 })
                 .catch((error) => error);
@@ -977,10 +1091,12 @@ const inspection = new AgentDebugInspection(debugBridge);
         await scenario("Send elapsed-time progress while waiting for the Bridge", async () => {
             const { client } = await connect({ env: { EMBERPROBE_WORKSPACE: workspace }, progressIntervalMs: 20 });
             const progress = [];
-            const result = await client.callTool({ name: "debug_status", arguments: {} }, CallToolResultSchema, {
-                onprogress: (value) => progress.push(value)
-            });
-            assert.deepStrictEqual(result.structuredContent, { state: "paused" });
+            const result = await client.callTool(
+                { name: "workspace_status", arguments: { sections: ["debug"] } },
+                CallToolResultSchema,
+                { onprogress: (value) => progress.push(value) }
+            );
+            assert.deepStrictEqual(result.structuredContent.debug, { state: "paused" });
             assert.ok(progress.length >= 1, "at least one progress notification");
             await client.close();
         });
@@ -998,7 +1114,7 @@ const inspection = new AgentDebugInspection(debugBridge);
             assert.ok(text.includes("`flash_program`") && text.includes("`flash_verify`"));
             assert.ok(
                 (await client.getPrompt({ name: "cubemx_generate" })).messages[0].content.text.includes(
-                    "cubemx_execute"
+                    "cubemx_generate"
                 )
             );
             await assert.rejects(client.getPrompt({ name: "missing_prompt" }), /Unknown prompt/);
@@ -1006,13 +1122,13 @@ const inspection = new AgentDebugInspection(debugBridge);
         });
 
         await scenario(
-            "Offline deployment planning reaches only the selected workspace and requests no permission",
+            "Offline deployment planning via flash_plan reaches only the selected workspace and requests no permission",
             async () => {
                 const { client } = await connect({ env: { EMBERPROBE_WORKSPACE: workspace } });
                 try {
                     const before = bridge.calls.length;
                     const result = await client.callTool({
-                        name: "deployment_plan",
+                        name: "flash_plan",
                         arguments: { profile: "internal-app", scope: "all" }
                     });
                     assert.deepStrictEqual(result.structuredContent, {
@@ -1032,12 +1148,14 @@ const inspection = new AgentDebugInspection(debugBridge);
             const before = bridge.calls.length;
             const invalid = await client.callTool({ name: "debug_control", arguments: { action: "erase" } });
             assert.strictEqual(invalid.structuredContent.error.code, "INVALID_PARAMS");
+            assert.strictEqual(invalid.structuredContent.tool, "debug_control");
+            assert.strictEqual(invalid.structuredContent.stage, "validation");
             assert.strictEqual(bridge.calls.length, before);
             await assert.rejects(client.callTool({ name: "missing_tool", arguments: {} }), /Unknown tool/);
             await client.close();
         });
 
-        await scenario("Run flash preflight, confirmation and execution", async () => {
+        await scenario("Run flash preflight, confirmation, compact success and fullAccess execution", async () => {
             const realPreflight = flashCommon.preflight;
             const plan = (file) => ({
                 ready: true,
@@ -1079,7 +1197,22 @@ const inspection = new AgentDebugInspection(debugBridge);
                 const programmed = await client.callTool({ name: "flash_program", arguments: {} });
                 assert.ok(!programmed.isError, JSON.stringify(programmed.structuredContent));
                 assert.strictEqual(programmed.structuredContent.verified, true);
-                assert.deepStrictEqual(programmed.structuredContent.lines, ["** Programming Finished **"]);
+                assert.strictEqual(
+                    programmed.structuredContent.commands,
+                    undefined,
+                    "compact flash success omits raw Tcl commands"
+                );
+                assert.strictEqual(
+                    programmed.structuredContent.lines,
+                    undefined,
+                    "compact flash success omits raw OpenOCD lines"
+                );
+                assert.strictEqual(
+                    programmed.structuredContent.preflight,
+                    undefined,
+                    "compact flash success omits redundant preflight"
+                );
+                assert.strictEqual(programmed.structuredContent.target, "target/stm32f4x.cfg");
                 const execute = bridge.calls.filter((call) => call.method === "flash.execute").at(-1);
                 assert.match(execute.params.confirmationId, /^flash-confirm-\d+$/);
                 assert.strictEqual(execute.params.probeSerial, undefined, "inventory serials are not overrides");
@@ -1107,13 +1240,32 @@ const inspection = new AgentDebugInspection(debugBridge);
                 assert.strictEqual(verify.params.remember, undefined, "verification never remembers");
                 assert.strictEqual(flashRuns.length, 4);
                 flash.authorization.fullAccess = () => true;
+                writeAuthorization.fullAccess = () => true;
                 try {
-                    const noPrompt = await client.callTool({ name: "flash_verify", arguments: {} });
-                    assert.strictEqual(noPrompt.structuredContent.verified, true);
-                    assert.strictEqual(noPrompt.structuredContent.permission.mode, "full");
-                    assert.strictEqual(elicitations.length, 3, "full access skips the verification dialog");
+                    const strictClient = await connect({
+                        elicitation: true,
+                        env: { EMBERPROBE_WORKSPACE: workspace },
+                        answer: () => assert.fail("fullAccess must never trigger MCP elicitation")
+                    });
+                    try {
+                        const noPromptVerify = await strictClient.client.callTool({
+                            name: "flash_verify",
+                            arguments: {}
+                        });
+                        assert.strictEqual(noPromptVerify.structuredContent.verified, true);
+                        assert.strictEqual(noPromptVerify.structuredContent.permission.mode, "full");
+                        const noPromptWrite = await strictClient.client.callTool({
+                            name: "variables_write",
+                            arguments: { values: [{ name: "kp", value: 1.5 }] }
+                        });
+                        assert.strictEqual(noPromptWrite.structuredContent.permission.mode, "full");
+                        assert.strictEqual(strictClient.elicitations.length, 0);
+                    } finally {
+                        await strictClient.client.close();
+                    }
                 } finally {
                     flash.authorization.fullAccess = () => false;
+                    writeAuthorization.fullAccess = () => false;
                 }
                 await client.close();
             } finally {

@@ -3,10 +3,14 @@
 const crypto = require("crypto");
 const { utf8Boundary } = require("../rttBuffer");
 const { CACHE_KEYS } = require("../cacheKeys");
+const { SYSTEM_CLOCK } = require("../samplingClock");
+const { canExecuteOnVerifiedConnection } = require("../hardware/probeConnection");
 
 const MAX_UTF8_BYTES = 4;
 // The controller's per-write cap; the down buffer size usually bounds it further.
 const MAX_INPUT_BYTES = 1024;
+const MAX_WAIT_MS = 10000;
+const MAX_WAITERS = 8;
 const LINE_ENDINGS = Object.freeze({ lf: "\n", crlf: "\r\n", cr: "\r", none: "" });
 
 // Decodes a read in a channel's non-UTF-8 encoding and returns the bytes it consumed. An incomplete multi-byte tail
@@ -35,6 +39,26 @@ function validate(params, keys) {
 
 function invalid(message) {
     throw Object.assign(new Error(message), { code: "INVALID_PARAMS" });
+}
+
+function entryByteCount(reply) {
+    if (!reply || reply.error) return 0;
+    return Math.max(0, (reply.nextCursor ?? 0) - (reply.cursor ?? 0));
+}
+
+function readSatisfied(result, minBytes) {
+    if (Array.isArray(result?.channels)) {
+        let total = 0;
+        for (const item of result.channels) {
+            if (item.error) continue;
+            if (item.reset === true || (item.droppedBytes || 0) > 0 || item.more === true) return true;
+            total += entryByteCount(item);
+        }
+        return total >= minBytes;
+    }
+    if (!result) return false;
+    if (result.reset === true || (result.droppedBytes || 0) > 0 || result.more === true) return true;
+    return entryByteCount(result) >= minBytes;
 }
 
 // Preserve only public write outcomes. Transport diagnostics can contain local ports and session internals.
@@ -67,8 +91,40 @@ function publicError(error) {
 
 // Agent-only projection and cursor handling. Status and reads never acquire a probe or start a session.
 class RttAgentService {
-    constructor(host) {
+    /** @param {any} host @param {{ clock?: any }} [options] */
+    constructor(host, { clock } = {}) {
         this.host = host;
+        this._clock = clock || null;
+        this._waiters = new Set();
+    }
+
+    _getClock() {
+        return this._clock || this.host._rtt?.clock || SYSTEM_CLOCK;
+    }
+
+    _bufferCursor(channel) {
+        const format = this.host._rtt.channelFormat?.(channel) ?? "text";
+        if (format === "defmt") {
+            const decoded = this.host._rtt._decodedBuffers?.get?.(channel)?.stats?.();
+            if (decoded && Number.isSafeInteger(decoded.end)) {
+                return {
+                    generation: Number.isSafeInteger(decoded.generation) ? decoded.generation : null,
+                    cursor: decoded.end
+                };
+            }
+        }
+        const buffers = this.host._rtt.status?.()?.buffers;
+        const entry = Array.isArray(buffers) ? buffers.find((item) => item.channel === channel) : null;
+        if (!entry) return { generation: null, cursor: null };
+        const cursor = Number.isSafeInteger(entry.end)
+            ? entry.end
+            : Number.isSafeInteger(entry.receivedBytes)
+              ? entry.receivedBytes
+              : null;
+        return {
+            generation: Number.isSafeInteger(entry.generation) ? entry.generation : null,
+            cursor
+        };
     }
 
     status(params = {}) {
@@ -112,26 +168,16 @@ class RttAgentService {
         };
     }
 
-    read(params = {}) {
+    _readSync(params = {}) {
         if (params?.channels !== undefined) {
-            validate(params, ["channels", "encoding", "maxBytes"]);
             const { channels, encoding, maxBytes = 16384 } = params;
-            if (
-                !Array.isArray(channels) ||
-                !channels.length ||
-                channels.length > 8 ||
-                !Number.isSafeInteger(maxBytes) ||
-                maxBytes < 1 ||
-                maxBytes > 65536
-            )
-                invalid("Choose 1..8 channels and a valid byte limit");
             const limit = Math.min(maxBytes, Math.floor((encoding === "base64" ? 40000 : 8800) / channels.length));
             return {
                 channels: channels.map((c) => {
                     validate(c, ["channel", "generation", "cursor"]);
                     if (c.channel === undefined) invalid("channel is required");
                     try {
-                        return this.read({ ...c, encoding, maxBytes: limit });
+                        return this._readSync({ ...c, encoding, maxBytes: limit });
                     } catch (error) {
                         if (error.code === "INVALID_PARAMS") throw error;
                         return { channel: c.channel, error: { code: error.code || "RTT_READ_FAILED" } };
@@ -139,7 +185,6 @@ class RttAgentService {
                 })
             };
         }
-        validate(params, ["channel", "generation", "cursor", "maxBytes", "encoding"]);
         for (const [key, min, max] of [
             ["channel", 0, 255],
             ["generation", 0, Number.MAX_SAFE_INTEGER],
@@ -195,6 +240,121 @@ class RttAgentService {
         };
     }
 
+    read(params = {}, context = null) {
+        const batch = params?.channels !== undefined;
+        if (batch) {
+            validate(params, ["channels", "encoding", "maxBytes", "waitMs", "minBytes"]);
+            const { channels, maxBytes = 16384 } = params;
+            if (
+                !Array.isArray(channels) ||
+                !channels.length ||
+                channels.length > 8 ||
+                !Number.isSafeInteger(maxBytes) ||
+                maxBytes < 1 ||
+                maxBytes > 65536
+            )
+                invalid("Choose 1..8 channels and a valid byte limit");
+        } else {
+            validate(params, ["channel", "generation", "cursor", "maxBytes", "encoding", "waitMs", "minBytes"]);
+        }
+        const maxBytes = params?.maxBytes ?? 16384;
+        const waitMs = params?.waitMs ?? 0;
+        const minBytes = params?.minBytes ?? 1;
+        if (!Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > MAX_WAIT_MS)
+            invalid(`waitMs must be an integer from 0 to ${MAX_WAIT_MS}`);
+        if (!Number.isSafeInteger(minBytes) || minBytes < 1 || minBytes > maxBytes)
+            invalid(`minBytes must be an integer from 1 to ${maxBytes}`);
+
+        const initial = this._readSync(params);
+        if (waitMs === 0 || readSatisfied(initial, minBytes) || context?.aborted) {
+            return initial;
+        }
+        const watchedChannels = batch
+            ? new Set(params.channels.map((entry) => entry.channel))
+            : new Set([params.channel ?? 0]);
+        return this._waitForBytes(params, initial, minBytes, waitMs, watchedChannels, context);
+    }
+
+    _waitForBytes(params, initial, minBytes, waitMs, watchedChannels, context) {
+        if (this._waiters.size >= MAX_WAITERS) {
+            return Promise.reject(
+                Object.assign(new Error(`Too many concurrent rtt_read waiters (max ${MAX_WAITERS})`), {
+                    code: "RTT_WAIT_LIMIT_EXCEEDED",
+                    details: { maxWaiters: MAX_WAITERS }
+                })
+            );
+        }
+        const clock = this._getClock();
+        const rtt = this.host._rtt;
+        return new Promise((resolve, reject) => {
+            let settled = false;
+            let timer = null;
+            let offData = null;
+            let offStatus = null;
+            let offAbort = null;
+            const waiter = {};
+            this._waiters.add(waiter);
+
+            const cleanup = () => {
+                if (timer !== null) {
+                    clock.cancel(timer);
+                    timer = null;
+                }
+                offData?.();
+                offData = null;
+                offStatus?.();
+                offStatus = null;
+                offAbort?.();
+                offAbort = null;
+                this._waiters.delete(waiter);
+            };
+
+            const finish = (value, error) => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                if (error) reject(error);
+                else resolve(value);
+            };
+
+            const check = (final) => {
+                if (settled) return;
+                let latest;
+                try {
+                    latest = this._readSync(params);
+                } catch (error) {
+                    if (error?.code === "RTT_NOT_RUNNING" || error?.code === "RTT_UNKNOWN_CHANNEL") {
+                        finish({ ...initial, stopped: true });
+                        return;
+                    }
+                    finish(null, error);
+                    return;
+                }
+                if (final || readSatisfied(latest, minBytes)) {
+                    finish(latest);
+                }
+            };
+
+            if (typeof rtt.subscribeData === "function") {
+                offData = rtt.subscribeData((channel) => {
+                    if (watchedChannels.has(channel)) check(false);
+                });
+            }
+            if (typeof rtt.subscribeStatus === "function") {
+                offStatus = rtt.subscribeStatus((status) => {
+                    if (status?.state !== "running") check(true);
+                    else check(false);
+                });
+            }
+            if (typeof context?.onAbort === "function") {
+                offAbort = context.onAbort(() => check(true));
+            }
+            timer = clock.schedule(() => check(true), waitMs);
+            // Re-check immediately in case bytes arrived or state changed before listeners registered.
+            check(false);
+        });
+    }
+
     // Sends text (plus a line ending) or exact bytes to a channel's down buffer. Without full access or a remembered
     // grant, the first call returns the plan and a confirmation ID; the repeat with that ID (after the user approved)
     // writes. The ID is bound to the bytes, the channel and the current attachment.
@@ -210,15 +370,20 @@ class RttAgentService {
         if (params.confirmationId !== undefined && typeof params.confirmationId !== "string")
             invalid("confirmationId must be a string");
         const mode = authorization.authorize(plan, params.confirmationId, params.remember === true);
+        const before = this._bufferCursor(plan.channel);
         const result = await this.host._rttTerminals.writeAgentInput(plan.channel, plan.bytes, {
             echo: plan.echo,
             ...(plan.identity.targetEpoch === undefined ? {} : { targetEpoch: plan.identity.targetEpoch })
         });
         if (mode === "workspace" && params.remember === true) await authorization.remember(plan);
+        const after = this._bufferCursor(plan.channel);
         return {
             written: true,
             channel: plan.channel,
             bytes: result.bytes,
+            generation: after.generation ?? before.generation,
+            beforeCursor: before.cursor,
+            afterCursor: after.cursor,
             authorization: { mode, ...(plan.trust ? authorization.status(plan.trust) : {}) }
         };
     }
@@ -277,6 +442,7 @@ class RttAgentService {
         const generation = (status.buffers || []).find((entry) => entry.channel === channel)?.generation ?? null;
         const connection = this.host._rtt.inputConnectionIdentity?.() || null;
         const anonymous = connection?.anonymous === true;
+        const verifiedConnection = connection ? canExecuteOnVerifiedConnection(connection) : !anonymous;
         const trust = this._trust(channel, connection);
         const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
         return {
@@ -284,6 +450,7 @@ class RttAgentService {
             bytes,
             echo,
             anonymous,
+            verifiedConnection,
             trust,
             // A reattachment (new generation or control block) or other bytes need a new confirmation.
             identity: {

@@ -38,10 +38,14 @@ class RttInputAuthorization {
         };
     }
 
-    // plan: { trust, identity, preview } from RttAgentService. trust is null when the firmware identity is unknown, and
-    // then only a one-time approval is offered.
+    // plan: { trust, identity, preview, anonymous, verifiedConnection } from RttAgentService. trust is null when the
+    // firmware identity is unknown or the endpoint is anonymous, and then only a one-time approval is offered.
+    _fullAllowed(plan) {
+        return Boolean(this.fullAccess() && (!plan.anonymous || plan.verifiedConnection === true));
+    }
+
     request(plan) {
-        if (this.fullAccess() && !plan.anonymous) return { confirmationRequired: false, mode: "full" };
+        if (this._fullAllowed(plan)) return { confirmationRequired: false, mode: "full" };
         if (plan.trust && this.status(plan.trust).trusted) return { confirmationRequired: false, mode: "workspace" };
         return {
             confirmationRequired: true,
@@ -63,7 +67,7 @@ class RttInputAuthorization {
                 "This RTT input cannot be remembered: the probe identity is anonymous or firmware identity is unknown"
             );
         if (!id) {
-            if (this.fullAccess() && !plan.anonymous) return "full";
+            if (this._fullAllowed(plan)) return "full";
             if (plan.trust && this.status(plan.trust).trusted) return "workspace";
             throw invalid("RTT input needs the user's confirmation");
         }

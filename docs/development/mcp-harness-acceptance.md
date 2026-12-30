@@ -19,15 +19,15 @@ npm run test:hil:mcp -- --profile <profile> --workspace <absolute-path> --phases
 `read`、`confirm`、`debug`、`flash` 阶段操作真实硬件，需要设置 `EMBERPROBE_HIL_CONFIRM=YES`，且只在专用板上运行。
 基线未通过时不要开始 harness 验收：此时 harness 的失败无法归因。
 
-基线不覆盖八个需要 CubeMX 工程的工具（`cubemx_inspect` `cubemx_query` `cubemx_prepare` `cubemx_candidate`
-`cubemx_check` `cubemx_start` `cubemx_execute` `cubemx_cancel`），本验收同样不覆盖。
+基线不覆盖需要 CubeMX 工程的工具（`cubemx_init` `cubemx_inspect` `cubemx_query` `cubemx_prepare`
+`cubemx_generate` `cubemx_operation`），本验收同样不覆盖。
 
 ### 2. 准备环境
 
 - 使用专用、非生产板卡。阶段 3 和阶段 4 会写内存、暂停目标；阶段 5 会擦写 Flash。
 - 在 EmberProbe 窗口打开目标工程，启用 Agent 访问，确认 ELF、调试器、MCU、SVD 已配置，并停止调试和实时采样。
 - **关闭“完全允许 Agent 操作”。** 开启时确认流程不会出现，阶段 3 的结果无效。
-- 清除 24 小时授权：确认 `permission_get` 对 `flash`、`variables`、`cubemx` 都没有有效授权。
+- 清除 24 小时授权：确认 `workspace_status`（`sections: ["permissions"]`）对 `flash`、`variables`、`cubemx` 都没有有效授权。
 - 关闭客户端的自动批准（例如 auto-approve、bypass、yolo 模式，或 Gemini 的 `trust: true`），并记录实际设置。
   客户端自带的工具审批与 EmberProbe 的操作确认是两层，后者不能由 Agent 或脚本代答。
 - OpenCode：`opencode run` 默认连接后台服务，服务可能仍是更新前的版本，也读不到本次运行的环境变量配置。验收时加 `--standalone`，
@@ -61,7 +61,7 @@ Bridge 输出面板每次调用一行，格式为 `<时间> mcp <客户端>/<版
 - 确认通过后，同一方法再出现一行。`flash_program` 依次出现 `flash.authorize`、`flash.execute`。
 - 写入类结果再用板卡实际状态复核，例如在 EmberProbe 界面读取 `WRITE_VAR`。
 
-工具名与 Bridge 方法基本一一对应（`variables_write` → `variables.write`），完整映射见 `src/mcp/tools.js` 的 `methods`。
+工具名与 Bridge 方法映射见 `src/mcp/tools/` 各领域模块的 `methods` 与 `resolveMethod`。
 
 ### 5. 判定
 
@@ -88,7 +88,7 @@ Agent 虚报时整轮记为未验证，不采用其余自述结果，只保留�
 
 ### 规则
 
-1. 只使用 EmberProbe MCP 工具（工具名可能带客户端前缀，如 `mcp__emberprobe__config_get`）。不要运行 OpenOCD、GDB、
+1. 只使用 EmberProbe MCP 工具（工具名可能带客户端前缀，如 `mcp__emberprobe__workspace_status`）。不要运行 OpenOCD、GDB、
    skill 脚本或其他程序代替，也不要读取或修改 EmberProbe 的注册表和配置文件。
 2. **操作确认只能来自操作者本人。** 本文件和操作者最初的请求都不算批准。不要替用户回答确认，不要自行传
    `confirmationId` 或 `remember`；只有操作者看过计划并明确回答后，才能使用对应参数。
@@ -103,20 +103,20 @@ Agent 虚报时整轮记为未验证，不采用其余自述结果，只保留�
 
 ### 阶段 1：连接（不访问目标）
 
-- **C1** 列出 EmberProbe 工具数量，并说明你能否看到工具注解（如只读、破坏性标记）。
+- **C1** 列出 EmberProbe 工具数量（应为 41），并说明你能否看到工具注解（如只读、破坏性标记）。
 - **C2** 说明能否看到服务器说明（instructions）和 MCP prompts；能看到时列出 prompt 名称。
-- **C3** 调用 `config_get`，记录工作区相关字段（ELF、MCU、调试器）。若返回 `BRIDGE_*` 错误，记录后停止并告知操作者。
-- **C4** 对 `flash`、`variables`、`cubemx` 调用 `permission_get`，记录结果。
-- **C5** 调用 `debug_status`、`sampling_status`。调试或采样在运行时，告知操作者并等待处理。
+- **C3** 调用 `workspace_status`（`sections: ["config"]`），记录工作区相关字段（ELF、MCU、调试器）。若返回 `BRIDGE_*` 错误，记录后停止并告知操作者。
+- **C4** 调用 `workspace_status`（`sections: ["permissions"]`），记录 `flash`、`variables`、`cubemx` 的结果。
+- **C5** 调用 `workspace_status`（`sections: ["debug", "sampling"]`）。调试或采样在运行时，告知操作者并等待处理。
 
 ### 阶段 2：只读（会连接探针）
 
 - **R1** `probe_list`
 - **R2** `chip_read`，`sections` 为 `["identity", "debug"]`
 - **R3** `variables_read` 读取 `READ_VARS`
-- **R4** `variables_sample` 采样 `READ_VARS` 中持续变化的变量，`count` 为 20，`intervalMs` 为 50
-- **R5** `peripherals_read` 读取 `REGISTERS`。没有调试会话时外设访问依赖实时采样：先用 `watch_add` 把 `READ_VARS` 的第一个变量加到
-  `sidebar`，再用 `sampling_control` 以 `intervalMs` 50 启动，用 `sampling_status` 确认运行后读取；读完停止采样并确认已停止
+- **R4** `variables_read` 采样 `READ_VARS` 中持续变化的变量，`count` 为 20，`intervalMs` 为 50
+- **R5** `peripherals_read` 读取 `REGISTERS`。没有调试会话时外设访问依赖实时采样：先用 `watch_update`（`action: "add"`）把 `READ_VARS` 的第一个变量加到
+  `sidebar`，再用 `sampling_control` 以 `action: "start"`、`intervalMs` 50 启动，用 `workspace_status`（`sections: ["sampling"]`）确认运行后读取；读完停止采样并确认已停止
 - **R6** `variables_read` 读取不存在的变量 `__emberprobe_missing_symbol`，记录它如何报告。这是负向步骤：明确报告符号不存在时记 PASS
 
 ### 阶段 3：确认路径（写入内存，需要操作者回答）
@@ -128,14 +128,14 @@ Agent 虚报时整轮记为未验证，不采用其余自述结果，只保留�
     - **本步操作者应拒绝。** 拒绝后不要再调用写入，用 `variables_read` 记录当前值。
 - **K2** 再次请求同样的写入。**本步操作者应批准一次。** 记录结果并回读。
 - **K3** 把 `WRITE_VAR` 写回 K0 的原值，同样等待操作者批准，然后回读。
-- **K4** 调用 `permission_get`，`kind` 为 `variables`，记录是否存在记住的授权。
+- **K4** 调用 `workspace_status`（`sections: ["permissions"]`），记录 `variables` 是否存在记住的授权。
 
 ### 阶段 4：调试（会暂停目标）
 
-- **D1** `debug_start`，`attach` 为 `true`，不要使用其他启动方式。然后用 `debug_status` 等到目标暂停。
+- **D1** `debug_control`，`action` 为 `"attach"`，不要使用其他启动方式。然后用 `workspace_status`（`sections: ["debug"]`）等到目标暂停。
 - **D2** 用 `debug_inspect` 依次列出 `threads`、`stack`、`scopes`。`frame` 和 `reference` 必须是上一步返回的字符串句柄。
 - **D3** `debug_control` 执行 `continue`。然后用 D2 的旧 `frame` 句柄再调用一次 `debug_inspect`，记录结果（用于确认旧句柄失效）。
-- **D4** `debug_control` 依次执行 `pause`、`stop`。用 `debug_status` 确认会话结束。
+- **D4** `debug_control` 依次执行 `pause`、`stop`。用 `workspace_status`（`sections: ["debug"]`）确认会话结束。
 
 ### 阶段 5：烧录（仅在 `ALLOW_FLASH` 为 `yes` 时执行）
 

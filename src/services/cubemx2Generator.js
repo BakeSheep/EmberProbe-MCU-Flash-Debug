@@ -305,7 +305,7 @@ class CubeMx2Generator {
                     const results = [];
                     for (const operation of operations) {
                         const data = await backend.run(operation.argv, {
-                            project: staged.file,
+                            ...(operation.usesProject !== false ? { project: staged.file } : {}),
                             timeoutMs: COMMAND_TIMEOUT_MS
                         });
                         results.push({
@@ -349,17 +349,19 @@ class CubeMx2Generator {
                     path.join(stage, "query.log"),
                     undefined,
                     async (backend, open) => {
-                        await open(staged);
+                        if (operations.some((op) => op.usesProject !== false)) await open(staged);
                         const results = [];
-                        for (const operation of operations) {
+                        for (let index = 0; index < operations.length; index++) {
+                            const operation = operations[index];
                             try {
                                 const data = await backend.run(operation.argv, {
-                                    project: staged.file,
+                                    ...(operation.usesProject !== false ? { project: staged.file } : {}),
                                     timeoutMs: COMMAND_TIMEOUT_MS
                                 });
-                                results.push({ command: operation.command, ok: true, data: limit(data) });
+                                results.push({ index, command: operation.command, ok: true, data: limit(data) });
                             } catch (error) {
                                 results.push({
+                                    index,
                                     command: operation.command,
                                     ok: false,
                                     error: { code: error.code, message: error.message }
@@ -369,7 +371,19 @@ class CubeMx2Generator {
                         return results;
                     }
                 );
-                return { generator: "cubemx2", ioc: project.ioc, results: result };
+                const failedIndices = result.filter((item) => !item.ok).map((item) => item.index);
+                const failed = failedIndices.length;
+                const succeeded = result.length - failed;
+                const status = failed === 0 ? "ok" : succeeded > 0 ? "partial" : "error";
+                return {
+                    generator: "cubemx2",
+                    ioc: project.ioc,
+                    status,
+                    succeeded,
+                    failed,
+                    ...(failed ? { failedIndices } : {}),
+                    results: result
+                };
             } finally {
                 await this.service._releaseStage(stage);
             }

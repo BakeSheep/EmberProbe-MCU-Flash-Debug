@@ -50,7 +50,7 @@ const { QUERY, MUTATING, MAX_OPERATIONS, commandArgs, operationList } = require(
                 }
             );
         // Mutations are refused where only queries may run.
-        rejects({ command: "peripherals enable", args: { peripheral: "USART1" } }, {}, /cubemx\.prepare/);
+        rejects({ command: "peripherals enable", args: { peripheral: "USART1" } }, {}, /cubemx_prepare/);
         for (const command of [
             "ide-project generate",
             "project save",
@@ -76,12 +76,24 @@ const { QUERY, MUTATING, MAX_OPERATIONS, commandArgs, operationList } = require(
         rejects({ command: "peripherals view", args: ["USART1"] });
     });
 
-    await scenario("Bound operation lists and keep the excluded commands out of both tables", () => {
-        const list = operationList([{ command: "peripherals list" }, { command: "clock get-clock-status" }]);
+    await scenario("Bound operation lists, mark project-less commands, and describe CLI metadata", () => {
+        const { describeCommands } = require("../src/services/cubemx2Commands");
+        const list = operationList([
+            { command: "peripherals list" },
+            { command: "peripherals description", args: { peripheral: "USART1", cpn: "STM32C593RET6" } }
+        ]);
         assert.deepStrictEqual(
-            list.map((item) => item.command),
-            ["peripherals list", "clock get-clock-status"]
+            list.map((item) => [item.command, item.usesProject]),
+            [
+                ["peripherals list", true],
+                ["peripherals description", false]
+            ]
         );
+        const described = describeCommands();
+        const descEntry = described.query.find((entry) => entry.command === "peripherals description");
+        assert.strictEqual(descEntry?.usesProject, false);
+        assert.strictEqual(described.query.find((entry) => entry.command === "peripherals list")?.usesProject, true);
+        assert.ok(described.mutating.some((entry) => entry.command === "peripherals enable"));
         for (const value of [[], {}, Array(MAX_OPERATIONS + 1).fill({ command: "peripherals list" })])
             assert.throws(() => operationList(value), { code: "CUBEMX2_OPERATION_INVALID" });
         for (const command of [...Object.keys(QUERY), ...Object.keys(MUTATING)])

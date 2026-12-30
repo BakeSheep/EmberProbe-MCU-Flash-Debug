@@ -243,32 +243,30 @@ const { createAgentRoutes } = require("../src/services/agentRoutes");
                 _agentPermissions: { isAllowed: () => false }
             });
             host._sampling.status = () => ({});
-            const inline = await routes["context.get"]();
-            const read = routes["variables.exportCsv"]({ boundedInline: true, _expectedSelection: inline.selection });
+            // Unrelated backend generation changes do not invalidate historical archive exports.
+            const read = routes["variables.exportCsv"]({ boundedInline: true });
             host._backendRouter.generation++;
-            await assert.rejects(read, { code: "CONTEXT_STALE" });
+            assert.equal((await read).csvOmitted, true);
 
-            const { selection } = await routes["context.get"]();
             const publish = archive.exportCsv.bind(archive);
             archive.exportCsv = (request) =>
                 publish({
                     ...request,
                     beforePublish(rows) {
-                        host._backendRouter.generation++;
+                        entry.historyRevision = (entry.historyRevision || 0) + 1;
                         request.beforePublish(rows);
                     }
                 });
             try {
-                await assert.rejects(
-                    routes["variables.exportCsv"]({ outputPath: "keep.csv", _expectedSelection: selection }),
-                    { code: "CONTEXT_STALE" }
-                );
+                await assert.rejects(routes["variables.exportCsv"]({ outputPath: "keep.csv" }), {
+                    code: "CSV_EXPORT_CANCELLED"
+                });
                 assert.equal(fs.readFileSync(destination, "utf8"), "original");
             } finally {
                 delete archive.exportCsv;
             }
             const pending = routes["variables.exportCsv"]({ boundedInline: true });
-            entry.historyRevision = 1;
+            entry.historyRevision = (entry.historyRevision || 0) + 1;
             await assert.rejects(pending, { code: "HISTORY_CURSOR_STALE" });
         });
         await scenario("Read an archive-only capture without a panel and invalidate a cursor on clear", async () => {

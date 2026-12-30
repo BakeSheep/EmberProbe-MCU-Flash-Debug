@@ -4,23 +4,26 @@ const path = require("node:path");
 const fs = require("node:fs");
 const { scenario } = require("./scenario");
 const { loadModule } = require("./load-module");
-const { projectInitializer } = require("../../src/mcp/projectBootstrap");
+const { CubeMxService } = require("../../src/services/cubemxService");
 
-// The optional real CMake leg builds a native test ELF. No target is ever attached or programmed.
 module.exports = async function projectFlow({ base, connect, startBridge, IOC, elfFile, sha256 }) {
     await scenario(
-        "Initialize without a Bridge, then select only that project for a simulated flash and attach",
+        "Initialize a CubeMX project inside a bound workspace, then build, configure, flash and attach using one stable workspaceId",
         async () => {
             const directory = path.join(base, "new-project");
-            const cmake = process.env.EMBERPROBE_TEST_CMAKE;
+            fs.mkdirSync(directory, { recursive: true });
             const elf = path.join(directory, "build", "demo.elf");
-            let opened;
-            const deps = {
+            const store = new Map();
+            const initService = new CubeMxService({
                 platform: "linux",
-                launchEditor: async (file, root) => {
-                    assert.equal(file, fs.realpathSync(process.execPath));
-                    opened = root;
+                storage: {
+                    get: (key, fallback) => (store.has(key) ? store.get(key) : fallback),
+                    update: async (key, value) => (value === undefined ? store.delete(key) : store.set(key, value))
                 },
+                roots: () => [directory],
+                config: () => ({ cubemxPath: process.execPath }),
+                storageDir: path.join(base, "init-storage"),
+                stagingDir: path.join(base, "init-stage"),
                 installation: async () => ({ executable: process.execPath, version: "6.12.0" }),
                 run: async (_tool, stage) => {
                     fs.mkdirSync(path.join(stage, "Core/Src"), { recursive: true });
@@ -29,22 +32,12 @@ module.exports = async function projectFlow({ base, connect, startBridge, IOC, e
                         path.join(stage, "CMakeLists.txt"),
                         "cmake_minimum_required(VERSION 3.16)\nproject(demo C)\nadd_executable(demo.elf Core/Src/main.c)\n"
                     );
-                    fs.writeFileSync(
-                        path.join(stage, "CMakePresets.json"),
-                        JSON.stringify({
-                            version: 3,
-                            configurePresets: [
-                                { name: "Debug", generator: "Unix Makefiles", binaryDir: "${sourceDir}/build" }
-                            ],
-                            buildPresets: [{ name: "Debug", configurePreset: "Debug" }]
-                        })
-                    );
                     return { log: "generated" };
                 }
-            };
+            });
+
             let preflights = 0;
             const { createServer } = loadModule("src/mcp/server.js", {
-                "./projectBootstrap": { projectInitializer: () => projectInitializer(deps) },
                 "../hardware/flashCommon": {
                     ...require("../../src/hardware/flashCommon"),
                     preflight: async ({ workspace }) => {
@@ -62,104 +55,131 @@ module.exports = async function projectFlow({ base, connect, startBridge, IOC, e
                     }
                 }
             });
+
+            const clock = new (require("./fake-clock").FakeClock)();
+            clock.time = Date.UTC(2099, 0, 1);
+            let expiresAt;
+            let configRev = 0;
+            let backendGeneration = 1;
+            const stateVersion = () => ({
+                configRev,
+                elfSha256: fs.existsSync(elf) ? sha256(fs.readFileSync(elf)) : null,
+                backendGeneration,
+                debugStopEpoch: 0
+            });
+            const bridge = await startBridge(directory, {
+                "workspace.status": () => ({
+                    overview: { workspace: "new-project", mcu: "stm32f4x.cfg", fullAccess: false },
+                    stateVersion: stateVersion()
+                }),
+                "cubemx.init": (p) => initService.init(p),
+                "project.build": () => {
+                    fs.mkdirSync(path.dirname(elf), { recursive: true });
+                    fs.copyFileSync(elfFile, elf);
+                    return { exitCode: 0, stage: "build", stateVersion: stateVersion() };
+                },
+                "workspace.config": (p) => {
+                    assert.equal(p.iocPath, path.join(directory, "demo.ioc"));
+                    assert.equal(p.elf, "build/demo.elf");
+                    configRev++;
+                    return { updated: ["iocPath", "elf"], stateVersion: stateVersion() };
+                },
+                "probe.list": () => ({ devices: [{ id: "simulated-device" }] }),
+                "probe.select": (p) => {
+                    assert.equal(p._expectedSelection, undefined, "stable workspaceId never sends _expectedSelection");
+                    assert.equal(p.deviceId, "simulated-device");
+                    backendGeneration++;
+                    return { selected: true, stateVersion: stateVersion() };
+                },
+                "flash.authorize": (p) => ({
+                    confirmationRequired: true,
+                    confirmationId: "once-1",
+                    expiresAt,
+                    elfSha256: p.elfSha256
+                }),
+                "flash.execute": (p) => {
+                    assert.equal(p._expectedSelection, undefined);
+                    assert.equal(p.confirmationId, "once-1");
+                    assert.equal(p.elfSha256, sha256(fs.readFileSync(elf)));
+                    return {
+                        code: 0,
+                        verified: true,
+                        commands: ["internal openocd script"],
+                        lines: ["** Programming Finished **"],
+                        stateVersion: stateVersion()
+                    };
+                },
+                "debug.start": (p) => {
+                    assert.equal(p.attach, true);
+                    return { attached: true };
+                }
+            });
+
             const { client, elicitations } = await connect({
                 factory: createServer,
-                env: {
-                    EMBERPROBE_EDITOR_PATH: process.execPath,
-                    EMBERPROBE_CUBEMX_PATH: process.execPath,
-                    EMBERPROBE_CMAKE_PATH: cmake
-                },
                 elicitation: true,
                 answer: () => ({ action: "accept", content: { decision: "once" } })
             });
-            let bridge;
             try {
                 const call = async (name, args) => {
                     const r = await client.callTool({ name, arguments: args });
                     assert.ok(!r.isError, JSON.stringify(r.structuredContent));
                     return r.structuredContent;
                 };
-                const created = await call("project_initialize", {
-                    directory,
+                const listed = await call("workspace_list", {});
+                const target = listed.workspaces.find((w) => w.name === "new-project");
+                assert.ok(target?.workspaceId);
+                const { workspaceId } = target;
+
+                // All steps below reuse the same stable workspaceId without ever re-binding or throwing CONTEXT_STALE.
+                const created = await call("cubemx_init", {
+                    workspaceId,
                     name: "demo",
-                    content: IOC,
-                    openEditor: true,
-                    ...(cmake ? { buildPreset: "Debug" } : {})
+                    content: IOC
                 });
                 assert.equal(created.generated, true);
-                assert.equal(created.editor.launched, true);
-                assert.equal(opened, directory);
-                assert.equal(created.compiled, !!cmake);
-                const { workspaceId } = created;
-                assert.ok(workspaceId);
-                const waiting = await client.callTool({ name: "context_get", arguments: { workspaceId } });
-                assert.equal(waiting.structuredContent.error.code, "BRIDGE_UNAVAILABLE");
-                let selection = "new";
-                const clock = new (require("./fake-clock").FakeClock)();
-                clock.time = Date.UTC(2099, 0, 1);
-                let expiresAt;
-                bridge = await startBridge(directory, {
-                    "context.get": () => ({ selection }),
-                    "project.build": () => {
-                        fs.mkdirSync(path.dirname(elf), { recursive: true });
-                        fs.copyFileSync(elfFile, elf);
-                        return { code: 0 };
-                    },
-                    "config.set": (p) => {
-                        assert.equal(p.values.iocPath, created.iocPath);
-                        assert.equal(p.values.elf, "build/demo.elf");
-                        selection = "set";
-                        return { configured: true };
-                    },
-                    "probe.list": () => ({ devices: [{ id: "simulated-device" }] }),
-                    "probe.select": (p) => {
-                        assert.equal(p._expectedSelection, "set");
-                        assert.equal(p.deviceId, "simulated-device");
-                        selection = "probe";
-                        return { selected: true };
-                    },
-                    "flash.authorize": (p) => ({
-                        confirmationRequired: true,
-                        confirmationId: "once-1",
-                        expiresAt,
-                        elfSha256: p.elfSha256
-                    }),
-                    "flash.execute": (p) => {
-                        assert.equal(p._expectedSelection, "probe");
-                        assert.equal(p.confirmationId, "once-1");
-                        assert.equal(p.elfSha256, sha256(fs.readFileSync(elf)));
-                        return { code: 0, verified: true };
-                    },
-                    "debug.start": (p) => {
-                        assert.equal(p.attach, true);
-                        return { attached: true };
-                    }
-                });
-                const bind = async () => (await call("context_get", { workspaceId })).contextId;
-                if (!cmake) await call("project_build", { contextId: await bind() });
-                assert.equal(fs.readFileSync(elf).subarray(0, 4).toString("hex"), "7f454c46");
-                await call("config_set", {
-                    contextId: await bind(),
-                    values: { iocPath: created.iocPath, elf: "build/demo.elf" }
-                });
-                const configured = await bind();
-                const probes = await call("probe_list", { contextId: configured });
-                await call("probe_select", { contextId: configured, deviceId: probes.devices[0].id });
-                const contextId = await bind();
-                await call("flash_plan", { contextId });
+                assert.equal(created.iocPath, path.join(directory, "demo.ioc"));
                 assert.equal(elicitations.length, 1);
-                assert.equal((await call("flash_program", { contextId })).verified, true);
+
+                const built = await call("project_build", { workspaceId });
+                assert.equal(built.exitCode, 0);
+                assert.equal(fs.readFileSync(elf).subarray(0, 4).toString("hex"), "7f454c46");
+
+                const configured = await call("workspace_config", {
+                    workspaceId,
+                    iocPath: created.iocPath,
+                    elf: "build/demo.elf"
+                });
+                assert.equal(configured.stateVersion.configRev, 1);
+
+                const probes = await call("probe_list", { workspaceId });
+                await call("probe_select", { workspaceId, deviceId: probes.devices[0].id });
+
+                await call("flash_plan", { workspaceId });
+                assert.equal(elicitations.length, 1);
+                const flashed = await call("flash_program", { workspaceId });
+                assert.equal(flashed.verified, true);
+                assert.equal(flashed.commands, undefined, "flash_program success strips raw OpenOCD commands");
+                assert.equal(flashed.lines, undefined, "flash_program success strips raw OpenOCD lines");
                 assert.equal(elicitations.length, 2);
-                assert.equal((await call("debug_start", { attach: true, contextId })).attached, true);
+
+                const attached = await call("debug_control", { workspaceId, action: "attach" });
+                assert.equal(attached.attached, true);
+
                 const chat = await connect({
                     factory: (options) => createServer({ ...options, clock }),
                     env: { EMBERPROBE_WORKSPACE: directory }
                 });
                 try {
-                    const { contextId } = (await chat.client.callTool({ name: "context_get", arguments: {} }))
-                        .structuredContent;
+                    const chatList = await chat.client.callTool({ name: "workspace_list", arguments: {} });
+                    const chatWorkspaceId = chatList.structuredContent.workspaces.find(
+                        (w) => w.name === "new-project"
+                    ).workspaceId;
                     const program = (args = {}) =>
-                        chat.client.callTool({ name: "flash_program", arguments: { contextId, ...args } });
+                        chat.client.callTool({
+                            name: "flash_program",
+                            arguments: { workspaceId: chatWorkspaceId, ...args }
+                        });
                     const first = await program();
                     const confirmationId = first.structuredContent.confirmationId;
                     assert.equal(confirmationId, "once-1");
@@ -192,7 +212,7 @@ module.exports = async function projectFlow({ base, connect, startBridge, IOC, e
                     await chat.client.close();
                 }
             } finally {
-                await bridge?.service.stop();
+                await bridge.service.stop();
                 await client.close();
             }
         }

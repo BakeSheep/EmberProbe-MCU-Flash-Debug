@@ -134,6 +134,10 @@ async function testCmakeBuildProxy() {
         const rpc = {
             notify() {},
             async request(method, params) {
+                if (method === "ui.saveWorkspaceDocuments") {
+                    assert.strictEqual(params.root, root);
+                    return saved;
+                }
                 if (method === "ui.saveAll") return saved;
                 assert.strictEqual(method, "cmake.build");
                 calls.push(params);
@@ -158,10 +162,15 @@ async function testCmakeBuildProxy() {
         assert.deepStrictEqual(calls[0], { buildDir: fs.realpathSync(dir), target: "bin/app.elf" });
         assert.ok(preFlashBuild.isBuildRunning(host));
         await assert.rejects(run(), /already running/);
-        resolve({ exitCode: 0 });
-        assert.strictEqual((await pending).code, 0);
+        resolve({ exitCode: 0, stage: "build", diagnosticTail: "linked app.elf" });
+        const built = await pending;
+        assert.strictEqual(built.code, 0);
+        assert.strictEqual(built.exitCode, 0);
+        assert.strictEqual(built.stage, "build");
+        assert.strictEqual(built.buildDir, fs.realpathSync(dir));
+        assert.strictEqual(built.diagnosticTail, "linked app.elf");
         for (const [result, error] of [
-            [{ exitCode: 2 }, /exit code 2/],
+            [{ exitCode: 2, diagnosticTail: "undefined reference" }, /exit code 2/],
             [{ exitCode: null }, /cancelled/],
             [{}, /Missing CMake/]
         ]) {

@@ -3,6 +3,7 @@
 const assert = require("assert");
 const crypto = require("crypto");
 const { scenario } = require("./helpers/scenario");
+const { FakeClock } = require("./helpers/fake-clock");
 const { RttInputAuthorization } = require("../src/rttInputAuthorization");
 const { createAgentRoutes } = require("../src/services/agentRoutes");
 const { RttController } = require("../src/services/rttController");
@@ -370,7 +371,7 @@ function writeFixture() {
         ]);
         assert.deepStrictEqual(
             TOOLS.filter((tool) => tool.name.startsWith("rtt_")).map((tool) => tool.name),
-            ["rtt_status", "rtt_read", "rtt_control", "rtt_configure", "rtt_record", "rtt_write"]
+            ["rtt_read", "rtt_control", "rtt_write"]
         );
         const tool = TOOLS.find((entry) => entry.name === "rtt_write");
         assert.strictEqual(tool.confirm, true);
@@ -648,6 +649,162 @@ function writeFixture() {
             assert.deepStrictEqual(Buffer.from(rawReply.dataBase64, "base64"), Buffer.from([0x05, 0x2a, 0x3b, 0x00]));
         }
     );
+
+    await scenario(
+        "rtt_read waitMs/minBytes wakes on data, handles timeout/abort/stop cleanly, enforces waiter cap, and leaks zero listeners",
+        async () => {
+            const clock = new FakeClock();
+            const controller = new RttController({}, { clock });
+            controller.state = "running";
+            controller.channels = { up: [{ index: 0, downChannel: 0 }], down: [{ index: 0, size: 64 }] };
+            const buf = new RttBuffer({ generation: 7 });
+            controller._buffers.set(0, buf);
+            const host = { _rtt: controller };
+            const routes = createAgentRoutes(host);
+
+            // Immediate hit: buffer already has >= minBytes, returns synchronously without subscribing.
+            buf.append(Buffer.from("ready\n", "utf8"));
+            const immediate = routes["rtt.read"]({ channel: 0, waitMs: 2000, minBytes: 5 });
+            assert.strictEqual(immediate.text, "ready\n");
+            assert.strictEqual(controller._dataListeners.size, 0);
+            assert.strictEqual(controller._statusListeners.size, 0);
+
+            // Delayed wake: wait for >= 4 bytes from nextCursor; partial chunk (2 bytes) keeps waiting, second chunk wakes immediately.
+            const cursor = immediate.nextCursor;
+            const pending = routes["rtt.read"]({
+                channel: 0,
+                generation: 7,
+                cursor,
+                waitMs: 5000,
+                minBytes: 4
+            });
+            assert.strictEqual(controller._dataListeners.size, 1);
+            assert.strictEqual(controller._statusListeners.size, 1);
+            buf.append(Buffer.from("OK", "utf8"));
+            controller._notifyData(0);
+            await Promise.resolve();
+            assert.strictEqual(controller._dataListeners.size, 1, "still waiting until minBytes=4 is met");
+            buf.append(Buffer.from("!\n", "utf8"));
+            controller._notifyData(0);
+            const woken = await pending;
+            assert.strictEqual(woken.text, "OK!\n");
+            assert.strictEqual(woken.nextCursor, cursor + 4);
+            assert.strictEqual(controller._dataListeners.size, 0);
+            assert.strictEqual(controller._statusListeners.size, 0);
+
+            // Timeout: returns accumulated bytes (< minBytes) after waitMs via FakeClock without real sleep.
+            const c2 = woken.nextCursor;
+            const timed = routes["rtt.read"]({
+                channel: 0,
+                generation: 7,
+                cursor: c2,
+                waitMs: 1000,
+                minBytes: 10
+            });
+            buf.append(Buffer.from("hi", "utf8"));
+            controller._notifyData(0);
+            clock.advance(999);
+            await Promise.resolve();
+            assert.strictEqual(controller._dataListeners.size, 1);
+            clock.advance(1);
+            const afterTimeout = await timed;
+            assert.strictEqual(afterTimeout.text, "hi");
+            assert.strictEqual(controller._dataListeners.size, 0);
+
+            // Abort: context.onAbort wakes and unsubscribes immediately.
+            let abortFn = null;
+            const abortCtx = {
+                aborted: false,
+                onAbort: (fn) => {
+                    abortFn = fn;
+                    return () => {
+                        abortFn = null;
+                    };
+                }
+            };
+            const abortedRead = routes["rtt.read"](
+                { channel: 0, generation: 7, cursor: afterTimeout.nextCursor, waitMs: 5000, minBytes: 8 },
+                abortCtx
+            );
+            assert.strictEqual(controller._dataListeners.size, 1);
+            abortCtx.aborted = true;
+            abortFn();
+            const afterAbort = await abortedRead;
+            assert.strictEqual(afterAbort.text, "");
+            assert.strictEqual(controller._dataListeners.size, 0);
+
+            // Concurrent waiter cap (max 8): 9th concurrent waiter rejects with RTT_WAIT_LIMIT_EXCEEDED.
+            const waiters = [];
+            for (let i = 0; i < 8; i++) {
+                waiters.push(
+                    routes["rtt.read"]({
+                        channel: 0,
+                        generation: 7,
+                        cursor: afterAbort.nextCursor,
+                        waitMs: 2000,
+                        minBytes: 1
+                    })
+                );
+            }
+            await assert.rejects(
+                routes["rtt.read"]({
+                    channel: 0,
+                    generation: 7,
+                    cursor: afterAbort.nextCursor,
+                    waitMs: 2000,
+                    minBytes: 1
+                }),
+                { code: "RTT_WAIT_LIMIT_EXCEEDED" }
+            );
+            // Stopping RTT wakes all 8 waiters cleanly with stopped: true and zero leaked listeners.
+            controller.state = "stopped";
+            controller._postStatus();
+            const stoppedResults = await Promise.all(waiters);
+            assert.ok(stoppedResults.every((item) => item.stopped === true));
+            assert.strictEqual(controller._dataListeners.size, 0);
+            assert.strictEqual(controller._statusListeners.size, 0);
+        }
+    );
+
+    await scenario("rtt_write returns generation, beforeCursor, and afterCursor for immediate read-back", async () => {
+        const clock = new FakeClock();
+        const controller = new RttController({}, { clock });
+        controller.state = "running";
+        controller.channels = { up: [{ index: 0, downChannel: 0 }], down: [{ index: 0, size: 64 }] };
+        const buf = new RttBuffer({ generation: 11 });
+        buf.append(Buffer.from("boot\n", "utf8"));
+        controller._buffers.set(0, buf);
+        const host = {
+            _rtt: controller,
+            _rttTerminals: {
+                configuredLineEnding: () => "\n",
+                writeAgentInput: async (_ch, bytes) => {
+                    // Simulate firmware immediately echoing a response while write completes.
+                    buf.append(Buffer.from("pong\n", "utf8"));
+                    controller._notifyData(0);
+                    return { bytes: bytes.length };
+                }
+            },
+            _rttInputAuthorization: new RttInputAuthorization({
+                workspaceState: { get: () => undefined, update: async () => {} },
+                fullAccess: () => true
+            })
+        };
+        const routes = createAgentRoutes(host);
+        const written = await routes["rtt.write"]({ text: "ping" });
+        assert.strictEqual(written.written, true);
+        assert.strictEqual(written.generation, 11);
+        assert.strictEqual(written.beforeCursor, 5);
+        assert.strictEqual(written.afterCursor, 10);
+        const reply = routes["rtt.read"]({
+            channel: 0,
+            generation: written.generation,
+            cursor: written.beforeCursor,
+            waitMs: 1000,
+            minBytes: 4
+        });
+        assert.strictEqual(reply.text, "pong\n");
+    });
 
     console.log("RTT Agent tests passed");
 })().catch((error) => {

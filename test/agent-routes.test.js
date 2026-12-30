@@ -5,100 +5,197 @@ const { AgentService } = require("../src/services/agentService");
 const { scenario } = require("./helpers/scenario");
 
 (async () => {
-    await scenario("Bind cached status to one target without discovery and expire on a target change", async () => {
-        const config = { backend: "native", mcu: "A" };
-        const host = {
-            _configurationStore: { snapshot: () => config },
-            _configurationSnapshot: async () => config,
-            _connectedProbes: { selection: () => ({ get: () => null }) },
-            _backendRouter: { generation: 0 },
-            _elfService: { generation: 1 },
-            _debugBridge: { stopEpoch: 1 },
-            _commandContext: () => ({}),
-            _debugControlService: { status: () => ({ paused: false }) },
-            _agentOps: { controlSampling: () => ({ running: true }) },
-            _rtt: { status: () => ({ state: "idle" }) },
-            _rtosViewService: { status: () => ({}) },
-            _probeCoordinator: { snapshot: () => ({}) },
-            _agentPermissions: { isAllowed: () => false }
-        };
-        const routes = createAgentRoutes(host, () => assert.fail());
-        const context = await routes["context.get"]();
-        assert.equal(context.sampling.running, true);
-        const args = { _expectedSelection: context.selection };
-        assert.equal(routes["debug.status"](args).paused, false);
-        const reading = routes["config.get"](args);
-        host._elfService.generation++;
-        await assert.rejects(reading, { code: "CONTEXT_STALE" });
-        assert.throws(() => routes["debug.status"](args), { code: "CONTEXT_STALE" });
-        host._elfService.generation--;
-        host._debugBridge.stopEpoch++;
-        assert.throws(() => routes["debug.status"](args), { code: "CONTEXT_STALE" });
-        const registry = require("../src/backends").createDefaultBackendRegistry(host, { vscode: null });
-        let active = registry.get("probe-rs");
-        host._backendRouter.activeBackend = () => active;
-        Object.assign(config, {
-            backend: "openocd",
-            probeRsChip: "STM32F407VGTx",
-            probeRsTargetDescription: "device.yaml",
-            backendStatus: { backend: "probe-rs", requestedBackend: "openocd", pending: true }
-        });
-        const native = await routes["context.get"]();
-        assert.equal(native.target, config.probeRsChip);
-        assert.equal(native.backend, "probe-rs");
-        assert.equal(native.requestedBackend, "openocd");
-        assert.equal(native.pending, true);
-        const check = () => routes["debug.status"]({ _expectedSelection: native.selection });
-        config.probeRsTargetDescription = "other.yaml";
-        assert.throws(check, { code: "CONTEXT_STALE" });
-        config.probeRsTargetDescription = "device.yaml";
-        active = registry.get("openocd");
-        assert.throws(check, { code: "CONTEXT_STALE" });
-    });
-    await scenario("Revalidate bound updates inside the configuration queue and after host approval", async () => {
-        const { store, vscode, dispose, state } = require("./helpers/service-fixture").createFixture();
-        try {
-            const host = {
-                _configurationStore: store,
-                _configurationSnapshot: async () => store.snapshot(),
-                _connectedProbes: { selection: () => ({ get: () => null }) },
-                _backendRouter: { generation: 0 },
-                _debugBridge: {},
-                _commandContext: () => ({}),
-                _debugControlService: { status: () => ({}) },
-                _sampling: { status: () => ({}) },
-                _rtt: { status: () => ({}) },
-                _rtosViewService: { status: () => ({}) },
-                _probeCoordinator: { snapshot: () => ({}) },
-                _agentPermissions: { isAllowed: () => false }
-            };
-            host._agentOps = new (require("../src/services/agentOperations").AgentOperations)(host, { vscode });
-            const routes = createAgentRoutes(host);
-            const bind = async () => {
-                const { selection } = await routes["context.get"]();
-                return (values) => routes["config.set"]({ values, _expectedSelection: selection });
-            };
-            const update = await bind();
-            await Promise.all([
-                update({ mcu: "new.cfg" }),
-                assert.rejects(update({ elf: "firmware.elf" }), { code: "CONTEXT_STALE" })
-            ]);
-            assert.equal(state.has("elf"), false);
-            vscode.window = {
-                showWarningMessage: async (_message, _options, yes) => {
-                    host._backendRouter.generation++;
-                    return yes;
+    await scenario(
+        "workspace.status returns compact overview by default, stays lazy, and isolates partial section failures",
+        async () => {
+            let discoverCalls = 0;
+            let checkCalls = 0;
+            let detectCalls = 0;
+            const config = {
+                backend: "openocd",
+                mcu: "stm32f4x.cfg",
+                debugger: "stlink.cfg",
+                elf: "build/app.elf",
+                selectedProbe: {
+                    deviceId: "usb:1",
+                    family: "stlink",
+                    probe: "stlink.cfg",
+                    probeSerial: "SER1",
+                    extra: "ignored"
                 }
             };
-            await assert.rejects((await bind())({ openocdPath: "tool.exe" }), { code: "CONTEXT_STALE" });
-            await (
-                await bind()
-            )({ elf: "firmware.elf", mcu: "again.cfg" });
-            assert.equal(state.get("mcu"), "again.cfg");
-        } finally {
-            dispose();
+            const host = {
+                _configurationStore: { snapshot: () => config, revision: 3 },
+                _configurationSnapshot: async () => config,
+                _connectedProbes: { selection: () => ({ get: () => null }) },
+                _backendRouter: { generation: 2 },
+                _elfService: { cache: { sha256: "a".repeat(64) } },
+                _debugBridge: { stopEpoch: 5 },
+                _commandContext: () => ({ folder: { uri: { fsPath: "/ws/demo" } } }),
+                _debugControlService: { status: () => ({ state: "paused", paused: true }) },
+                _agentOps: {
+                    controlSampling: () => ({ running: true }),
+                    discoverProject: () => {
+                        discoverCalls++;
+                        return { elfs: ["build/app.elf"] };
+                    },
+                    buildStatus: () => {
+                        throw Object.assign(new Error("build unavailable"), { code: "BUILD_SYSTEM_NOT_FOUND" });
+                    }
+                },
+                _openOcdStatusService: {
+                    checkEnvironment: () => {
+                        checkCalls++;
+                        return { state: "ready" };
+                    }
+                },
+                _cubemxConfiguration: {
+                    detect: async () => {
+                        detectCalls++;
+                        return { path: "cubemx" };
+                    }
+                },
+                _rtt: { status: () => ({ state: "running", channels: [{ index: 0 }] }) },
+                _rtosViewService: { status: () => ({ supported: true }) },
+                _probeCoordinator: { snapshot: () => ({ sampling: true, download: false }) },
+                _agentPermissions: { isAllowed: () => true }
+            };
+            const routes = createAgentRoutes(host, () => assert.fail());
+            const overviewRes = await routes["workspace.status"]({});
+            assert.strictEqual(discoverCalls, 0);
+            assert.strictEqual(checkCalls, 0);
+            assert.strictEqual(detectCalls, 0);
+            assert.strictEqual(overviewRes.overview.workspace, "demo");
+            assert.strictEqual(overviewRes.overview.samplingRunning, true);
+            assert.strictEqual(overviewRes.overview.rttState, "running");
+            assert.deepStrictEqual(overviewRes.overview.activeOperations, ["sampling"]);
+            assert.strictEqual(overviewRes.overview.fullAccess, true);
+            assert.strictEqual(overviewRes.overview.probe.extra, undefined);
+            assert.deepStrictEqual(overviewRes.stateVersion, {
+                configRev: 3,
+                elfSha256: "a".repeat(64),
+                backendGeneration: 2,
+                debugStopEpoch: 5
+            });
+            assert.ok(Buffer.byteLength(JSON.stringify(overviewRes), "utf8") < 1024);
+
+            // Unrelated generation increments do not break subsequent read routes.
+            host._backendRouter.generation++;
+            host._debugBridge.stopEpoch++;
+            assert.strictEqual(routes["debug.status"]({}).paused, true);
+
+            const partial = await routes["workspace.status"]({ sections: ["overview", "build", "discover"] });
+            assert.strictEqual(partial.status, "partial");
+            assert.strictEqual(partial.succeeded, 2);
+            assert.strictEqual(partial.failed, 1);
+            assert.deepStrictEqual(partial.failedIndices, [1]);
+            assert.strictEqual(partial.errors.build.code, "BUILD_SYSTEM_NOT_FOUND");
+            assert.strictEqual(discoverCalls, 1);
+
+            await assert.rejects(() => routes["workspace.status"]({ sections: ["unknown"] }), {
+                code: "INVALID_PARAMS"
+            });
+            await assert.rejects(() => routes["workspace.status"]({ sections: ["overview", "overview"] }), {
+                code: "INVALID_PARAMS"
+            });
+            await assert.rejects(() => routes["workspace.status"]({ sections: ["build"] }), {
+                code: "BUILD_SYSTEM_NOT_FOUND"
+            });
+
+            const registry = require("../src/backends").createDefaultBackendRegistry(host, { vscode: null });
+            const active = registry.get("probe-rs");
+            host._backendRouter.activeBackend = () => active;
+            Object.assign(config, {
+                backend: "openocd",
+                probeRsChip: "STM32F407VGTx",
+                probeRsTargetDescription: "device.yaml",
+                backendStatus: { backend: "probe-rs", requestedBackend: "openocd", pending: true }
+            });
+            const native = await routes["context.get"]();
+            assert.equal(native.target, config.probeRsChip);
+            assert.equal(native.backend, "probe-rs");
+            assert.equal(native.requestedBackend, "openocd");
+            assert.equal(native.pending, true);
         }
-    });
+    );
+    await scenario(
+        "workspace.config updates direct settings, SVD/memory/probe/debug bindings, permissions, and returns stateVersion",
+        async () => {
+            const { store, vscode, dispose, state } = require("./helpers/service-fixture").createFixture();
+            try {
+                const log = [];
+                const host = {
+                    _configurationStore: store,
+                    _configurationSnapshot: async () => store.snapshot(),
+                    _connectedProbes: {
+                        selection: () => ({ get: () => null }),
+                        selectForAgent: async (args) => {
+                            log.push(["probe", args]);
+                            return { selected: true };
+                        }
+                    },
+                    _backendRouter: { generation: 4 },
+                    _debugBridge: { stopEpoch: 1 },
+                    _commandContext: () => ({}),
+                    _debugControlService: { status: () => ({}) },
+                    _sampling: { status: () => ({}) },
+                    _rtt: { status: () => ({}) },
+                    _rtosViewService: { status: () => ({}) },
+                    _probeCoordinator: { snapshot: () => ({}) },
+                    _agentPermissions: { isAllowed: () => false },
+                    _svdManager: {
+                        bindLibrary: async (args) => {
+                            log.push(["svd", args]);
+                            return { bound: args.hash };
+                        }
+                    },
+                    _getMemoryAnalysisController: () => ({
+                        setSource: async (args) => {
+                            log.push(["memory", args]);
+                            return { file: args.file };
+                        }
+                    }),
+                    _selectDebugSession: async (args) => {
+                        log.push(["debug", args]);
+                        return { sessionId: args.sessionId };
+                    },
+                    _agentFlashService: { permission: async (args) => ({ reset: args.action === "reset" }) },
+                    _writes: { agentPermission: async (args) => ({ reset: args.action === "reset" }) }
+                };
+                host._agentOps = new (require("../src/services/agentOperations").AgentOperations)(host, { vscode });
+                const routes = createAgentRoutes(host, async () => ({
+                    available: true,
+                    devices: [{ id: "usb:99", serial: "SER99" }]
+                }));
+                const updated = await routes["workspace.config"]({
+                    mcu: "stm32h7x.cfg",
+                    settings: { openocdFlashPreset: "dual_bank" },
+                    svdHash: "b".repeat(64),
+                    memorySource: "build/app.map",
+                    probeSerial: "SER99",
+                    debugSession: { sessionId: "dbg-1" },
+                    resetPermissions: ["flash", "variables"]
+                });
+                assert.strictEqual(state.get("mcu"), "stm32h7x.cfg");
+                assert.strictEqual(updated.svd.bound, "b".repeat(64));
+                assert.strictEqual(updated.memorySource.file, "build/app.map");
+                assert.strictEqual(updated.probe.selected, true);
+                assert.ok(log.some(([kind, args]) => kind === "probe" && args.deviceId === "usb:99"));
+                assert.strictEqual(updated.debugSession.sessionId, "dbg-1");
+                assert.strictEqual(updated.resetPermissions.flash.reset, true);
+                assert.strictEqual(updated.resetPermissions.variables.reset, true);
+                assert.strictEqual(updated.stateVersion.backendGeneration, 4);
+                assert.ok(updated.stateVersion.configRev >= 1);
+                await assert.rejects(() => routes["workspace.config"]({}), { code: "INVALID_PARAMS" });
+                await assert.rejects(() => routes["workspace.config"]({ bogus: 1 }), { code: "INVALID_PARAMS" });
+                await assert.rejects(() => routes["workspace.config"]({ svd: "a.svd", svdHash: "b".repeat(64) }), {
+                    code: "INVALID_PARAMS"
+                });
+            } finally {
+                dispose();
+            }
+        }
+    );
     await scenario("Project concise CubeMX diagnostics and filter RTOS tasks without extra requests", async () => {
         const routes = createAgentRoutes({
             _cubemxService: {
@@ -147,6 +244,7 @@ const { scenario } = require("./helpers/scenario");
         "cubemx.start": "_agentOps.startCubeMxOperation",
         "cubemx.status": "_cubemxService.status",
         "cubemx.execute": "_agentOps.executeCubeMx",
+        "cubemx.init": "_cubemxService.init",
         "cubemx.permission": "_cubemxService.permission",
 
         "deployment.list": "_deploymentController.offlineProfiles",
@@ -256,6 +354,8 @@ const { scenario } = require("./helpers/scenario");
         new Set([
             ...Object.keys(expected),
             "context.get",
+            "workspace.status",
+            "workspace.config",
             "cubemx.cancel",
             "probe.list",
             "chip.read",

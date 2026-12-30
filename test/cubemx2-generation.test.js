@@ -114,87 +114,138 @@ const exists = (file) =>
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "cubemx2-generation-"));
     try {
         await scenario(
-            "Create a new MCU project without IDE, approve once, and reuse the normal generator",
+            "Workspace-scoped cubemx_init creates a CubeMX2 project inside trusted workspace and respects fullAccess and path bounds",
             async () => {
+                const ws = path.join(root, "init-ws");
+                await fs.mkdir(ws);
                 const fake = fakeCubeMx2(root);
-                const initialize = require("../src/mcp/projectBootstrap").projectInitializer({
+                const values = new Map();
+                let fullAccess = false;
+                const initService = new CubeMxService({
                     platform: "linux",
+                    storage: { get: (k) => values.get(k), update: async (k, v) => values.set(k, v) },
+                    storageDir: path.join(root, "init-storage"),
+                    stagingDir: path.join(root, "init-staging"),
+                    fullAccess: () => fullAccess,
+                    config: () => ({ cubemx2Path: fixture }),
+                    roots: () => [ws],
                     cubemx2: {
                         installation: async () => ({ version: "1.2.0", executable: fixture }),
                         applicationBundle: async () => ({ version: "1.2.0" }),
                         startBackend: fake.startBackend
                     }
                 });
-                const directory = path.join(root, "blank");
-                const args = { directory, cpn: "STM32C593RET6", name: "c593" };
-                const env = { EMBERPROBE_CUBEMX2_PATH: fixture, EMBERPROBE_PROJECTS_ROOT: root };
-                const request = async (a) => initialize(a, env, async () => null, {});
-                const first = await request(args);
+                const args = { directory: "blank", cpn: "STM32C593RET6", name: "c593" };
+                // Path traversal outside workspace is rejected.
+                await assert.rejects(initService.init({ ...args, directory: "../escape" }), {
+                    code: "PATH_OUTSIDE_WORKSPACE"
+                });
+                // Without fullAccess, first call returns confirmationRequired without launching CubeMX2.
+                const first = await initService.init(args);
+                assert.strictEqual(first.confirmationRequired, true);
                 assert.ok(first.confirmationId);
-                assert.equal(fake.started, 0);
-                await assert.rejects(request({ ...args, name: "other", confirmationId: first.confirmationId }), {
-                    code: "CONFIRMATION_DENIED"
-                });
-                await assert.rejects(request({ ...args, directory: root + "/other/../child" }), {
-                    code: "PROJECT_INIT_INVALID"
-                });
-                const approved = { ...args, confirmationId: (await request(args)).confirmationId };
-                const created = await request(approved);
-                assert.equal(created.generated, true);
-                assert.equal(created.compiled, false);
-                assert.equal(fake.live, 0);
+                assert.strictEqual(fake.started, 0);
+                // Mismatched params reject the confirmation token.
+                await assert.rejects(
+                    initService.init({ ...args, name: "other", confirmationId: first.confirmationId }),
+                    {
+                        code: "CUBEMX_CONFIRMATION_INVALID"
+                    }
+                );
+                const fresh = await initService.init(args);
+                const created = await initService.init({ ...args, confirmationId: fresh.confirmationId });
+                assert.strictEqual(created.initialized, true);
+                assert.strictEqual(created.generated, true);
+                assert.strictEqual(created.generator, "cubemx2");
+                assert.strictEqual(fake.live, 0);
                 assert.ok(fake.commands.includes("ide-project generate"));
-                assert.equal(await fs.readFile(path.join(directory, "generated/hal/mx_rcc.c"), "utf8"), fake.rcc);
-                await assert.rejects(request(approved), { code: "PROJECT_NOT_EMPTY" });
+                assert.strictEqual(
+                    await fs.readFile(path.join(ws, "blank", "generated/hal/mx_rcc.c"), "utf8"),
+                    fake.rcc
+                );
+                // Re-initializing into a non-empty directory is rejected.
+                await assert.rejects(initService.init(args), { code: "PROJECT_NOT_EMPTY" });
+
+                // Under fullAccess, initialization proceeds directly without confirmation.
+                fullAccess = true;
+                const direct = await initService.init({ directory: "second", cpn: "STM32C593RET6", name: "c593" });
+                assert.strictEqual(direct.initialized, true);
+                assert.strictEqual(direct.authorization.mode, "full");
+                assert.strictEqual(
+                    await fs.readFile(path.join(ws, "second", "generated/hal/mx_rcc.c"), "utf8"),
+                    fake.rcc
+                );
             }
         );
         await scenario(
-            "Keep standalone CubeMX2 creation and generation private while exit is unconfirmed",
+            "CubeMX2 query omits project (-p) for peripherals description and returns partial status",
             async () => {
-                for (const pending of [1, 2]) {
-                    const fake = fakeCubeMx2(root);
-                    const exit = Promise.withResolvers();
-                    const initialize = require("../src/mcp/projectBootstrap").projectInitializer({
-                        platform: "linux",
-                        cubemx2: {
-                            installation: async () => ({ version: "1.2.0", executable: fixture }),
-                            applicationBundle: async () => ({ version: "1.2.0" }),
-                            startBackend: async (...args) => {
-                                const backend = await fake.startBackend(...args);
-                                if (fake.started === pending)
-                                    return { ...backend, exit: exit.promise, close: async () => false };
-                                return backend;
-                            }
+                const ws = path.join(root, "desc-ws");
+                await fs.mkdir(ws);
+                const iocFile = path.join(ws, "c593.ioc2");
+                await fs.writeFile(iocFile, await fs.readFile(fixture, "utf8"));
+                const seen = [];
+                const baseFake = fakeCubeMx2(root);
+                const svc = new CubeMxService({
+                    platform: "linux",
+                    storage: { get: () => undefined, update: async () => {} },
+                    storageDir: path.join(root, "desc-storage"),
+                    stagingDir: path.join(root, "desc-staging"),
+                    config: () => ({ iocPath: iocFile, cubemx2Path: fixture }),
+                    roots: () => [ws],
+                    cubemx2: {
+                        installation: async () => ({ executable: fixture, version: "1.2.0" }),
+                        applicationBundle: async () => ({
+                            version: "1.2.0",
+                            backend: "b",
+                            node: "n",
+                            cli: "c",
+                            env: {}
+                        }),
+                        startBackend: async (bundle, opts) => {
+                            const backend = await baseFake.startBackend(bundle, opts);
+                            return {
+                                ...backend,
+                                async run(argv, runOpts) {
+                                    const cmd = argv.filter((a) => !a.startsWith("--")).join(" ");
+                                    seen.push({ cmd, hasProject: Boolean(runOpts?.project) });
+                                    if (cmd === "peripherals description") {
+                                        assert.strictEqual(
+                                            runOpts?.project,
+                                            undefined,
+                                            "peripherals description must not pass -p"
+                                        );
+                                        return {
+                                            peripheral: "USART1",
+                                            description: "Universal synchronous/asynchronous receiver transmitter"
+                                        };
+                                    }
+                                    return backend.run(argv, runOpts);
+                                }
+                            };
                         }
-                    });
-                    const directory = path.join(root, "pending-" + pending);
-                    const request = () =>
-                        initialize(
-                            { directory, cpn: "STM32C593RET6", name: "c593" },
-                            { EMBERPROBE_CUBEMX2_PATH: fixture },
-                            async () => true,
-                            {}
-                        );
-                    let temp;
-                    try {
-                        await assert.rejects(request(), (e) => {
-                            temp = e.details?.stagePath;
-                            return e.code === "CUBEMX2_EXIT_UNCONFIRMED" && !!temp;
-                        });
-                        assert.equal(await exists(directory), false);
-                        assert.equal(await exists(temp), true);
-                        if (pending === 2) assert.ok(fake.areas.length);
-                        for (const area of fake.areas) assert.equal(await exists(area), true);
-                        await assert.rejects(request(), { code: "CUBEMX_BUSY" });
-                    } finally {
-                        exit.resolve();
                     }
-                    await require("./helpers/wait").waitFor(
-                        () => !require("fs").existsSync(temp),
-                        "delayed backend exit did not release stage"
-                    );
-                    for (const area of fake.areas) assert.equal(await exists(area), false);
-                }
+                });
+                const q = await svc.query({
+                    operations: [
+                        { command: "peripherals description", args: { peripheral: "USART1", cpn: "STM32C593RET6" } },
+                        { command: "peripherals view", args: { peripheral: "NOPE" } }
+                    ]
+                });
+                assert.strictEqual(q.status, "partial");
+                assert.strictEqual(q.succeeded, 1);
+                assert.strictEqual(q.failed, 1);
+                assert.deepStrictEqual(q.failedIndices, [1]);
+                assert.strictEqual(q.results[0].ok, true);
+                assert.strictEqual(q.results[1].ok, false);
+                assert.strictEqual(seen.find((item) => item.cmd === "peripherals description")?.hasProject, false);
+                assert.strictEqual(seen.find((item) => item.cmd === "peripherals view")?.hasProject, true);
+                const commands = await svc.inspect({ mode: "commands" });
+                assert.strictEqual(commands.generator, "cubemx2");
+                assert.strictEqual(
+                    commands.query.find((c) => c.command === "peripherals description")?.usesProject,
+                    false
+                );
             }
         );
         const workspace = path.join(root, "workspace");

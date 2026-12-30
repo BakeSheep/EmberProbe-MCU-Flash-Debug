@@ -74,11 +74,17 @@ function makePlan(overrides = {}) {
             );
             const usb = { backendId: "usb-backend", transportKind: "usb", target: "chip", probe: "probe.cfg" };
             assert.throws(() => grants.authorize(makePlan({ connection: usb })), { code: "PROBE_IDENTITY_UNVERIFIED" });
-            assert.deepStrictEqual(
-                grants.authorize(makePlan({ connection: { ...usb, attachmentId: "this-attachment" } })).response
-                    .choices,
-                ["once"]
-            );
+            const attachedUsbPlan = makePlan({ connection: { ...usb, attachmentId: "this-attachment" } });
+            assert.deepStrictEqual(grants.authorize(attachedUsbPlan), {
+                authorized: true,
+                mode: "full",
+                remember: false
+            });
+            assert.throws(() => grants.authorize(attachedUsbPlan, { remember: true }), {
+                code: "WRITE_CONFIRMATION_INVALID"
+            });
+            const nonFullGrants = new WriteAuthorization(storage, { fullAccess: () => false });
+            assert.deepStrictEqual(nonFullGrants.authorize(attachedUsbPlan).response.choices, ["once"]);
             const request = grants.authorize(target).response;
             assert.deepStrictEqual(request.choices, ["once"]);
             assert.deepStrictEqual(request.connection, target.connection);

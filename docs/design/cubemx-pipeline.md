@@ -77,8 +77,8 @@ Agent 展示工程和变更计划，等待用户明确答复后提交绑定计�
 | 查看芯片、外设、引脚与导出设置 | `cubemx_inspect` |
 | 运行只读 CubeMX2 查询 | `cubemx_query` |
 | 在暂存副本准备配置变更 | `cubemx_prepare`（`operations`） |
-| 按确认计划生成 | `cubemx_start` / `cubemx_execute`（`candidateHash`） |
-| 检查一致性 | `cubemx_check` |
+| 按确认计划生成 | `cubemx_generate`（`candidateHash`，`wait: true/false`） |
+| 检查一致性 | `cubemx_inspect`（`mode: "quick_check"`） / `cubemx_operation`（`action: "deep_check"`） |
 
 操作示例为 `{ "command": "peripherals enable", "args": { "peripheral": "USART1", "mode": "Async" } }`。选项名不带短横线，标志以 `true` 表示。宿主负责提供工程路径与端口，拒绝调用方传入 `project-path`、`port` 和 `host`。`src/services/cubemx2Commands.js` 定义允许的外设、引脚、时钟、NVIC、DMA、EXTI、中间件、软件配置和构建目标操作，也允许相关的只读实用查询。创建或删除项目、安装包、启用中间件组件、`generate` 和 `save` 由宿主管理或留给应用界面。
 

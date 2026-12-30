@@ -87,7 +87,13 @@ const { buildMemoryElf, snapshot, memoryMap, h750Regions, f407Regions } = requir
     assert.strictEqual(result.flash.total, 144, "FLASH copy of ITCM and .data, without RAM-only readonly contents");
     assert.strictEqual(result.ram.total, 1664, "ITCM code, readonly RAM, .data, .bss, and reserved stack");
     assert.strictEqual(result.regions[2].used, 1792, "span includes the gap before heap/stack");
+    assert.strictEqual(result.regions[2].spanBytes, 1792);
     assert.strictEqual(result.regions[2].sectionBytes, 1568);
+    assert.strictEqual(result.regions[2].allocatedBytes, 1568);
+    assert.strictEqual(result.regions[2].reservedBytes, 1536);
+    assert.strictEqual(result.regions[2].unallocatedGapBytes, 224);
+    assert.ok(result.regions[2].allocatedPercent < result.regions[2].spanPercent);
+    assert.strictEqual(result.regions[2].percent, result.regions[2].allocatedPercent);
     assert.strictEqual(result.regions[4].used, 64);
     assert.strictEqual(topSymbols(data, 1)[0].displayName, "ns::fn");
     assert.strictEqual(topSymbols(data, 1000).length, 2);
@@ -111,6 +117,10 @@ const { buildMemoryElf, snapshot, memoryMap, h750Regions, f407Regions } = requir
     assert.strictEqual(overflow.regions[0].percent, 200);
     const overlap = analyzeMemory(data, [...h750Regions, { name: "ALIAS", origin: 0, capacity: 1024 }]);
     assert.strictEqual(overlap.regions[4].used, null);
+    assert.strictEqual(overlap.regions[4].allocatedBytes, null);
+    assert.strictEqual(overlap.regions[4].allocatedPercent, null);
+    assert.strictEqual(overlap.regions[4].spanBytes, null);
+    assert.strictEqual(overlap.regions[4].spanPercent, null);
     assert.ok(overlap.diagnostics.some((d) => d.code === "MEMORY_REGION_AMBIGUOUS"));
     await scenario("Classify known region names automatically and report unknown names", () => {
         const custom = analyzeMemory(

@@ -1,0 +1,314 @@
+"use strict";
+const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
+const { MIN_FREQUENCY_HZ, XRDAP_MAX_FREQUENCY_HZ } = require("../../samplingFrequency");
+const {
+    str,
+    int,
+    bool,
+    panelId,
+    strings,
+    object,
+    confirmation,
+    variables,
+    toSpecs,
+    timestamp,
+    MAX_SAMPLE_MS,
+    INLINE_CSV_MAX,
+    sampleTooLong,
+    csvOutputPath
+} = require("./common");
+
+function csvResult(value, args = {}, context) {
+    if (!value || typeof value !== "object" || typeof value.csv !== "string") return value;
+    const { csv, ...metadata } = value;
+    const bytes = Buffer.byteLength(csv, "utf8");
+    if (args.outputPath !== undefined) {
+        const output = csvOutputPath(context, args.outputPath);
+        fs.mkdirSync(path.dirname(output), { recursive: true });
+        // Older hosts return a CSV string. Publish atomically without following a final symlink.
+        const part = output + "." + crypto.randomUUID() + ".part";
+        try {
+            fs.writeFileSync(part, csv, { flag: "wx", mode: 0o600 });
+            csvOutputPath(context, args.outputPath);
+            fs.renameSync(part, output);
+        } finally {
+            fs.rmSync(part, { force: true });
+        }
+        return { ...metadata, output, bytes };
+    }
+    if (bytes <= INLINE_CSV_MAX) return value;
+    return {
+        ...metadata,
+        csvOmitted: true,
+        bytes,
+        nextStep:
+            "The CSV is too large to return inline. Call chart_export_csv again with outputPath (a workspace-relative file), or narrow variables or the time range."
+    };
+}
+
+const VARIABLE_TOOLS = [
+    {
+        name: "variables_list",
+        title: "Search symbols or layout",
+        toolset: "core",
+        description: "Search ELF symbols by query/userOnly, or pass symbol to page its DWARF members.",
+        methods: ["variables.list", "variables.describe"],
+        inputSchema: object({
+            symbol: str("", { minLength: 1, maxLength: 512 }),
+            userOnly: bool(),
+            query: str("", { maxLength: 256 }),
+            start: int("", 0, 10000000),
+            count: int("", 1, 200)
+        }),
+        resolveMethod: (args) => (args?.symbol ? "variables.describe" : "variables.list"),
+        request: (args) => {
+            if (args.symbol) {
+                return {
+                    method: "variables.describe",
+                    params: {
+                        name: args.symbol,
+                        ...(args.start !== undefined ? { start: args.start } : {}),
+                        ...(args.count !== undefined ? { count: args.count } : {})
+                    }
+                };
+            }
+            const { symbol: _symbol, ...rest } = args;
+            return { method: "variables.list", params: rest };
+        }
+    },
+    {
+        name: "variables_read",
+        title: "Read or sample variables",
+        toolset: "core",
+        description: "Read ELF/DWARF variables once (default) or pass count>=2 for bounded sampling (≤25 min).",
+        methods: ["variables.read", "variables.sample"],
+        hardware: true,
+        cancellable: (args) => (args?.count ?? 1) >= 2,
+        inputSchema: object(
+            {
+                variables,
+                count: int("", 1, 1000),
+                intervalMs: int("", 5, 60000),
+                summaryOnly: bool()
+            },
+            ["variables"]
+        ),
+        resolveMethod: (args) => ((args?.count ?? 1) >= 2 ? "variables.sample" : "variables.read"),
+        request: (args) => {
+            const count = args.count ?? 1;
+            if (count >= 2) {
+                const intervalMs = args.intervalMs ?? 200;
+                if (count * intervalMs > MAX_SAMPLE_MS) throw sampleTooLong(count, intervalMs);
+                return {
+                    method: "variables.sample",
+                    params: {
+                        variables: toSpecs(args.variables),
+                        count,
+                        intervalMs,
+                        ...(args.summaryOnly ? { summaryOnly: true } : {})
+                    },
+                    timeoutMs: Math.min(2147483647, count * intervalMs + 30000)
+                };
+            }
+            return { method: "variables.read", params: { variables: toSpecs(args.variables) } };
+        }
+    },
+    {
+        name: "variables_write",
+        title: "Write variables",
+        toolset: "core",
+        description: "Write scalar RAM variables/paths with readback (64-bit ints as strings).",
+        methods: ["variables.write"],
+        confirm: true,
+        destructive: true,
+        hardware: true,
+        inputSchema: object(
+            {
+                values: {
+                    type: "array",
+                    minItems: 1,
+                    maxItems: 64,
+                    items: object({ name: str(), value: { type: ["string", "number", "boolean"] } }, ["name", "value"])
+                },
+                ...confirmation
+            },
+            ["values"]
+        ),
+        resolveMethod: () => "variables.write",
+        request: (args) => ({ method: "variables.write", params: { values: args.values } })
+    },
+    {
+        name: "watch_update",
+        title: "Update watch list",
+        toolset: "core",
+        description: "Add or remove variables in sidebar, chart, or both.",
+        methods: ["watch.add", "watch.remove"],
+        mutates: true,
+        inputSchema: object(
+            {
+                action: str("", { enum: ["add", "remove"] }),
+                variables: strings("", { minItems: 1, maxItems: 64 }),
+                types: { type: "object", additionalProperties: { type: "string" } },
+                destination: str("", { enum: ["sidebar", "chart", "both"], default: "sidebar" }),
+                panelId
+            },
+            ["action", "variables"]
+        ),
+        resolveMethod: (args) => (args?.action === "remove" ? "watch.remove" : "watch.add"),
+        request: (args) => {
+            const { action, types, ...rest } = args;
+            if (action === "remove") {
+                return { method: "watch.remove", params: { ...rest, destination: rest.destination || "sidebar" } };
+            }
+            return {
+                method: "watch.add",
+                params: { ...rest, types: types || {}, destination: rest.destination || "sidebar" }
+            };
+        }
+    },
+    {
+        name: "sampling_control",
+        title: "Control live sampling",
+        toolset: "core",
+        description:
+            "Start, stop or configure persistent live sampling (rate, unlimited, pointerExpandedOnly, SWD clock).",
+        methods: ["sampling.start", "sampling.stop", "sampling.configure"],
+        mutates: true,
+        hardware: true,
+        inputSchema: object(
+            {
+                action: str("", { enum: ["start", "stop", "configure"] }),
+                intervalMs: { type: "number", minimum: 1000 / XRDAP_MAX_FREQUENCY_HZ, maximum: 10000 },
+                frequencyHz: { type: "number", minimum: MIN_FREQUENCY_HZ, maximum: XRDAP_MAX_FREQUENCY_HZ },
+                unlimited: bool(),
+                pointerExpandedOnly: bool(),
+                clock: object({ adaptive: bool(), speedKhz: int("", 1000, 50000, { multipleOf: 1000 }) }, ["adaptive"])
+            },
+            ["action"]
+        ),
+        resolveMethod: (args) => `sampling.${args?.action || "status"}`,
+        request: (args) => {
+            if (args.action === "configure") {
+                const { action: _action, intervalMs: _intervalMs, ...params } = args;
+                if (!Object.keys(params).length) {
+                    throw Object.assign(new Error("Provide at least one sampling setting to configure"), {
+                        code: "INVALID_PARAMS"
+                    });
+                }
+                return { method: "sampling.configure", params };
+            }
+            return {
+                method: `sampling.${args.action}`,
+                params: args.action === "start" && args.intervalMs !== undefined ? { intervalMs: args.intervalMs } : {}
+            };
+        }
+    },
+    {
+        name: "chart_history_query",
+        title: "Query chart history or FFT",
+        toolset: "core",
+        description:
+            "Read archived chart data without hardware access: mode raw, summary, or fft. Continue pages with cursor + panelId.",
+        methods: ["chart.history.query", "chart.fft"],
+        cancellable: true,
+        inputSchema: {
+            ...object({
+                mode: str("", { enum: ["raw", "summary", "fft"], default: "raw" }),
+                panelId,
+                variables: strings("", { minItems: 1, maxItems: 16, uniqueItems: true }),
+                lastSeconds: { type: "number", exclusiveMinimum: 0 },
+                from: { type: ["number", "string"] },
+                to: { type: ["number", "string"] },
+                maxPoints: int("", 1, 1000, { default: 200 }),
+                cursor: str("", { minLength: 1 })
+            }),
+            oneOf: [{ required: ["variables"] }, { required: ["cursor"] }]
+        },
+        resolveMethod: (args) => (args?.mode === "fft" ? "chart.fft" : "chart.history.query"),
+        request: (args) => {
+            const { mode = "raw", ...rest } = args;
+            if (mode === "fft") {
+                const to = timestamp(args.to, "to") ?? Date.now();
+                let from = timestamp(args.from, "from");
+                if (args.lastSeconds !== undefined) {
+                    if (from !== undefined)
+                        throw Object.assign(new Error("lastSeconds cannot be combined with from"), {
+                            code: "INVALID_CSV_RANGE"
+                        });
+                    from = to - args.lastSeconds * 1000;
+                }
+                if (from === undefined)
+                    throw Object.assign(new Error("FFT mode requires from/to or lastSeconds"), {
+                        code: "INVALID_PARAMS"
+                    });
+                return {
+                    method: "chart.fft",
+                    params: {
+                        ...(args.panelId !== undefined ? { panelId: args.panelId } : {}),
+                        variables: args.variables,
+                        from,
+                        to
+                    }
+                };
+            }
+            return {
+                method: "chart.history.query",
+                params: { ...rest, ...(mode === "summary" ? { summaryOnly: true } : {}) }
+            };
+        }
+    },
+    {
+        name: "chart_export_csv",
+        title: "Export chart CSV",
+        toolset: "core",
+        description: "Export chart archive as UTC CSV to workspace-relative outputPath, or inline if ≤32 KiB.",
+        methods: ["variables.exportCsv"],
+        mutates: true,
+        inputSchema: object({
+            variables: strings(),
+            lastSeconds: { type: "number", exclusiveMinimum: 0 },
+            from: { type: ["string", "number"] },
+            to: { type: ["string", "number"] },
+            panelId,
+            outputPath: str("", { minLength: 1 })
+        }),
+        resolveMethod: () => "variables.exportCsv",
+        request: (args, context) => {
+            if (args.outputPath !== undefined) csvOutputPath(context, args.outputPath);
+            const to = timestamp(args.to, "to") ?? Date.now();
+            let from = timestamp(args.from, "from");
+            if (args.lastSeconds !== undefined) {
+                if (from !== undefined)
+                    throw Object.assign(new Error("lastSeconds cannot be combined with from"), {
+                        code: "INVALID_CSV_RANGE"
+                    });
+                from = to - args.lastSeconds * 1000;
+            }
+            /** @type {Record<string, any>} */
+            const params = {
+                variables: args.variables || [],
+                to,
+                ...(args.outputPath !== undefined ? { outputPath: args.outputPath } : { boundedInline: true })
+            };
+            if (from !== undefined) params.from = from;
+            if (args.panelId !== undefined) params.panelId = args.panelId;
+            return { method: "variables.exportCsv", params };
+        },
+        result: csvResult
+    },
+    {
+        name: "chart_history_clear",
+        title: "Clear chart history",
+        toolset: "core",
+        description: "Clear archived history for an explicit panelId; sampling continues.",
+        methods: ["chart.history.clear"],
+        destructive: true,
+        inputSchema: object({ panelId }, ["panelId"]),
+        resolveMethod: () => "chart.history.clear",
+        request: (args) => ({ method: "chart.history.clear", params: args })
+    }
+];
+
+module.exports = { VARIABLE_TOOLS, csvResult };

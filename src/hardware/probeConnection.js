@@ -200,6 +200,27 @@ function canRememberWrite(connection = {}) {
     return !connection?.anonymous && !connection?.selectionIdentity?.anonymous;
 }
 
+function hasVerifiedTargetIdentity(targetIdentity) {
+    if (!targetIdentity || typeof targetIdentity !== "object") return false;
+    return ["cpuid", "idcode", "uid"].some((field) => {
+        const value = typeof targetIdentity[field] === "string" ? targetIdentity[field].trim() : "";
+        return value.length > 0 && /^[0-9a-fA-F]+$/.test(value) && !/^0+$/.test(value);
+    });
+}
+
+// Single-connection verification for fullAccess: allows non-anonymous probes as well as a uniquely verified
+// serial-less USB attachment (complete USB inventory attachmentId) or a connection with a verified non-zero
+// target chip identity. Never allows writing 24-hour persistent grants (see canRememberWrite).
+/** @param {any} [connection] */
+function canExecuteOnVerifiedConnection(connection = {}) {
+    if (!connection || typeof connection !== "object") return false;
+    if (canRememberWrite(connection)) return true;
+    const identity = connection.selectionIdentity || connection;
+    const isUsb = identity?.kind === "usb" || identity?.transportKind === "usb" || connection.transportKind === "usb";
+    if (isUsb && Boolean(identity?.attachmentId || connection.attachmentId)) return true;
+    return hasVerifiedTargetIdentity(connection.targetIdentity || identity?.targetIdentity);
+}
+
 function connectionIdentity(config = {}) {
     const openocdFlashPreset = normalizeOpenOcdFlashPreset(config.openocdFlashPreset);
     return {
@@ -467,6 +488,8 @@ module.exports = {
     resolvedConnectionIdentity,
     assertWriteIdentity,
     canRememberWrite,
+    hasVerifiedTargetIdentity,
+    canExecuteOnVerifiedConnection,
     trustedSerial,
     resolveProbeConnection
 };

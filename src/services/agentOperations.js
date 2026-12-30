@@ -105,39 +105,47 @@ class AgentOperations {
                 throw Object.assign(new Error("Build needs one trusted workspace folder"), {
                     code: "BUILD_WORKSPACE_REQUIRED"
                 });
-            const elfPath = this.host._configurationStore.snapshot().elf || "";
+            let elfPath = this.host._configurationStore.snapshot().elf || "";
             if (elfPath) {
-                const expected = workspaceOutputPath(root, path.relative(root, elfPath), "elf");
-                if (fs.existsSync(expected) && fs.realpathSync(expected) !== expected)
-                    throw Object.assign(new Error("Select a project ELF"), { code: "PATH_OUTSIDE_WORKSPACE" });
+                if (fs.existsSync(elfPath)) {
+                    const expected = workspaceOutputPath(root, path.relative(root, elfPath), "elf");
+                    if (fs.existsSync(expected) && fs.realpathSync(expected) !== expected)
+                        throw Object.assign(new Error("Select a project ELF"), { code: "PATH_OUTSIDE_WORKSPACE" });
+                } else {
+                    // A stale/deleted ELF from a previous clean must not block rebuilding the project.
+                    elfPath = "";
+                }
             }
             return { root, elfPath };
         };
         const initial = project();
         const folder = projectFolder(initial.root);
-        const approve = this.host._t("agent.buildApprove");
-        const answer = await window.showWarningMessage(
-            this.host._t("agent.buildPrompt"),
-            {
-                modal: true,
-                detail: preset
-                    ? initial.root + "\ncmake --preset " + preset + "\ncmake --build --preset " + preset
-                    : initial.root
-            },
-            approve
-        );
-        if (!approve || answer !== approve || context?.aborted)
-            throw Object.assign(new Error("Build cancelled"), { code: "BUILD_CANCELLED" });
+        const fullAllowed = Boolean(this.host._agentPermissions?.isAllowed?.());
+        if (!fullAllowed) {
+            const approve = this.host._t("agent.buildApprove");
+            const answer = await window.showWarningMessage(
+                this.host._t("agent.buildPrompt"),
+                {
+                    modal: true,
+                    detail: preset
+                        ? initial.root + "\ncmake --preset " + preset + "\ncmake --build --preset " + preset
+                        : initial.root
+                },
+                approve
+            );
+            if (!approve || answer !== approve || context?.aborted)
+                throw Object.assign(new Error("Build cancelled"), { code: "BUILD_CANCELLED" });
+        }
         const assertCurrent = () => {
             checkSelection?.();
             if (context?.aborted) throw Object.assign(new Error("Build cancelled"), { code: "BUILD_CANCELLED" });
             projectFolder(initial.root, folder);
             const current = project();
-            if (initial.root !== current.root || initial.elfPath !== current.elfPath)
+            if (initial.root !== current.root)
                 throw Object.assign(new Error("Project changed"), { code: "CONTEXT_STALE" });
         };
         assertCurrent();
-        return runPreFlashBuild({
+        const built = await runPreFlashBuild({
             host: this.host,
             vscode: this._vscode,
             elfPath: initial.elfPath,
@@ -145,6 +153,30 @@ class AgentOperations {
             preset,
             assertCurrent
         });
+        // Synchronously settle ELF index refresh after build so immediate workspace_status/flash_program sees new ELF.
+        try {
+            this.host._elfService?.invalidate?.();
+            if (typeof this.host._elfView?.refreshBindings === "function") {
+                await this.host._elfView.refreshBindings();
+            } else if (typeof this.host._elfService?.load === "function") {
+                await this.host._elfService.load();
+            }
+        } catch {
+            /* Missing or unselected ELF after build is reported via elfCandidates / stateVersion. */
+        }
+        let elfCandidates;
+        try {
+            const discovered = await this.discoverProject();
+            if (Array.isArray(discovered?.elfFiles)) {
+                elfCandidates = discovered.elfFiles.slice(0, 16);
+            }
+        } catch {
+            elfCandidates = undefined;
+        }
+        return {
+            ...built,
+            ...(elfCandidates ? { elfCandidates } : {})
+        };
     }
     async discoverProject() {
         const activeBackend = this._router().activeBackend();
@@ -602,7 +634,7 @@ class AgentOperations {
     async _runSamples(params, count, intervalMs, syncStatus, context = null) {
         const layoutErrors = new Map();
         await this.host._elfView.prepareLayouts(params.variables, { layoutErrors });
-        const { elfResult, plan, compositePlan, variableErrors } = agentPlans.readPlan(
+        const { elfResult, plan, compositePlan, variableErrors, failedIndices } = agentPlans.readPlan(
             params,
             () => this.host.readElfSymbols(),
             layoutErrors
@@ -690,6 +722,7 @@ class AgentOperations {
                     offAbort?.();
                     this._sampleRuns.delete(run);
                 }
+                const requestedCount = Array.isArray(params.variables) ? params.variables.length : 0;
                 return {
                     source,
                     elf: elfResult.elf,
@@ -697,7 +730,16 @@ class AgentOperations {
                     ...(summary
                         ? { summary: Object.fromEntries(summary), completedSamples: completed, lastTimestamp }
                         : { samples: result }),
-                    ...(variableErrors.length ? { partial: true, variableErrors } : {})
+                    ...(variableErrors.length
+                        ? {
+                              status: "partial",
+                              partial: true,
+                              succeeded: Math.max(0, requestedCount - variableErrors.length),
+                              failed: variableErrors.length,
+                              failedIndices,
+                              variableErrors
+                          }
+                        : {})
                 };
             },
             { syncStatus, total: count, allowPausedDebugRead: true, elf: elfResult.elf }
@@ -1014,7 +1056,16 @@ class AgentOperations {
             firmwareConsistency: result.firmwareConsistency,
             ...(result.warnings ? { warnings: result.warnings } : {}),
             ...result.samples[0],
-            ...(result.variableErrors ? { partial: true, variableErrors: result.variableErrors } : {})
+            ...(result.variableErrors
+                ? {
+                      status: result.status,
+                      partial: true,
+                      succeeded: result.succeeded,
+                      failed: result.failed,
+                      failedIndices: result.failedIndices,
+                      variableErrors: result.variableErrors
+                  }
+                : {})
         };
     }
     async sampleVariables(params, _syncStatus = true, context = null) {

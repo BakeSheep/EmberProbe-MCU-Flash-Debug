@@ -718,6 +718,27 @@ function createVscodeShim(options = {}) {
         async saveAll(includeUntitled = false) {
             return !!rpc && (await rpc.request("ui.saveAll", { includeUntitled })) === true;
         },
+        async saveWorkspaceDocuments(root) {
+            if (!rpc) return false;
+            const targetRoot = root || workspaceFolders[0]?.uri?.fsPath || "";
+            try {
+                return (
+                    (await rpc.request("ui.saveWorkspaceDocuments", { root: targetRoot, includeUntitled: false })) ===
+                    true
+                );
+            } catch (error) {
+                if (
+                    error?.code === "METHOD_NOT_FOUND" ||
+                    /unknown method|not supported/i.test(String(error?.message || ""))
+                ) {
+                    return (
+                        (await rpc.request("ui.saveAll", { includeUntitled: false, workspaceRoot: targetRoot })) ===
+                        true
+                    );
+                }
+                throw error;
+            }
+        },
         async buildBeforeFlash(elfPath) {
             if (!isTrusted || !rpc) throw new Error("A trusted CLion project is required");
             return require("./cmake-build").buildBeforeFlash(rpc, workspaceFolders[0]?.uri.fsPath, elfPath);

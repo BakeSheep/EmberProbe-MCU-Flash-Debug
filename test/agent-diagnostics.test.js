@@ -261,7 +261,9 @@ function unpatchDescriptor() {
 
         const inactive = Object.assign(new Error("no session"), { code: "DEBUG_SESSION_NOT_ACTIVE" });
         const mcpView = diagnosticForError(inactive, { operation: "debug.control" });
-        assert.deepStrictEqual(mcpView.error.suggestedActions, ["使用 debug_start 启动调试后重试。"]);
+        assert.deepStrictEqual(mcpView.error.suggestedActions, [
+            "使用 debug_control（action: start/attach） 启动调试后重试。"
+        ]);
         assert.deepStrictEqual(mcpView.error.actions, [{ method: "debug.start" }]);
         const timeoutView = diagnosticForError(timeoutError, {
             operation: "config.set",
@@ -288,11 +290,97 @@ function unpatchDescriptor() {
             "FLASH_CONFIRMATION_REQUIRED",
             "PROBE_RS_NOT_INSTALLED",
             "XRDAP_UNSUPPORTED_PLAN",
-            "RTT_XRDAP_UNSUPPORTED"
+            "RTT_XRDAP_UNSUPPORTED",
+            "CONTEXT_STALE",
+            "PROBE_TARGET_MISMATCH",
+            "PROJECT_NOT_EMPTY",
+            "PROJECT_TOOL_REQUIRED",
+            "flash.buildFailed",
+            "CUBEMX2_COMMAND_FAILED",
+            "CUBEMX2_OPERATION_INVALID",
+            "SVD_CANDIDATE_AMBIGUOUS",
+            "SVD_LICENSE_REQUIRED",
+            "RTT_WAIT_LIMIT_EXCEEDED"
         ]) {
             const diag = diagnosticForError({ code });
             assert.notStrictEqual(diag.error.category, "unknown", `${code} must have a known diagnostic category`);
         }
+        const flashConfirm = diagnosticForError({ code: "FLASH_CONFIRMATION_REQUIRED" });
+        assert.ok(
+            !flashConfirm.error.likelyCause.includes("probe-rs"),
+            "FLASH_CONFIRMATION_REQUIRED must be backend-agnostic"
+        );
+        assert.ok(flashConfirm.error.suggestedActions.some((text) => text.includes("debug_control（action: attach）")));
+
+        // PROBE_TARGET_MISMATCH classifies all-zero sleep/fault readings differently from real chip changes
+        const sleepMismatch = diagnosticForError({
+            code: "PROBE_TARGET_MISMATCH",
+            details: {
+                field: "idcode",
+                expected: { cpuid: "410FC241", idcode: "10076413", uid: "00112233445566778899AABB" },
+                observed: { cpuid: "410FC241", idcode: "00000000", uid: "000000000000000000000000" }
+            }
+        });
+        assert.strictEqual(sleepMismatch.error.details.mismatchKind, "suspected_sleep_or_bus_fault");
+        assert.strictEqual(sleepMismatch.error.category, "target_connection");
+        assert.strictEqual(sleepMismatch.error.retryable, true);
+        assert.ok(sleepMismatch.error.likelyCause.includes("低功耗"));
+
+        const boardSwap = diagnosticForError({
+            code: "PROBE_TARGET_MISMATCH",
+            details: {
+                field: "uid",
+                expected: { cpuid: "410FC241", idcode: "10076413", uid: "00112233445566778899AABB" },
+                observed: { cpuid: "410FC241", idcode: "10076413", uid: "AABBCCDDEEFF001122334455" }
+            }
+        });
+        assert.strictEqual(boardSwap.error.details.mismatchKind, "different_chip");
+        assert.strictEqual(boardSwap.error.category, "user_decision");
+        assert.strictEqual(boardSwap.error.retryable, false);
+        assert.ok(boardSwap.error.suggestedActions.some((text) => text.includes("rebindTarget: true")));
+
+        // Automated coverage gate: every service/hardware error code under src/ must resolve to a non-unknown category.
+        await scenario("All non-webview src/ error codes have explicit diagnostics", () => {
+            const srcRoot = path.join(__dirname, "..", "src");
+            const walk = (dir) => {
+                let out = [];
+                for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+                    const full = path.join(dir, item.name);
+                    if (item.isDirectory()) {
+                        if (full !== path.join(srcRoot, "webview")) out = out.concat(walk(full));
+                    } else if (item.name.endsWith(".js")) out.push(full);
+                }
+                return out;
+            };
+            const patterns = [
+                /code:\s*"([A-Za-z][A-Za-z0-9_.-]+)"/g,
+                /failure\(\s*"([A-Za-z][A-Za-z0-9_.-]+)"/g,
+                /backendError\(\s*"([A-Za-z][A-Za-z0-9_.-]+)"/g,
+                /connectionError\(\s*"([A-Za-z][A-Za-z0-9_.-]+)"/g,
+                /createBuildError\(\s*"([A-Za-z][A-Za-z0-9_.-]+)"/g
+            ];
+            const nonErrors = new Set(["OK", "size", "backend_exited"]);
+            const missing = [];
+            for (const file of walk(srcRoot)) {
+                const text = fs.readFileSync(file, "utf8");
+                for (const re of patterns) {
+                    let match;
+                    while ((match = re.exec(text))) {
+                        const code = match[1];
+                        if (nonErrors.has(code)) continue;
+                        if (diagnosticForError({ code }).error.category === "unknown") {
+                            missing.push(`${code} (${path.relative(srcRoot, file)})`);
+                        }
+                    }
+                }
+            }
+            assert.deepStrictEqual(
+                [...new Set(missing)],
+                [],
+                "Every service error code must be categorized in DIAGNOSTICS"
+            );
+        });
+
         const forbidden = diagnosticForError({ code: "CONFIG_KEY_FORBIDDEN" });
         assert.ok(forbidden.error.likelyCause.includes("probeRsChip"));
         assert.ok(!forbidden.error.likelyCause.includes("openocdPath"));

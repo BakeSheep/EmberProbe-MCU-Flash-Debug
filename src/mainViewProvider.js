@@ -198,6 +198,7 @@ class MainViewProvider {
         this._writeAuthorization = services.writeAuthorization;
         this._rttInputAuthorization = services.rttInputAuthorization;
         this._agentPermissions = services.agentPermissions;
+        this._agentAuthorizationPolicy = services.agentAuthorizationPolicy;
         this._peripheralWriteAuthorization = services.peripheralWriteAuthorization;
         this._flashAuthorization = services.flashAuthorization;
         this._firmwareRecord = services.firmwareRecord;

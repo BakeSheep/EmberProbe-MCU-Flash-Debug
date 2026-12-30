@@ -9,7 +9,7 @@ const COMPAT_LAYERS = Object.freeze([
         id: "mcp-inline-csv-host",
         purpose: "Publish CSV returned inline by older Bridge hosts that do not handle outputPath",
         removeIn: "1.1.0",
-        sites: [{ file: "src/mcp/tools.js", marker: "function csvResult(" }]
+        sites: [{ file: "src/mcp/tools/variables.js", marker: "function csvResult(" }]
     },
     {
         id: "probe-rs-legacy-passive-request-names",

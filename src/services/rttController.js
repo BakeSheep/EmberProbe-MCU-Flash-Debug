@@ -133,7 +133,19 @@ class RttController {
         this._metricsBusy = false;
         this._rates = new Map();
         this._fallbackRouter = null;
+        this._dataListeners = new Set();
+        this._statusListeners = new Set();
         this.targetTelemetry = { available: false, reason: "RTT_NOT_RUNNING", sampledAt: null, channels: [] };
+    }
+
+    subscribeData(listener) {
+        this._dataListeners.add(listener);
+        return () => this._dataListeners.delete(listener);
+    }
+
+    subscribeStatus(listener) {
+        this._statusListeners.add(listener);
+        return () => this._statusListeners.delete(listener);
     }
 
     _router() {
@@ -349,12 +361,21 @@ class RttController {
         if (backend) {
             const identity = backendConnectionIdentity(backend, options, { required: false });
             if (!identity) return { backend: backendId, anonymous: true };
+            const attachmentId = identity.attachmentId || options.selectionIdentity?.attachmentId || "";
+            const targetIdentity =
+                options.targetIdentity ||
+                (options.targetCheck?.checkId
+                    ? require("../chip/targetIdentity").observedTargetIdentity(options.targetCheck.checkId)
+                    : null);
             return {
                 backend: identity.backendId,
+                ...(identity.transportKind ? { transportKind: identity.transportKind } : {}),
                 ...(identity.probe ? { probe: identity.probe } : {}),
                 ...(identity.probeSerial ? { probeSerial: identity.probeSerial } : {}),
                 ...(identity.endpoint ? { endpoint: identity.endpoint } : {}),
                 ...(identity.deviceId ? { deviceId: identity.deviceId } : {}),
+                ...(attachmentId ? { attachmentId } : {}),
+                ...(targetIdentity ? { targetIdentity } : {}),
                 ...(identity.target ? { target: identity.target } : {}),
                 anonymous: identity.anonymous === true
             };
@@ -1406,6 +1427,13 @@ class RttController {
         } catch {
             /* A data consumer must not break the transport. */
         }
+        for (const listener of [...this._dataListeners]) {
+            try {
+                listener(channel);
+            } catch {
+                /* Listener errors must not break the transport. */
+            }
+        }
     }
 
     _defmtElf() {
@@ -1523,10 +1551,18 @@ class RttController {
     }
 
     _postStatus() {
+        const current = this.status();
         try {
-            this.onStatus(this.status());
+            this.onStatus(current);
         } catch {
             /* A status consumer must not break the controller. */
+        }
+        for (const listener of [...this._statusListeners]) {
+            try {
+                listener(current);
+            } catch {
+                /* Listener errors must not break the controller. */
+            }
         }
     }
 }
