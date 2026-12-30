@@ -690,6 +690,21 @@ const { writePlan } = require("../src/services/agentPlans");
                 assert.strictEqual(freshOpenOcd.transportCalls, 1);
                 assert.doesNotThrow(() => realServices.peripheralAccessService.assertCurrent(freshOpenOcd, true));
 
+                let current = true;
+                realServices.backendRegistry.register({
+                    id: "custom-bus",
+                    displayName: "Custom Bus",
+                    activationMode: "workspace-selected",
+                    transportKinds: ["tcp"],
+                    isConnectionCurrent: () => current,
+                    facets: {}
+                });
+                const checkPeripheral = () =>
+                    realServices.peripheralAccessService.assertCurrent({ options: { backendId: "custom-bus" } }, false);
+                checkPeripheral();
+                current = false;
+                throwsCode(checkPeripheral, "PROBE_CONFIGURATION_CHANGED");
+
                 realServices.probeConnectionService.dispose();
                 await realServices.chartHistory.dispose();
                 await realServices.samplingArchive.dispose();

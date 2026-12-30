@@ -228,6 +228,27 @@ async function checkReferenceFixture(buffer) {
         ).value,
         10
     );
+    await scenario("Only verified read-only storage can host a flash-backed reference member", () => {
+        const address = base + 512;
+        const fields = [
+            { name: "ref", type: 1, offset: 0 },
+            { name: "ptr", type: 2, offset: 4 }
+        ];
+        const layout = { root: 3, types: [...refs.types, pointer, { kind: "class", byteSize: 8, fields }] };
+        const symbol = { name: "box", address, size: 8, isComposite: true, runtimeLayout: layout };
+        const watches = normalizeWatchList(
+            ["box", "box.ref", "box.ptr.value"].map((name) => ({ name })),
+            [symbol]
+        );
+        const ram = { addr: base, size: 512, flags: 3, type: 1 };
+        const plan = (overrides) =>
+            filterRuntimeRamPlan(watches, [ram, { addr: address, size: 8, flags: 2, type: 1, ...overrides }]);
+        const { allowed, denied } = plan({});
+        assertColumn(allowed, "name", ["box", "box.ref"]);
+        assertColumn(denied, "name", ["box.ptr.value"]);
+        assert.deepStrictEqual(allowed[1].runtimeWriteRanges, [{ name: "", start: base, end: address }]);
+        for (const section of [{ flags: 6 }, { size: 4 }, { type: 8 }]) assert.equal(plan(section).allowed.length, 0);
+    });
     await scenario("Keep DWARF array dimensions and migrate saved flat reference indices", async () => {
         const { node, attr, typeAttr, base: integer, variable, fixture } = dwarfTree;
         const address = base + 1024;
@@ -285,7 +306,7 @@ async function checkReferenceFixture(buffer) {
         });
         assertFields(row, { name: "matrix[1]", isComposite: true });
     });
-    await scenario("Migrate old reference expansions without renaming real value fields", () => {
+    await scenario("Migrate old reference expansions without renaming real value fields", async () => {
         const types = [
             scalar,
             pointer,
@@ -312,6 +333,31 @@ async function checkReferenceFixture(buffer) {
             assert.strictEqual(watch?.name, expected, name);
         }
         assert.strictEqual(normalizeWatchList([{ name: "box.value" }], symbols)[0].name, "box.value");
+
+        const { WatchListStore } = require("../src/services/watchListStore");
+        const { loadProvider } = require("./helpers/load-provider");
+        let stored = ["ptr", "box"].map((root) => ({ name: root + ".value.value", type: "i32" }));
+        const store = new WatchListStore({
+            state: {
+                get: () => stored,
+                update: async (_, items) => {
+                    stored = items;
+                }
+            },
+            symbols: () => symbols,
+            normalize: (items, known, _, fromStorage) =>
+                normalizeWatchList(items, known, { migrateLegacyRuntimePaths: fromStorage }),
+            serialize: loadProvider().prototype._watchIdentities,
+            onChanged() {},
+            onError(error) {
+                throw error;
+            }
+        });
+        for (let pass = 0; pass < 2; pass++) {
+            await store.rebind(["sidebar"], symbols);
+            assertColumn(stored, "name", ["ptr.value", "box.value"]);
+            assertColumn(stored, "runtimePathVersion", [1, 1]);
+        }
     });
 
     await scenario("Keep STL pointer reference watches scalar for null and live pointers", async () => {

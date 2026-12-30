@@ -2,7 +2,7 @@
 const assert = require("assert");
 const { assertFields, rejectsCode } = require("./helpers/assertions");
 const { ManagedOpenOcdSession } = require("../src/liveWatch");
-const { PeripheralAccessService } = require("../src/services/peripheralAccessService");
+const { PeripheralAccessService, peripheralConfigurationKey } = require("../src/services/peripheralAccessService");
 const { SvdPeripheralService } = require("../src/services/svdPeripheralService");
 const { PeripheralWriteAuthorization } = require("../src/peripheralWriteAuthorization");
 const { FakeOpenOcdServer } = require("./helpers/fake-openocd-server");
@@ -109,6 +109,43 @@ async function fixture(state) {
 }
 
 (async () => {
+    await scenario("Peripheral read access does not imply write permission", async () => {
+        for (const mode of ["none", "running"]) {
+            const f = await fixture(mode);
+            try {
+                if (mode === "none") f.setSampling({ capabilities: { peripherals: true, write: false } });
+                else f.access.supportsRunningWrite = () => false;
+                assertFields(f.access.status(), { canRead: true, canWrite: false });
+                await rejectsCode(
+                    f.access.withAccess(() => assert.fail("write admitted"), true),
+                    "PERIPHERAL_ACCESS_UNSUPPORTED"
+                );
+                assert.equal(f.probes(), 0);
+            } finally {
+                await f.close();
+            }
+        }
+    });
+    await scenario("Changing a probe setting invalidates the peripheral generation", () => {
+        const key = (config) => peripheralConfigurationKey(config, "/ws", null);
+        const settings = {
+            probeRsChip: "STM32F407VG",
+            probeRsTargetDescription: "custom.yaml",
+            probeRsNativePath: "/tools/probe-rs",
+            "xrdap.spec": "serial:COM7",
+            "nearDap.port": "COM18",
+            "nearDap.mode": "wired",
+            "nearDap.peer": "E2826BF1714E",
+            "nearDap.peerSave": true,
+            "nearDap.wifiHost": "192.168.1.50:4441",
+            "nearDap.baudrate": 921600,
+            "nearDap.sleInterval": 12,
+            "nearDap.memoryAp": 1,
+            cmsisDapQuirk: "disable"
+        };
+        for (const [name, value] of Object.entries(settings))
+            assert.notDeepStrictEqual(key({ [name]: value }), key({}), name);
+    });
     await scenario("native read-only sessions cannot expose peripheral access", async () => {
         const f = await fixture("none");
         try {
@@ -118,6 +155,33 @@ async function fixture(state) {
             assert.equal(f.access.status().reason, "PERIPHERAL_ACCESS_UNSUPPORTED");
             assert.equal(f.access.status().nativeHelperRequired, true);
             assert.equal(f.probes(), 0);
+        } finally {
+            await f.close();
+        }
+    });
+    await scenario("Batch disjoint peripheral widths and isolate a single bus fault in the view", async () => {
+        const f = await fixture("none");
+        try {
+            f.fake.seed(base, [0x78, 0x56, 0x34, 0x12, 0xaa, 0, 0x34, 0x12]);
+            const targets = ["P.R", "P.B", "P.H"];
+            const transaction = f.session.peripheralTransaction.bind(f.session);
+            let calls = 0,
+                fault = false;
+            f.session.peripheralTransaction = async (request, timeout) => {
+                calls++;
+                if (fault && request.reads.some((r) => r.address === base + 4))
+                    throw Object.assign(new Error("bus fault"), { code: "NEARDAP_SWD_FAULT" });
+                return transaction(request, timeout);
+            };
+            const values = (result) => result.registers.map((r) => r.code || r.value);
+            assert.deepStrictEqual(values(await f.service.read({ targets })), ["0x12345678", "0xAA", "0x1234"]);
+            assert.equal(calls, 1);
+            fault = true;
+            assert.deepStrictEqual(values(await f.service.readForView(targets)), [
+                "0x12345678",
+                "NEARDAP_SWD_FAULT",
+                "0x1234"
+            ]);
         } finally {
             await f.close();
         }

@@ -127,6 +127,39 @@ withView(getModernWebviewContent({}, "en"), (view) => {
 
 (async () => {
     const provider = Object.create(loadProvider().prototype);
+    await scenario("Running write mismatch marks the card until success while halted mismatch raises a notice", () =>
+        withView(getModernWebviewContent({}, "en"), (view) => {
+            const symbol = symbols[0];
+            view.send({ type: "availableVariables", symbols: [symbol] });
+            view.send({ type: "liveStatus", running: true, canRead: true, canWrite: true });
+            view.document.querySelector(".av-write").click();
+            const input = view.document.querySelector(".write-input");
+            const dot = view.document.querySelector(".write-dot");
+            const notice = view.document.getElementById("noticeWrite");
+            const write = (value, result) => {
+                input.focus();
+                input.value = String(value);
+                input.dispatchEvent(new view.window.KeyboardEvent("keydown", { key: "Enter" }));
+                const { name, seq } = view.messages.findLast((m) => m.type === "writeVariable");
+                view.send({ type: "writeResult", name, seq, ...result });
+            };
+            const mismatch = (halted) => ({
+                ok: false,
+                key: halted ? "sb.writeVerifyFailedHalted" : "sb.writeVerifyFailedRunning",
+                diagnostic: {
+                    code: "WRITE_VERIFY_FAILED",
+                    details: { targetHaltedDuringWrite: halted, written: true, verified: false }
+                }
+            });
+            write(42, mismatch(false));
+            assert(notice.hidden && dot.classList.contains("err") && dot.title);
+            write(43, { ok: true, value: 43 });
+            assert(dot.classList.contains("ok") && !dot.classList.contains("err"));
+            assert.equal(dot.title, "");
+            write(44, mismatch(true));
+            assert(!notice.hidden && notice.querySelector(".notice--error"));
+        })
+    );
     await scenario("Preserve the original binding during workspace write-list normalization", async () => {
         const fixture = createProvider();
         try {

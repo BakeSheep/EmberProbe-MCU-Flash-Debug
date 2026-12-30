@@ -522,6 +522,69 @@ async function testAgentTemporaryXrDap() {
         }
     });
 
+    await scenario("A failed sample reports completed progress without replaying reads", async () => {
+        const { provider } = fixture();
+        const ops = provider._agentOps;
+        let reads = 0;
+        provider.readElfSymbols = () => ({
+            elf: {},
+            symbols: [{ name: "tick", address: 0x20000000, size: 4, watchType: "u32" }]
+        });
+        provider._elfView.prepareLayouts = async () => {};
+        provider._sampling.runtimeReadRanges = () => [];
+        provider._writes.firmwareConsistency = () => ({});
+        ops._waitInterval = async () => {};
+        const session = {
+            async readOnce() {
+                if (++reads === 3)
+                    throw Object.assign(new Error("timeout"), {
+                        code: "OPENOCD_RPC_TIMEOUT",
+                        details: { timeoutMs: 2000 }
+                    });
+                return [{ name: "tick", bytes: [reads, 0, 0, 0], t: reads * 100 }];
+            }
+        };
+        ops.withProbe = (handler) => handler({ session, source: "live-sampling", temporary: false });
+        const sample = ops.sampleVariables({ variables: ["tick"], count: 10, intervalMs: 5 });
+        await assert.rejects(sample, {
+            code: "OPENOCD_RPC_TIMEOUT",
+            details: {
+                completedSamples: 2,
+                requestedSamples: 10,
+                lastSampleTimestamp: 200,
+                timeoutMs: 2000,
+                intervalMs: 5,
+                source: "live-sampling"
+            }
+        });
+        assert.equal(reads, 3);
+        assert.equal(ops._sampleRuns.size, 0);
+    });
+
+    await scenario("Concurrent sample waits survive each other and only temporary reads wake early", async () => {
+        const ops = fixture().provider._agentOps;
+        const clock = new FakeClock();
+        ops.clock = clock;
+        const done = [];
+        const wait = (ms, temporary = false) => {
+            const run = { temporary };
+            ops._sampleRuns.add(run);
+            ops._waitInterval(ms, run).then(() => done.push(ms));
+            return run;
+        };
+        wait(40);
+        wait(5);
+        await clock.advance(5);
+        assert.deepStrictEqual(done, [5]);
+        const temporary = wait(60000, true);
+        ops._wakeReadDelays();
+        await clock.advance(0);
+        assert.deepStrictEqual(done, [5, 60000]);
+        assert.strictEqual(temporary.wake, null);
+        await clock.advance(35);
+        assert.deepStrictEqual(done, [5, 60000, 40]);
+    });
+
     await scenario("Stop a variables.sample running on a borrowed connection", async () => {
         const Provider = loadProvider({ debug: {}, workspace: {} });
         const host = Object.create(Provider.prototype);

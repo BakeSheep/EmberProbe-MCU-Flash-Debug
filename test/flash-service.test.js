@@ -32,6 +32,17 @@ const { createFixture, withService } = require("./helpers/service-fixture");
                 return { ok: true };
             }
         });
+        await scenario("Flash the selected bytes even if preparation rebuilds the ELF", async () => {
+            const original = fs.readFileSync(elf);
+            const download = new FlashService({
+                runOpenOcd: async (_, options) => {
+                    assert.deepStrictEqual(fs.readFileSync(elf), minimalElf("rebuilt"));
+                    return fs.promises.readFile(options.elf);
+                }
+            });
+            const prepare = async () => fs.promises.writeFile(elf, minimalElf("rebuilt"));
+            assert.deepStrictEqual(await download.download({}, { elf, prepare }), original);
+        });
         const progress = [];
         assert.deepStrictEqual(await flash.download({}, { elf }, (event) => progress.push(event)), { ok: true });
         assert.notStrictEqual(flashOptions.elf, elf);

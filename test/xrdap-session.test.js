@@ -1087,6 +1087,28 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
         "XRDAP keeps sampling when another consumer still receives data",
         testPartialFailureKeepsOtherConsumerSampling
     );
+    await scenario("XRDAP resumes with valid zero samples after one reconnect", async () => {
+        const { session, clock, frames, connects, statuses, errors } = createReadFailureHarness((starts) =>
+            starts === 1 ? 1 : 0
+        );
+        await session.start();
+        await clock.advance(1000);
+        const failed = session.stats();
+        assert(failed.xrdapFailedReads > 0 && failed.actualHz === 0);
+        assert(frames.length && frames.every((frame) => frame.samples[0].bytes === null));
+        await clock.advance(1000);
+        const recovered = session.stats();
+        assert(recovered.actualHz > 0 && recovered.xrdapFailedReads >= failed.xrdapFailedReads);
+        assert.equal(recovered.xrdapReadRecovery.state, "recovered");
+        assert.deepStrictEqual(connects, [4_000_000, 4_000_000]);
+        assert.deepStrictEqual(
+            statuses.map((s) => s.key),
+            ["live.xrdapReadRecovering", "sb.sampling"]
+        );
+        assert.equal(frames.at(-1).samples[0].bytes.readUInt32LE(), 0);
+        assert.deepStrictEqual(errors, []);
+        await session.stop();
+    });
     await scenario("XRDAP stops after one recovery attempt without data", testReadFailureRecoveryIsBounded);
     await scenario("XRDAP does not reconnect if stopped during the recovery read", testStopCancelsReadRecovery);
     await scenario(

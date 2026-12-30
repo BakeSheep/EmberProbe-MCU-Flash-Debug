@@ -45,6 +45,30 @@ scenario("compileXrDapPlan rejects unsupported sizes, alignment and ranges", () 
 });
 
 scenario("selectXrDapSessionConfig supplies settingsIdentity and writeConnectionIdentity", async () => {
+    await scenario("Reuse a bundled AP only until the target script changes", async () => {
+        let stamp = 1,
+            queries = 0;
+        const launch = { executable: "/bin/openocd", probePath: "/probe.cfg", targetPath: "/target.cfg" };
+        const helper = loadModule("src/xrdapControllerHelper.js", {
+            "./xrdapNative": { getXrDapNative: () => ({ available: true }) },
+            "./openocdScripts": { resolveOpenOcdLaunch: () => launch, buildOpenOcdConfigArgs: () => [] },
+            fs: { statSync: (file) => ({ mtimeMs: file === launch.targetPath ? stamp : 1, ctimeMs: 1, size: 42 }) }
+        });
+        const run = async () => ({ exitCode: 0, openocdTail: ["EP_XRDAP_AP=" + ++queries] });
+        const connection = {
+            probe: "cmsis-dap.cfg",
+            target: "t.cfg",
+            transport: "swd",
+            selectionIdentity: { kind: "usb", serial: "XRobot-XRDAP-packaged" }
+        };
+        const ap = async () => (await helper.prepareXrDapConnection(connection, null, run)).xrdapMemoryAp;
+        assert.equal(await ap(), 1);
+        assert.equal(await ap(), 1);
+        stamp++;
+        assert.equal(await ap(), 2);
+        assert.equal(queries, 2);
+    });
+
     let connCfg = {
         probe: "interface/cmsis-dap.cfg",
         target: "target/stm32h7x.cfg",

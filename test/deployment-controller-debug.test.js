@@ -172,6 +172,33 @@ function createMemoryStorage() {
             assert.deepStrictEqual(normalizeProfile(serializeProfile(original)), original);
         });
 
+        await scenario("Removing the implicit first profile must not redirect a flash", async () => {
+            const folder = path.join(tmp, "implicit");
+            fs.mkdirSync(folder);
+            const vscode = createFakeVscode(folder);
+            const controller = new DeploymentController(
+                {
+                    _context: { workspaceState: createMemoryStorage() },
+                    _commandContext: () => ({ folder: vscode.workspace.workspaceFolders[0] }),
+                    _t: (key) => key
+                },
+                { vscode }
+            );
+            try {
+                for (const id of ["initial", "replacement"]) {
+                    const profiles = [{ id, application: { file: "app.elf" } }];
+                    fs.writeFileSync(
+                        path.join(folder, "emberprobe.json"),
+                        JSON.stringify({ schemaVersion: 1, profiles })
+                    );
+                    assert.equal((await controller.getState()).activeProfileId, id === "initial" ? id : "");
+                }
+                await assert.rejects(controller.preflightForFlash({}), { i18nKey: "deployment.profileMissing" });
+            } finally {
+                controller.dispose();
+            }
+        });
+
         await scenario("Pending deployment and deleted profiles never fall back to another download", async () => {
             const ws = path.join(tmp, "ws-pending");
             fs.mkdirSync(ws);

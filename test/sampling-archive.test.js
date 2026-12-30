@@ -443,6 +443,35 @@ async function main() {
     await testLegacyCsv(temporaryRoot);
     await testSourceBoundary(temporaryRoot);
     await testHeaderBudget(temporaryRoot);
+    await scenario("A second clear during compaction retires both panels and preserves incoming samples", async () => {
+        const { compactSamplingArchive } = require("../src/services/samplingArchiveCompaction");
+        let passes = 0;
+        const history = new SamplingArchive({
+            rootDir: path.join(temporaryRoot, "overlapping-clears"),
+            compactArchive(request) {
+                if (++passes === 1) {
+                    history.clear("b");
+                    assert(history.append([{ name: "c", value: 7 }], 1002, "c"));
+                }
+                return compactSamplingArchive(request);
+            }
+        });
+        try {
+            for (const name of ["a", "b"]) history.append([{ name, value: 1 }], 1000, name);
+            await history.flush();
+            history.clear("a");
+            await history.reclaimCleared();
+            await history.flush();
+            assert.equal(passes, 2);
+            assert.deepStrictEqual(
+                ["a", "b", "c"].map((scope) => history.status(scope).rows),
+                [0, 0, 1]
+            );
+            assert.equal((await history.readCsv({ scope: "c" })).valueRows, 1);
+        } finally {
+            await history.dispose();
+        }
+    });
     await scenario("Reclaim full archive space without losing another panel's CSV or frozen history", () =>
         testReclaim(temporaryRoot)
     );

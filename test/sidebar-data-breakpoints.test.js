@@ -216,6 +216,59 @@ function serviceFixture() {
         assert.strictEqual(pauses, 0);
         assert.strictEqual(f.calls.length, 1);
     });
+    await scenario("Running menus wait for pause acknowledgement and stop querying on probe-rs", () =>
+        withView(getModernWebviewContent({}, "en"), async (view) => {
+            const status = {
+                type: "sidebarDataBreakpoints",
+                sessionId: "one",
+                epoch: 1,
+                available: true,
+                paused: false,
+                entries: []
+            };
+            view.send({ type: "sidebarWatchList", items: [{ name: "counter", type: "u32" }] });
+            await Promise.resolve();
+            view.send(status);
+            const row = view.document.querySelector('[data-breakpoint-path="counter"]');
+            const open = () => row.dispatchEvent(new view.window.MouseEvent("contextmenu", { bubbles: true }));
+            const card = () => view.document.querySelector('[role="menu"] [aria-label="Data Breakpoints"]');
+            const requests = () =>
+                view.messages.filter((m) => m.type === "sidebarDataBreakpoint" && m.action !== "list");
+            open();
+            card().querySelector("button").click();
+            const paused = { ...status, epoch: 2, paused: true };
+            view.send(paused);
+            assertColumn(requests(), "action", ["pause"]);
+            view.send({ ...paused, requestId: requests()[0].requestId, action: "pause" });
+            assertColumn(requests(), "action", ["pause", "info"]);
+            const error = {
+                type: "sidebarDataBreakpointError",
+                requestId: requests()[1].requestId,
+                message: "Unsupported storage"
+            };
+            view.send(error);
+            assert(card().textContent.includes(error.message));
+            open();
+            const pending = requests().at(-1);
+            assert.equal(pending.action, "info");
+            const count = requests().length;
+            const dataBreakpoints = { state: "unsupported", reason: "backend.dataBreakpoints" };
+            view.send({
+                type: "probeOperationStatus",
+                operations: {},
+                backend: { backend: "probe-rs", capabilities: { dataBreakpoints } }
+            });
+            view.send({ ...error, requestId: pending.requestId });
+            assert(card().querySelector("button").disabled);
+            open();
+            const disabled = card().querySelector("button");
+            assert(disabled.disabled);
+            disabled.click();
+            assert.equal(requests().length, count);
+            assert(view.document.getElementById("noticeLive").hidden);
+        })
+    );
+
     await scenario("variable menu handles paused creation, marks, keyboard navigation and stale replies", async () => {
         await withView(getModernWebviewContent({}, "zh"), async (view) => {
             const status = {
