@@ -1,5 +1,6 @@
 "use strict";
 const path = require("path");
+const { unpackFrames } = require("./sampling/framePacket");
 const { Worker } = require("worker_threads");
 const { clampSamplingIntervalMs } = require("./samplingFrequency");
 const { deserializeError } = require("./services/errorEnvelope");
@@ -115,6 +116,7 @@ class SamplingSession {
                             (batch.generation !== this.generation || !this.deliveryEnabled || this.stopping)
                         )
                             continue;
+                        if (batch.packet) batch.frames = unpackFrames(batch.packet);
                         // Backlog drops and connection recovery mark gaps before later samples.
                         if (batch.gap) this.handlers.onSampleGap?.(batch.gap);
                         else if (batch.frames) {
