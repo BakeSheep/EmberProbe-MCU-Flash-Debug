@@ -8,7 +8,7 @@ const FLASH_TOOLS = [
         toolset: "core",
         description: "Report Flash/RAM allocated and span usage by region, sections and top symbols.",
         methods: ["elf.analyze"],
-        inputSchema: object({ top: int("", 1, 1000), mapFile: str(), linkerScript: str() }),
+        inputSchema: object({ top: int("", 1, 100), mapFile: str(), linkerScript: str() }),
         resolveMethod: () => "elf.analyze",
         request: (args) => ({ method: "elf.analyze", params: args })
     },

@@ -99,6 +99,7 @@ const TEST_GROUPS = Object.freeze({
         "mcp-client-config.test.js",
         "mcp-config-edits.test.js",
         "mcp-prompts.test.js",
+        "mcp-result-pages.test.js",
         "mcp-tools.test.js",
         "member-roles.test.js",
         "near-dap-protocol.test.js",

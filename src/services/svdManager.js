@@ -1,4 +1,5 @@
 "use strict";
+const { fitPage } = require("./agentPage");
 
 const fs = require("fs");
 const path = require("path");
@@ -372,13 +373,17 @@ class SvdManager {
             this.peekBound(folder)
         ]);
         entries.sort((a, b) => a.hash.localeCompare(b.hash));
-        return {
-            identity,
-            binding: librarySummary(binding),
-            entries: entries.slice(start, start + count).map(librarySummary),
-            total: entries.length,
-            ...(start + count < entries.length ? { nextStart: start + count } : {})
-        };
+        return fitPage(
+            {
+                identity,
+                binding: librarySummary(binding),
+                entries: entries.slice(start, start + count).map(librarySummary),
+                total: entries.length,
+                ...(start + count < entries.length ? { nextStart: start + count } : {})
+            },
+            "entries",
+            start
+        );
     }
 
     async bindLibrary(params) {

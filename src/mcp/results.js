@@ -22,6 +22,7 @@ const PROTECTED_KEYS = new Set([
     "resultUnknown",
     "nextCursor",
     "nextStart",
+    "failureReasons",
     "failedIndices",
     "succeeded",
     "failed",
@@ -58,6 +59,32 @@ function shorten(value, items, chars, key = "") {
     return Object.fromEntries(Object.entries(value).map(([k, item]) => [k, shorten(item, items, chars, k)]));
 }
 
+// Only needed for a split batch. Bound the summary even if every item failed.
+function batchFailures(value) {
+    const batch = value?.error?.details?.failedIndices ? value.error.details : value;
+    if (!Array.isArray(batch?.failedIndices)) return {};
+    const reasons = [];
+    const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+    for (const [i, index] of batch.failedIndices.slice(0, 64).entries()) {
+        const item =
+            batch.results?.[index] ??
+            batch.registers?.[index] ??
+            batch.variableErrors?.[i] ??
+            Object.values(batch.errors || {}).find((e) => e.index === index);
+        if (!item) continue;
+        const error = item.error || item;
+        const code = clip(String(error.code || item.code || "ERROR"), 48);
+        const message = String(error.message || item.message || (typeof error === "string" ? error : code));
+        const reason = { index, code, message: clip(message, 160) };
+        if (Buffer.byteLength(JSON.stringify(reason)) > 480) {
+            reason.code = clip(code, 32);
+            reason.message = clip(message, 32);
+        }
+        reasons.push(reason);
+    }
+    return reasons.length ? { failureReasons: reasons } : {};
+}
+
 function fallbackSummary(value, note) {
     /** @type {Record<string, any>} */
     const out = { textTruncated: note };
@@ -70,6 +97,7 @@ function fallbackSummary(value, note) {
             "status",
             "nextCursor",
             "nextStart",
+            "failureReasons",
             "failedIndices",
             "succeeded",
             "failed",
@@ -106,6 +134,7 @@ function fallbackSummary(value, note) {
 function text(value) {
     const json = JSON.stringify(value);
     if (json.length <= MAX_TEXT) return json;
+    if (!value.failureReasons) value = { ...value, ...batchFailures(value) };
     const note = `Shortened from ${json.length} characters: entries marked … were left out. structuredContent holds the full result; narrow the request to see the rest here.`;
     for (let items = 256, chars = 4096; items >= 1; items >>= 1, chars = Math.max(64, chars >> 1)) {
         const shortened = JSON.stringify({ textTruncated: note, ...shorten(value, items, chars) });
@@ -154,7 +183,8 @@ function failure(error, context = "") {
         error: diagnostic.error,
         nextActions: diagnostic.error?.suggestedActions || []
     };
-    return { isError: true, content: [{ type: "text", text: text(envelope) }], structuredContent: envelope };
+    const visible = { ...envelope, error: { ...envelope.error, suggestedActions: undefined } };
+    return { isError: true, content: [{ type: "text", text: text(visible) }], structuredContent: envelope };
 }
 
 // Failures with a domain meaning (such as an unready preflight) are returned as is and marked as errors.
@@ -163,4 +193,4 @@ function rejected(value) {
     return { isError: true, content: [{ type: "text", text: text(content) }], structuredContent: content };
 }
 
-module.exports = { success, failure, rejected, structured, text, MAX_TEXT, PROTECTED_KEYS };
+module.exports = { batchFailures, success, failure, rejected, structured, text, MAX_TEXT, PROTECTED_KEYS };

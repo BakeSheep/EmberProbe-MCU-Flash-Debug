@@ -204,21 +204,39 @@ class AgentFlashService {
         return this.authorization.authorize(plan, params.confirmationId, { remember });
     }
 
-    async acquireDownloadLease(assertCurrent) {
+    async acquireDownloadLease(assertCurrent, state = null) {
         assertCurrent();
-        if (this.isDebugActive()) throw Object.assign(new Error("The debug probe is busy"), { code: "PROBE_BUSY" });
+        if (this.isDebugActive())
+            throw Object.assign(new Error("The debug probe is busy"), {
+                code: "PROBE_BUSY",
+                activeOperation: "debug",
+                details: { activeOperation: "debug", requestedOperation: "download" }
+            });
         // RTT releases its probe hold for the flash and re-attaches once a session is available again; a flash that
         // another operation blocks anyway must not interrupt it.
         if (this.yieldRtt) {
             this.coordinator.assertAvailable("download", ["rtt"]);
             const rttYielded = this.yieldRtt("agentDownload");
-            if (rttYielded) await rttYielded;
+            if (rttYielded) {
+                if (state) state.rttYielded = true;
+                await rttYielded;
+            }
         }
         assertCurrent();
         return this.coordinator.acquire("download");
     }
 
-    async _finalizeExecution({ plan, authorization, execResult, elf, sha256, verify, remember, assertCurrent }) {
+    async _finalizeExecution({
+        plan,
+        authorization,
+        execResult,
+        elf,
+        sha256,
+        verify,
+        remember,
+        rttYielded,
+        assertCurrent
+    }) {
         const verified = execResult.verified === true;
         let permissionWarning;
         if (verified) {
@@ -247,6 +265,7 @@ class AgentFlashService {
             elfSha256: sha256,
             ...(execResult.verifiedBytes !== undefined ? { verifiedBytes: execResult.verifiedBytes } : {}),
             ...(execResult.imageResults !== undefined ? { imageResults: execResult.imageResults } : {}),
+            ...(rttYielded ? { rttYielded: true } : {}),
             permission: { mode: authorization.mode, ...this.authorization.status?.(plan) },
             ...(permissionWarning ? { permissionWarning } : {}),
             ...(verify ? {} : { programming: execResult.programming }),
@@ -264,7 +283,8 @@ class AgentFlashService {
         const assertCurrent = () => router?.assertOperationCurrent(operation, feature, { agent: true });
         const request = await this.request(params, resolved);
         const leaseOnAttach = facet.agentLeaseMode === "on-attach";
-        let lease = leaseOnAttach ? null : await this.acquireDownloadLease(assertCurrent);
+        const leaseState = { rttYielded: false };
+        let lease = leaseOnAttach ? null : await this.acquireDownloadLease(assertCurrent, leaseState);
         let temporary;
         try {
             assertCurrent();
@@ -286,7 +306,14 @@ class AgentFlashService {
             const assertLeaseActive = () => {
                 assertCurrent();
                 if (!lease || lease.released || this.isDebugActive()) {
-                    throw Object.assign(new Error("The debug probe is busy"), { code: "PROBE_BUSY" });
+                    const activeOperation = this.isDebugActive()
+                        ? "debug"
+                        : this.coordinator?.firstActive?.() || "unknown";
+                    throw Object.assign(new Error("The debug probe is busy"), {
+                        code: "PROBE_BUSY",
+                        activeOperation,
+                        details: { activeOperation, requestedOperation: "download" }
+                    });
                 }
             };
             if (leaseOnAttach) {
@@ -307,7 +334,7 @@ class AgentFlashService {
                     const expectedAttachment = attachmentFingerprint(plan);
                     authorized = this.authorizeExecution(plan, params, verify, remember);
                     if (!authorized.authorized) return;
-                    lease = await this.acquireDownloadLease(assertCurrent);
+                    lease = await this.acquireDownloadLease(assertCurrent, leaseState);
                     assertLeaseActive();
                     const attached = await attach();
                     assertLeaseActive();
@@ -346,6 +373,7 @@ class AgentFlashService {
                     sha256,
                     verify,
                     remember,
+                    rttYielded: leaseState.rttYielded,
                     assertCurrent: assertLeaseActive
                 });
             }
@@ -365,8 +393,7 @@ class AgentFlashService {
             });
             await this.request(request, resolved);
             assertCurrent();
-            if (lease.released || this.isDebugActive())
-                throw Object.assign(new Error("The debug probe is busy"), { code: "PROBE_BUSY" });
+            assertLeaseActive();
             const plan = bindFlashPlan(identity, backend.id, inspected, operationName);
             const expectedFingerprint = fingerprint(plan);
             const authorization = this.authorizeExecution(plan, params, verify, remember);
@@ -403,6 +430,7 @@ class AgentFlashService {
                 sha256,
                 verify,
                 remember,
+                rttYielded: leaseState.rttYielded,
                 assertCurrent: assertLeaseActive
             });
         } finally {

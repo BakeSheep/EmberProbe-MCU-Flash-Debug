@@ -238,7 +238,7 @@ const validator = new AjvJsonSchemaValidator();
         assert.strictEqual(tool("rtt_control").hardware, true);
         assert.strictEqual(tools.annotations(tool("rtt_control")).readOnlyHint, false);
 
-        assert.strictEqual(tool("rtt_read").request({ encoding: "base64", maxBytes: 65536 }).params.maxBytes, 40960);
+        assert.strictEqual(tool("rtt_read").request({ encoding: "base64", maxBytes: 65536 }).params.maxBytes, 28672);
         const params = {
             channel: 3,
             generation: 7,
@@ -362,16 +362,30 @@ const validator = new AjvJsonSchemaValidator();
         }
         const hash = "a".repeat(64);
         assert.strictEqual(
-            check("cubemx_query", { operations: [{ command: "peripherals list" }], candidateHash: hash }),
+            check("cubemx_query", {
+                operations: [{ command: "peripherals list" }],
+                candidateHash: hash,
+                filter: "channel|prescaler"
+            }),
             true
         );
         assert.strictEqual(
             check("cubemx_query", { operations: [{ command: "peripherals list" }], candidateHash: "bad" }),
             false
         );
+        assert.strictEqual(check("cubemx_query", { operations: [{ command: "peripherals list" }], filter: "" }), false);
         assert.deepStrictEqual(
-            tool("cubemx_query").request({ operations: [{ command: "peripherals list" }], candidateHash: hash }).params,
-            { operations: [{ command: "peripherals list" }], candidateHash: hash }
+            tool("cubemx_query").request({
+                operations: [{ command: "peripherals list" }],
+                candidateHash: hash,
+                filter: "channel|prescaler"
+            }).params,
+            {
+                operations: [{ command: "peripherals list" }],
+                candidateHash: hash,
+                filter: "channel|prescaler",
+                full: false
+            }
         );
 
         assert.deepStrictEqual(
@@ -428,7 +442,7 @@ const validator = new AjvJsonSchemaValidator();
         const operations = [{ command: "peripherals enable", args: { peripheral: "USART1", override: true } }];
         assert.deepStrictEqual(tool("cubemx_query").request({ operations }), {
             method: "cubemx.query",
-            params: { operations },
+            params: { operations, full: false },
             timeoutMs: 360000
         });
         assert.ok(READ_ONLY_METHODS.has("cubemx.query"));
@@ -447,6 +461,14 @@ const validator = new AjvJsonSchemaValidator();
             params: { summary: true, full: false, operations },
             timeoutMs: 360000
         });
+        const candidateHash = "a".repeat(64);
+        assert.strictEqual(schema("cubemx_prepare")({ candidateHash, operations }).valid, true);
+        assert.strictEqual(schema("cubemx_prepare")({ candidateHash: "bad", operations }).valid, false);
+        assert.deepStrictEqual(tool("cubemx_prepare").request({ candidateHash, operations }, {}), {
+            method: "cubemx.prepare",
+            params: { summary: true, full: false, candidateHash, operations },
+            timeoutMs: 360000
+        });
         const inlinePrepare = tool("cubemx_prepare").request(
             { changes: { "PA5.Signal": "GPIO_Output" }, deletions: ["PB0.Locked"] },
             {}
@@ -454,7 +476,6 @@ const validator = new AjvJsonSchemaValidator();
         assert.deepStrictEqual(inlinePrepare.params.changes, { "PA5.Signal": "GPIO_Output" });
         assert.deepStrictEqual(inlinePrepare.params.deletions, ["PB0.Locked"]);
 
-        const candidateHash = "a".repeat(64);
         const prepared = tool("cubemx_prepare").result({
             generator: "cubemx2",
             ioc: "/ws/c593.ioc2",
@@ -583,6 +604,24 @@ const validator = new AjvJsonSchemaValidator();
             fs.rmSync(workspace, { recursive: true, force: true });
             fs.rmSync(outside, { recursive: true, force: true });
         }
+    });
+
+    await scenario("Bound MCP peripheral discovery and keep detailed reads opt-in", () => {
+        const tool = (name) => tools.TOOLS.find((entry) => entry.name === name);
+        assert.deepEqual(tool("peripherals_list").request({}).params, { start: 0, includeFields: false });
+        assert.deepEqual(tool("peripherals_list").request({ start: 4, includeFields: true }).params, {
+            start: 4,
+            includeFields: true
+        });
+        assert.equal(tool("peripherals_read").request({ targets: ["TIM2.CR1"] }).params.includeFields, false);
+        assert.equal(tool("peripherals_read").request({ targets: ["TIM2.CR1.CEN"] }).params.includeFields, true);
+        assert.equal(tool("cubemx_inspect").request({ mode: "keys" }).params.full, false);
+        assert.equal(tool("cubemx_inspect").request({ mode: "status" }).params.summary, true);
+        assert.equal(tool("cubemx_inspect").request({ mode: "status", summary: false }).params.summary, false);
+        const reply = results.failure(new Error("failed"));
+        const visible = JSON.parse(reply.content[0].text);
+        assert.deepEqual(visible.nextActions, reply.structuredContent.error.suggestedActions);
+        assert.ok(!visible.error.suggestedActions);
     });
 
     await scenario("Shorten oversized text into valid JSON while preserving control keys", () => {

@@ -601,7 +601,7 @@ const DIAGNOSTICS = {
         "resource_conflict",
         "调试探针正被下载、调试、芯片信息读取或另一个采样任务占用。",
         [
-            "等待当前操作结束，或先停止占用探针的操作后重试。",
+            "根据 details.activeOperation 确认占用方（如 liveWatch、debug、download、rtt），等待完成或先停止对应会话后重试。",
             "若 details.activeOperation 为 debug 且 debugState 为 running，请用户暂停目标后重试。"
         ],
         true

@@ -8,7 +8,7 @@ const RTT_TOOLS = [
         title: "Read RTT",
         toolset: "core",
         description:
-            "Read host RTT buffer via generation and nextCursor (default starts at 0; use from='latest' to jump to tail or wait for new bytes; read replies from rtt_write.beforeCursor with its generation; UTF-8 caps at 9600 B/call—loop while more=true). Optional waitMs (0..10000)/minBytes.",
+            "Read RTT via generation and nextCursor while more. For replies use rtt_write.beforeCursor and generation. Optional waitMs/minBytes.",
         methods: ["rtt.read"],
         cancellable: (args) => (args?.waitMs ?? 0) > 0,
         inputSchema: object({
@@ -32,7 +32,10 @@ const RTT_TOOLS = [
             method: "rtt.read",
             params: {
                 ...args,
-                maxBytes: Math.min(args.maxBytes ?? 16384, args.encoding === "base64" ? 40960 : 9600)
+                maxBytes: Math.min(
+                    args.maxBytes ?? 16384,
+                    Math.floor((args.encoding === "base64" ? 28672 : 6400) / (args.channels?.length || 1))
+                )
             },
             ...(args.waitMs ? { timeoutMs: Math.max(20000, args.waitMs + 15000) } : {})
         })

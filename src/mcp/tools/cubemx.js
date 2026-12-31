@@ -39,8 +39,26 @@ function cubemxPlan(params) {
     };
 }
 
-function withoutApproval(result) {
-    if (!result || typeof result !== "object" || !("confirmationId" in result)) return result;
+function withoutApproval(result, args = {}) {
+    if (!result || typeof result !== "object") return result;
+    if (!args.full && Array.isArray(result.operationResults)) {
+        result = {
+            ...result,
+            operationResults: result.operationResults.map((item) => {
+                if (
+                    !item.data ||
+                    JSON.stringify(item.data).length < 256 ||
+                    item.error ||
+                    item.data.error ||
+                    item.data.warnings
+                )
+                    return item;
+                const { data, ...rest } = item;
+                return { ...rest, dataOmitted: true, message: data.message, status: data.status };
+            })
+        };
+    }
+    if (!("confirmationId" in result)) return result;
     const { confirmationId: _id, expiresAt: _expiresAt, choices: _choices, question: _question, ...rest } = result;
     return {
         ...rest,
@@ -55,7 +73,7 @@ const CUBEMX_TOOLS = [
         name: "cubemx_inspect",
         title: "Inspect CubeMX",
         toolset: "cubemx",
-        description: "Inspect CubeMX: summary, keys, commands (CubeMX2 CLI list), quick_check, or status.",
+        description: "Inspect CubeMX: summary, keys, commands, quick_check, or status.",
         methods: ["cubemx.inspect", "cubemx.status"],
         inputSchema: object({
             mode: str("", { enum: ["summary", "keys", "commands", "quick_check", "status"], default: "summary" }),
@@ -71,7 +89,7 @@ const CUBEMX_TOOLS = [
                 const params = {};
                 if (args.operationId !== undefined) params.operationId = args.operationId;
                 if (args.requestId !== undefined) params.requestId = args.requestId;
-                if (args.summary !== undefined) params.summary = args.summary;
+                params.summary = args.summary ?? true;
                 return { method: "cubemx.status", params };
             }
             if (mode === "commands" || mode === "quick_check") {
@@ -81,8 +99,8 @@ const CUBEMX_TOOLS = [
                 method: "cubemx.inspect",
                 params: {
                     mode,
-                    summary: mode !== "keys",
-                    full: mode === "keys" && !args.prefix,
+                    summary: true,
+                    full: false,
                     ...(args.prefix ? { prefix: args.prefix } : {})
                 }
             };
@@ -92,13 +110,14 @@ const CUBEMX_TOOLS = [
         name: "cubemx_query",
         title: "Query CubeMX2",
         toolset: "cubemx",
-        description:
-            "Run read-only CubeMX2 commands on workspace .ioc2, or on a cubemx_prepare candidateHash (see cubemx_inspect(commands)).",
+        description: "Query .ioc2 or candidateHash; filter ('a|b') narrows params, full adds raw metadata.",
         methods: ["cubemx.query"],
         inputSchema: object(
             {
                 operations: { type: "array", minItems: 1, maxItems: 64, items: cubemx2Operation },
-                candidateHash: cubemx2CandidateHash
+                candidateHash: cubemx2CandidateHash,
+                filter: str("", { minLength: 1, maxLength: 256 }),
+                full: bool()
             },
             ["operations"]
         ),
@@ -107,7 +126,9 @@ const CUBEMX_TOOLS = [
             method: "cubemx.query",
             params: {
                 operations: args.operations,
-                ...(args.candidateHash ? { candidateHash: args.candidateHash } : {})
+                full: args.full ?? false,
+                ...(args.candidateHash ? { candidateHash: args.candidateHash } : {}),
+                ...(args.filter ? { filter: args.filter } : {})
             },
             timeoutMs: 360000
         })
@@ -116,12 +137,13 @@ const CUBEMX_TOOLS = [
         name: "cubemx_prepare",
         title: "Prepare CubeMX candidate",
         toolset: "cubemx",
-        description: "Stage .ioc changes/deletions/candidatePath or .ioc2 operations; returns candidateHash and diff.",
+        description: "Stage .ioc changes or .ioc2 operations (candidateHash appends); returns hash and diff.",
         methods: ["cubemx.prepare", "cubemx.candidate"],
         mutates: true,
         inputSchema: object({
             full: bool(),
             candidatePath: str(),
+            candidateHash: cubemx2CandidateHash,
             outputPath: str(),
             changes: { type: "object", additionalProperties: { type: "string" } },
             deletions: strings(),
@@ -135,6 +157,7 @@ const CUBEMX_TOOLS = [
                 summary: !args.full,
                 full: !!args.full,
                 ...(args.candidatePath ? { candidatePath: workspacePath(context, args.candidatePath) } : {}),
+                ...(args.candidateHash ? { candidateHash: args.candidateHash } : {}),
                 ...(args.outputPath ? { outputPath: workspacePath(context, args.outputPath) } : {}),
                 ...(args.changes ? { changes: args.changes } : {}),
                 ...(args.deletions ? { deletions: args.deletions } : {}),
@@ -149,7 +172,7 @@ const CUBEMX_TOOLS = [
         name: "cubemx_generate",
         title: "Generate CubeMX code",
         toolset: "cubemx",
-        description: "Generate CubeMX/CubeMX2 code; wait=true (default) waits, false runs in background.",
+        description: "Generate CubeMX/CubeMX2 code; wait=true (default) waits, false runs async.",
         methods: ["cubemx.execute", "cubemx.start"],
         confirm: true,
         destructive: true,
@@ -200,7 +223,7 @@ const CUBEMX_TOOLS = [
         name: "cubemx_init",
         title: "Init STM32 project",
         toolset: "cubemx",
-        description: "Init .ioc/.ioc2 project inside trusted workspace (optional new/empty relative directory).",
+        description: "Init .ioc/.ioc2 in trusted workspace (optional new/empty relative dir).",
         methods: ["cubemx.init"],
         confirm: true,
         destructive: true,
@@ -209,14 +232,14 @@ const CUBEMX_TOOLS = [
             ...object(
                 {
                     name: str("", { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$" }),
-                    directory: str("Optional new/empty workspace-relative directory", { maxLength: 512 }),
-                    mcu: str("Classic CubeMX (.ioc) MCU name, e.g. STM32F407VGTx", {
+                    directory: str("New/empty relative dir", { maxLength: 512 }),
+                    mcu: str("Classic .ioc MCU, e.g. STM32F407VGTx", {
                         pattern: "^STM32[A-Za-z0-9()_-]{4,40}$"
                     }),
-                    cpn: str("CubeMX2 (.ioc2) part number, e.g. STM32C593RGT6", {
+                    cpn: str("CubeMX2 .ioc2 CPN, e.g. STM32C593RGT6", {
                         pattern: "^STM32[A-Z0-9]{4,32}$"
                     }),
-                    content: str("Existing classic .ioc file text", { minLength: 1, maxLength: 1048576 }),
+                    content: str("Existing .ioc text", { minLength: 1, maxLength: 1048576 }),
                     confirmationId: confirmation.confirmationId
                 },
                 ["name"]

@@ -297,8 +297,8 @@ class CubeMxService {
                     underRoot: values["ProjectManager.UnderRoot"] === "true",
                     projectName: values["ProjectManager.ProjectName"]
                 },
-                // Summary mode stays compact: properties are returned only for an explicit prefix filter.
-                ...(prefixApplied ? { values: filteredValues } : {}),
+                // Return properties only for keys or an explicit prefix filter.
+                ...(prefixApplied || params.mode === "keys" ? { values: filteredValues } : {}),
                 full: false
             };
         }
@@ -388,7 +388,11 @@ class CubeMxService {
         const hasInlineEdits =
             params.changes !== undefined || params.deletions !== undefined || params.changesFile !== undefined;
         if (hasInlineEdits) {
-            if (params.candidatePath !== undefined || params.content !== undefined) {
+            if (
+                params.candidatePath !== undefined ||
+                params.content !== undefined ||
+                params.candidateHash !== undefined
+            ) {
                 throw failure(
                     "INVALID_ARGUMENT",
                     "Provide inline changes/deletions/changesFile or candidatePath, not both"

@@ -39,9 +39,31 @@ const TOOLS = [
     ...CUBEMX_TOOLS
 ];
 
-// Stable window binding: every tool except workspace_list accepts optional workspaceId (single unambiguous
-// workspace still works without it). Brittle contextId is removed.
+// Only these tools accept snapshot continuation. Cursor-only calls bypass normal request construction.
+const paged = new Set([
+    "variables_read",
+    "debug_inspect",
+    "rtos_snapshot",
+    "cubemx_query",
+    "peripherals_read",
+    "cubemx_inspect",
+    "peripherals_list",
+    "variables_list",
+    "svd_list",
+    "debug_evaluate",
+    "workspace_status",
+    "cubemx_prepare"
+]);
 for (const tool of TOOLS) {
+    if (paged.has(tool.name)) {
+        const schema = tool.inputSchema;
+        schema.properties.resultCursor = { type: "string" };
+        if (schema.required) {
+            schema.oneOf = [{ required: schema.required }];
+            delete schema.required;
+        }
+        if (schema.oneOf) schema.oneOf.push({ required: ["resultCursor"] });
+    }
     if (tool.name !== "workspace_list") {
         tool.inputSchema.properties.workspaceId = { type: "string", minLength: 1 };
     }

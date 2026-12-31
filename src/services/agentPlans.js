@@ -413,4 +413,37 @@ function writePlan(values, readElf, runtimeTargets = new Map()) {
     return { elfResult, items };
 }
 
-module.exports = { readPlan, decodeSample, writePlan };
+// Only hoist constant metadata. Runtime members can move between reads.
+function sampleRows(samples) {
+    const first = samples[0]?.values;
+    if (!first || Object.keys(first).length * samples.length <= 64) return { samples };
+    const columns = Object.entries(first).map(([name, { requestedName, type, address }]) => ({
+        name,
+        requestedName,
+        type,
+        address
+    }));
+    const rows = [];
+    for (const sample of samples) {
+        const row = [sample.timestamp];
+        if (Object.keys(sample.values).length !== columns.length) return { samples };
+        for (const { name, requestedName, type, address } of columns) {
+            const entry = sample.values[name];
+            if (
+                type === "composite" ||
+                !entry ||
+                entry.requestedName !== requestedName ||
+                entry.type !== type ||
+                entry.address !== address ||
+                !Object.hasOwn(entry, "value") ||
+                !Object.hasOwn(entry, "valueText")
+            )
+                return { samples };
+            row.push([entry.value, entry.valueText]);
+        }
+        rows.push(row);
+    }
+    return { columns, rowFormat: "[timestamp, ...[value,valueText] per column]", rows };
+}
+
+module.exports = { sampleRows, readPlan, decodeSample, writePlan };

@@ -75,14 +75,14 @@ Agent 展示工程和变更计划，等待用户明确答复后提交绑定计�
 | 操作 | MCP 工具 |
 | --- | --- |
 | 查看芯片、外设、引脚与导出设置 | `cubemx_inspect` |
-| 运行只读 CubeMX2 查询 | `cubemx_query` |
-| 在暂存副本准备配置变更 | `cubemx_prepare`（`operations`） |
+| 运行只读 CubeMX2 查询 | `cubemx_query`（支持 `candidateHash`、`filter` 与 `full`） |
+| 在暂存副本准备或追加配置变更 | `cubemx_prepare`（`operations`，可选父 `candidateHash`） |
 | 按确认计划生成 | `cubemx_generate`（`candidateHash`，`wait: true/false`） |
 | 检查一致性 | `cubemx_inspect`（`mode: "quick_check"`） / `cubemx_operation`（`action: "deep_check"`） |
 
 操作示例为 `{ "command": "peripherals enable", "args": { "peripheral": "USART1", "mode": "Async" } }`。选项名不带短横线，标志以 `true` 表示。宿主负责提供工程路径与端口，拒绝调用方传入 `project-path`、`port` 和 `host`。`src/services/cubemx2Commands.js` 定义允许的外设、引脚、时钟、NVIC、DMA、EXTI、中间件、软件配置和构建目标操作，也允许相关的只读实用查询。创建或删除项目、安装包、启用中间件组件、`generate` 和 `save` 由宿主管理或留给应用界面。
 
-准备阶段在新的暂存工作区依次执行操作、保存并查询 `clock get-clock-status`。结果包含各操作输出、时钟状态、`candidateHash` 和按主题归类的语义变更。扩展存储保留最近 20 个候选，不写工作区。任一操作失败使整个准备失败，结果不存为候选。
+准备阶段在新的暂存工作区依次执行操作、保存并查询 `clock get-clock-status`；同时传入父 `candidateHash` 时，先校验其完整性与工程归属，再在父候选基础上追加本批操作，并继续计算相对工作区的累计语义差异。结果包含各操作输出、时钟状态、`candidateHash`（增量修改时附 `parentCandidateHash`）和按主题归类的语义变更。扩展存储保留最近 20 个候选，不写工作区。任一操作或保存失败使本批全部不保存（错误详情附 `saved: false`、失败索引、已完成数及可用的 `parentCandidateHash`），父候选保持不变。`cubemx_query` 默认对 `sw-config list-available-parameters` 保留路径、当前值、只读标记、类型、合法枚举值与数值范围，并支持按 `filter` 关键词筛选。`cubemx_init` 返回新建 `iocPath` 及当前工作区 `iocPath` 绑定状态（`configuredIocPath`、`activeProjectBound`）。
 
 CubeMX2 的诊断区分缺少工具或应用包（`CUBEMX2_MISSING`、`CUBEMX2_BUNDLE_MISSING`）、版本或工程不符（`CUBEMX2_VERSION_MISMATCH`、`CUBEMX2_PROJECT_INVALID`、`CUBEMX2_PROJECT_REQUIRED`）、无效操作和命令失败（`CUBEMX2_OPERATION_INVALID`、`CUBEMX2_COMMAND_FAILED`）、缺包（`CUBEMX2_PACK_MISSING`）以及后端、超时或生成结果错误（`CUBEMX2_BACKEND_FAILED`、`CUBEMX2_TIMEOUT`、`CUBEMX2_OUTPUT_TOO_LARGE`、`CUBEMX2_BUILD_TARGET_MISSING`、`CUBEMX2_OUTPUT_INVALID`）。
 

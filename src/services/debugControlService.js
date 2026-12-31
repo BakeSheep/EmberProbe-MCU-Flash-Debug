@@ -195,10 +195,11 @@ class DebugControlService {
         return new this.vscode.SourceBreakpoint(location, enabled, condition, hitCondition, logMessage);
     }
 
-    async listBreakpoints() {
+    async listBreakpoints(locator = undefined) {
         const session = this.debugBridge.activeSession;
         const breakpoints = [];
         const known = (this.vscode.debug.breakpoints || [])
+            .filter((breakpoint) => !locator || this._matches(breakpoint, locator))
             .map((breakpoint) => ({
                 breakpoint,
                 item: describeBreakpoint(breakpoint)
@@ -248,7 +249,7 @@ class DebugControlService {
                 throw error("The requested breakpoint does not exist", "BREAKPOINT_NOT_FOUND", locator);
             }
         }
-        return { action, locator, ...(await this.listBreakpoints()) };
+        return { action, locator, ...(await this.listBreakpoints(locator)) };
     }
 }
 

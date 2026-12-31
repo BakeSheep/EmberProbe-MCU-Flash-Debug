@@ -158,8 +158,15 @@ EmberProbe 随扩展提供 MCP 服务器，让支持 MCP 的 Agent 客户端直�
 
 1. 在已信任且启用 Agent 访问的 IDE 窗口中，可调用 `cubemx_init` 在工作区根目录或其空相对子目录内新建 STM32 工程，使用你在 IDE 设置中配置的 `emberprobe.cubemxPath` 或 `emberprobe.cubemx2Path`。
 2. CubeMX2 传完整 MCU 订货号 `cpn`（例如 `STM32C593RET6`），复用本地安装与固件包创建工程并生成驱动。经典 CubeMX 可传 `mcu`（例如 `STM32F407VGTx`）或已核对的完整 `.ioc` 文本 `content`。初始化不会下载工具或替你接受许可。
+3. 初始化结果会同时返回新建 `iocPath` 及当前工作区绑定状态；如果工作区尚未绑定到该工程，先通过 `workspace_config` 更新 `iocPath` 再继续查询或配置。
 3. 生成后可直接调用 `project_build` 保存工作区文件并编译工程（已配置工程可省略 `preset`），构建失败会返回脱敏的编译器诊断尾部。
 4. 用 `workspace_status`（`sections: ["discover"]`）查看候选 ELF、`.ioc`/`.ioc2` 与脚本，再用 `workspace_config` 更新绑定；用 `probe_list` 和 `probe_select` 选择调试器，用 `flash_plan` 预览，获批后调用 `flash_program` 烧录。需要不重启直接附加调试时，调用 `debug_control` 并传 `action: "attach"`。
+
+### 读取详情和续页
+
+- `peripherals_list` 默认每页最多 50 个寄存器。带上原筛选条件，用返回的 `nextStart` 作为下次的 `start`。需要解码位域时给 `peripherals_list` 或 `peripherals_read` 传 `includeFields: true`。
+- `cubemx_query` 默认精简参数列表。修改配置前，可传 `full: true` 查看枚举和条件。`cubemx_inspect` 查询操作状态时默认给摘要，传 `summary: false` 查看完整记录。
+- 如果返回 `resultCursor`，请在 10 分钟内用同一个工具续读，只传该游标和原来使用的 `workspaceId`。先取完这一批，再按 `nextStart` 翻页。续读不会重新采样或生成候选。快照可能因缓存已满而提前失效，调试继续运行后请重新检查停点。
 
 ### 读取已有采样
 

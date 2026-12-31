@@ -160,7 +160,18 @@ MCP 服务器不会因为用户的初始请求就选择 `remember`，也不会�
 
 ## 结果与诊断
 
-成功时 `structuredContent` 是 Bridge 的原始结果（数组或标量包在 `result` 中），`content` 是紧凑的 JSON 文本。多数客户端只把 `content` 交给模型，因此文本超过 60000 字符时逐步缩短数组与长字符串，在省略处标注 `… N more items` / `more characters`，并在顶层加 `textTruncated` 说明；截断器显式保护控制字段（`ok`、`tool`、`action`、`stage`、`status`、`error`、`nextCursor`、`failedIndices`、`nextActions`），确保分页游标、失败索引和诊断建议永不被裁掉；文本始终是合法 JSON，`structuredContent` 仍是完整结果。
+MCP 先按工具精简结果，再生成 `structuredContent` 和 `content[0].text`。两者交付同一页。结构化视图保留标准错误中的 `error.suggestedActions`，文本只给同值的顶层 `nextActions`。分批失败时，跨页结果和超长诊断用 `failureReasons` 提前列出失败索引、错误码与简短原因，详细结果仍按原顺序排列。
+
+- `workspace_status` 同时请求配置与能力时只发送一份相同的后端信息。能力项如省略 `backend` 和 `providerId`，两者均与外层后端一致。采样时钟与采样状态相同的限值仅保留在外层。配置更新的 `config` 只给变更键与警告，完整配置可单独查询。
+- `elf_analyze` 的区域与 Flash/RAM 分类共享完全一致的段时，区域按原顺序返回 `sectionRefs`，字符串引用分类数组下标，其余项保留对象。批量求值中统一的会话和代次提到外层。源码和函数断点更新只回传匹配项，删除后可为空，查看全量用 `debug_inspect`。
+- `variables_read` 的标量采样超过 64 个值且各帧名称、类型、地址不变时，`columns` 给出元数据，`rows` 每行为时间戳和按列排列的 `[value, valueText]` 对。小批、复合值和动态地址仍用 `samples`。只要统计时可用 `summaryOnly`。
+- MCP 的 `peripherals_list` 默认从零开始，最多 50 条，不展开位域，不改变 IDE 的完整视图。读取寄存器时位域默认关闭，指定字段路径会开启解码，可用 `includeFields` 显式选择。SVD 库、寄存器、符号和成员按 32,000 字节尽量装入完整条目，`nextStart` 随实际交付数推进。单条超限由快照分页处理。
+- `cubemx_inspect` 的 `keys` 不再附工程原文，状态默认摘要，`summary: false` 取详细操作记录。`cubemx_query` 默认省略 `sw-config list-available-parameters` 的属性和动作，`full: true` 可取详情。准备候选时大块成功结果使用 `dataOmitted` 标记，`full: true` 请求完整计划。单项 CLI 输出仍受上游预览限制。
+- `rtt_read` 按通道平分每次读取的原始字节预算，UTF-8 为 6,400，Base64 为 28,672，继续使用原有的通道游标。
+
+声明 `resultCursor` 的工具在结果超过 40,000 个 UTF-8 字节时，优先按完整条目切页。`resultOffset` 和 `resultTotal` 描述这一批次。单项或页头过大时按顺序拼接 `jsonPart` 后解析，偏移和长度按 JS 字符串计。客户端用同一工具、原窗口标识和 `resultCursor` 续读，不附加原参数。只有读完快照后才按 `nextStart` 请求下一批。
+
+每个 MCP 连接在内存中保留最多 16 份快照，序列化总预算 32 MiB，最长 10 分钟。游标绑定工具、工程根目录、实例和窗口标识。过期、被逐出或绑定不符时报 `RESULT_CURSOR_STALE`。续页不重复执行操作。带调试停点标识的快照还会通过 `debug.status` 验证暂停状态、会话和检查代次。单批超出缓存预算会标记 `resultTooLarge`。未分页或超预算的超长结果仍有 60,000 码元的文本裁剪兜底，检查 `textTruncated` 后缩小查询，不能据此自动重放写入。
 
 `chart_export_csv` 带 `outputPath` 时由宿主直接写入工作区内的相对 `.csv` 文件，临时文件完成后复核图表版本，再原子改名，Bridge 只返回元数据。旧宿主兼容路径仍可能传输正文，客户端同样检查 `.csv` 扩展名及解析链接后的工作区边界。结果包含元数据、`output` 绝对路径与 `bytes`。省略 `outputPath` 时，32 KiB 以内的 CSV 内联在 `csv` 中。更大的导出返回 `csvOmitted: true`、`bytes` 与 `nextStep`。
 

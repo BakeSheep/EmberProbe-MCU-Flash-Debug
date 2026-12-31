@@ -661,7 +661,13 @@ function createAgentRoutes(host, probes = listProbes) {
             const status = host._debugControlService.status();
             if (!status.paused || !status.session?.id) return status;
             const evidence = host._firmwareRecord?.runtimeStatus?.(status.session.id);
-            return evidence ? { ...status, firmwareConsistency: evidence } : status;
+            const bridge = host._debugBridge;
+            return {
+                ...status,
+                inspectionEpoch: bridge?.inspectionEpoch || 0,
+                inspectionBusy: Boolean(bridge?.writing || bridge?.replBusy || bridge?.transitionKind),
+                ...(evidence ? { firmwareConsistency: evidence } : {})
+            };
         },
         "debug.snapshot": (params) => debugInspection().snapshot(params || {}),
         "debug.inspect": (params) => debugInspection().inspect(params || {}),

@@ -1,4 +1,5 @@
 "use strict";
+const { fitPage } = require("./agentPage");
 
 const fs = require("fs");
 const crypto = require("crypto");
@@ -622,11 +623,14 @@ class SvdPeripheralService {
                     }))
             }))
             .filter((peripheral) => peripheral.registers.length || (!paged && !query && !peripheralFilter));
-        return {
-            svd: model.svd,
-            peripherals,
-            ...(paged ? { start, total, ...(start + count < total ? { nextStart: start + count } : {}) } : {})
-        };
+        const page = { svd: model.svd, peripherals };
+        if (!paged) return page;
+        return fitPage(
+            { ...page, start, total, ...(start + count < total ? { nextStart: start + count } : {}) },
+            "peripherals",
+            start,
+            true
+        );
     }
 
     async _withAccess(method, args, write = false) {
@@ -937,6 +941,8 @@ class SvdPeripheralService {
     }
 
     async read(params = {}) {
+        if (params.includeFields !== undefined && typeof params.includeFields !== "boolean")
+            throw Object.assign(new Error("includeFields must be boolean"), { code: "INVALID_PARAMS" });
         if (params.partial === true) {
             if (
                 !Array.isArray(params.targets) ||
@@ -946,6 +952,7 @@ class SvdPeripheralService {
             )
                 throw Object.assign(new Error("Choose 1..64 SVD targets"), { code: "INVALID_PARAMS" });
             const result = await this.readForView(params.targets, params.accessGeneration);
+            if (params.includeFields === false) for (const row of result.registers) delete row.fields;
             const failedIndices = [];
             for (let index = 0; index < result.registers.length; index++) {
                 if (result.registers[index]?.error) failedIndices.push(index);
@@ -995,6 +1002,7 @@ class SvdPeripheralService {
             const decoded = values.get(register.path);
             delete decoded._value;
             delete decoded._bytes;
+            if (params.includeFields === false) delete decoded.fields;
             registers.push(decoded);
         }
         return { svd: model.svd, session: this.debugBridge.agentStatus(), registers };

@@ -452,12 +452,28 @@ async function initWorkspaceProject(service, params = {}, context = null) {
         checkAbort(controller.signal);
         const filesCount = await copyTreeExclusive(stagedResult.projectDir, workspace, directory, controller.signal);
         const iocPath = path.join(directory, stagedResult.iocName);
+        const configuredIocPath =
+            typeof config.iocPath === "string" && config.iocPath.trim() ? config.iocPath.trim() : null;
+        const normalizePath = (value) => {
+            const resolved = path.resolve(value);
+            return platform === "win32" ? resolved.toLowerCase() : resolved;
+        };
+        const activeProjectBound = Boolean(
+            configuredIocPath && normalizePath(configuredIocPath) === normalizePath(iocPath)
+        );
         return {
             initialized: true,
             generated: true,
             generator: stagedResult.generator || generator,
             directory,
             iocPath,
+            configuredIocPath,
+            activeProjectBound,
+            ...(!activeProjectBound
+                ? {
+                      nextStep: `Workspace iocPath is ${configuredIocPath ? `bound to ${configuredIocPath}` : "not set"}; call workspace_config({ iocPath: ${JSON.stringify(iocPath)} }) before cubemx_inspect, cubemx_query, or cubemx_prepare.`
+                  }
+                : {}),
             filesCount,
             warningCount: (stagedResult.warnings || []).length,
             authorization: { mode }

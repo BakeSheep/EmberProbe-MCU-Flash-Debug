@@ -1,4 +1,5 @@
 "use strict";
+const { fitPage } = require("./agentPage");
 // Agent 变量清单：在扩展已加载的 ELF 符号表（variables.read 解析名称所用的同一份）中搜索并分页。
 // 只读，不访问硬件；names 可直接用于 variables.read / watch.add。
 
@@ -55,15 +56,19 @@ function listSymbols(elfResult, params = {}) {
           )
         : symbols;
     const page = matches.slice(start, start + count).map(describe);
-    return {
-        elf: elfResult?.elf || null,
-        query,
-        total: matches.length,
-        start,
-        count: page.length,
-        ...(start + page.length < matches.length ? { nextStart: start + page.length } : {}),
-        symbols: page
-    };
+    return fitPage(
+        {
+            elf: elfResult?.elf || null,
+            query,
+            total: matches.length,
+            start,
+            count: page.length,
+            ...(start + page.length < matches.length ? { nextStart: start + page.length } : {}),
+            symbols: page
+        },
+        "symbols",
+        start
+    );
 }
 
 async function describeVariable(host, { name, start, count }) {
@@ -86,18 +91,22 @@ async function describeVariable(host, { name, start, count }) {
             bitOffset,
             kind: compositeLayout?.kind
         }));
-    return {
-        ...describe(symbol),
-        typeName: symbol.typeName,
-        origin: symbol.origin,
-        kind: layout?.kind,
-        length: layout?.length,
-        elementSize: layout?.elementSize,
-        start,
-        total: children.length,
-        members,
-        ...(start + members.length < children.length ? { nextStart: start + members.length } : {})
-    };
+    return fitPage(
+        {
+            ...describe(symbol),
+            typeName: symbol.typeName,
+            origin: symbol.origin,
+            kind: layout?.kind,
+            length: layout?.length,
+            elementSize: layout?.elementSize,
+            start,
+            total: children.length,
+            members,
+            ...(start + members.length < children.length ? { nextStart: start + members.length } : {})
+        },
+        "members",
+        start
+    );
 }
 
 module.exports = { listSymbols, describeVariable, MAX_COUNT };

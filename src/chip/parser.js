@@ -35,6 +35,58 @@ const {
     normalizeFlashSize
 } = require("./rules");
 const { parseLine } = require("../openocdRunner");
+
+function formatHexAddr(addr) {
+    return "0x" + (addr >>> 0).toString(16).toUpperCase().padStart(8, "0");
+}
+
+function resolveFlashSizeAndUid(info, { flashSizeBase, uidBase, flsReads, uidReads, devFamily }) {
+    const seriesKey = String(info.series || "").toLowerCase();
+    const famFlashBase = lookupStmBase(STM32_FLASHSIZE_BASE, seriesKey);
+    let kb = null;
+    let flsAddr = null;
+    let flsSource = "";
+    if (famFlashBase && flsReads[famFlashBase >>> 0] != null) {
+        kb = flsReads[famFlashBase >>> 0];
+        flsAddr = famFlashBase >>> 0;
+        flsSource = "register_family";
+    } else if (flashSizeBase && flsReads[flashSizeBase >>> 0] != null) {
+        kb = flsReads[flashSizeBase >>> 0];
+        flsAddr = flashSizeBase >>> 0;
+        flsSource = "register_target";
+    }
+    if (kb != null && kb > 0 && kb < 0xffff) {
+        info.flashSize = kb + " KiB";
+        info.flashSizeSource = flsSource;
+        info.flashSizeAddress = formatHexAddr(flsAddr);
+        info.flashSizeRawKb = kb;
+    } else if (!info.flashSize && /^stm32/i.test(seriesKey) && !devFamily) {
+        // Once DEV_ID confirms the exact STM32 family, reads at other families' addresses are noise.
+        for (const a of ALL_FLASHSIZE_ADDRS) {
+            const v = flsReads[a];
+            if (v != null && v > 0 && v < 0xffff) {
+                info.flashSize = v + " KiB";
+                info.flashSizeSource = "register_scan";
+                info.flashSizeAddress = formatHexAddr(a);
+                info.flashSizeRawKb = v;
+                break;
+            }
+        }
+    }
+    // UID: same order as flash size: corrected family, target configuration, then any STM32 candidate
+    const famUidBase = lookupStmBase(STM32_UID_BASE, seriesKey);
+    let uidWords = (famUidBase && uidReads[famUidBase >>> 0]) || (uidBase && uidReads[uidBase >>> 0]) || null;
+    if (!uidWords && /^stm32/i.test(seriesKey) && !devFamily) {
+        for (const a of ALL_UID_ADDRS) {
+            if (uidReads[a]) {
+                uidWords = uidReads[a];
+                break;
+            }
+        }
+    }
+    if (uidWords) info.uid = formatUid(uidWords);
+}
+
 function createChipParser(target) {
     const options = { target };
     const uidBase = uidBaseForTarget(target),
@@ -217,7 +269,10 @@ function createChipParser(target) {
         // Some drivers (H7, for example) print "flash size probed value 2048" in KiB instead of "flash size ="
         if (!info.flashSize) {
             const fp = clean.match(/flash size probed value\s+(\d+)/i);
-            if (fp) info.flashSize = fp[1] + " KiB";
+            if (fp) {
+                info.flashSize = fp[1] + " KiB";
+                info.flashSizeSource = "openocd_log";
+            }
         }
         if (isArteryTarget(target) && (m = clean.match(/device id\s*=\s*0x[0-9a-f]+\s*\((AT32[^)]+)\)/i))) {
             info.chip = m[1];
@@ -235,7 +290,10 @@ function createChipParser(target) {
             if (event.chip) info.chip = event.chip;
             if (event.deviceId && !idcodeLog) idcodeLog = event.deviceId;
         } else if (event.stage === "flash") {
-            if (event.flashSize && !info.flashSize) info.flashSize = normalizeFlashSize(event.flashSize);
+            if (event.flashSize && !info.flashSize) {
+                info.flashSize = normalizeFlashSize(event.flashSize);
+                info.flashSizeSource = "openocd_log";
+            }
         } else if (event.stage === "error") {
             if (!errors.includes(event.message)) errors.push(event.message);
         }
@@ -286,40 +344,9 @@ function createChipParser(target) {
             if (hwSeries && !usesFullIdcode(target) && hwSeries !== info.series && !devFamily) info.series = hwSeries;
             if (!info.coreMismatch && coreMatchesSeries(info.core, info.series) === false)
                 info.coreMismatch = `${info.core} ≠ ${info.series}`;
-            // Flash size: prefer the register at the corrected family's address (authoritative, overriding log-derived
-            // values), then the target configuration's address. If neither hits, accept a valid value at any candidate
-            // address only for STM32, so other chips do not show stray values.
-            {
-                const seriesKey = String(info.series || "").toLowerCase();
-                const famFlashBase = lookupStmBase(STM32_FLASHSIZE_BASE, seriesKey);
-                let kb = null;
-                if (famFlashBase && flsReads[famFlashBase >>> 0] != null) kb = flsReads[famFlashBase >>> 0];
-                else if (flashSizeBase && flsReads[flashSizeBase >>> 0] != null) kb = flsReads[flashSizeBase >>> 0];
-                if (kb != null && kb > 0 && kb < 0xffff) info.flashSize = kb + " KiB";
-                // Once DEV_ID confirms the exact STM32 family, reads at other families' addresses are noise.
-                else if (!info.flashSize && /^stm32/i.test(seriesKey) && !devFamily) {
-                    for (const a of ALL_FLASHSIZE_ADDRS) {
-                        const v = flsReads[a];
-                        if (v != null && v > 0 && v < 0xffff) {
-                            info.flashSize = v + " KiB";
-                            break;
-                        }
-                    }
-                }
-                // UID: same order as flash size: corrected family, target configuration, then any STM32 candidate
-                const famUidBase = lookupStmBase(STM32_UID_BASE, seriesKey);
-                let uidWords =
-                    (famUidBase && uidReads[famUidBase >>> 0]) || (uidBase && uidReads[uidBase >>> 0]) || null;
-                if (!uidWords && /^stm32/i.test(seriesKey) && !devFamily) {
-                    for (const a of ALL_UID_ADDRS) {
-                        if (uidReads[a]) {
-                            uidWords = uidReads[a];
-                            break;
-                        }
-                    }
-                }
-                if (uidWords) info.uid = formatUid(uidWords);
-            }
+            // Flash size and UID: prefer the register at the corrected family's address (authoritative, overriding
+            // log-derived values), then the target configuration's address, then any STM32 candidate before DEV_ID.
+            resolveFlashSizeAndUid(info, { flashSizeBase, uidBase, flsReads, uidReads, devFamily });
             // Vendor fingerprint: decode the ROM table PIDR to get the CoreSight designer, judge genuine/compatible for
             // STM32, and derive the chip vendor (unknown for Arm core ROM tables or failed reads)
             const rom = decodeRomPidr(info._pidr03, info._pidr47, info._cidr);

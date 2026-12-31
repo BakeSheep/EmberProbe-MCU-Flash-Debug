@@ -20,6 +20,9 @@ const CHIP_GROUPS = Object.freeze({
         "deviceId",
         "revId",
         "flashSize",
+        "flashSizeSource",
+        "flashSizeAddress",
+        "flashSizeRawKb",
         "uid",
         "endian"
     ],

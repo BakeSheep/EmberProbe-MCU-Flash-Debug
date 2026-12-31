@@ -84,6 +84,7 @@ class ProbeCoordinator {
                 code: "PROBE_BUSY",
                 requestedOperation,
                 activeOperation,
+                details: { activeOperation, requestedOperation },
                 retryable: true
             }
         );
@@ -96,6 +97,7 @@ class ProbeCoordinator {
                 code: "PROBE_BUSY",
                 requestedOperation: name,
                 activeOperation: "shutdown",
+                details: { activeOperation: "shutdown", requestedOperation: name },
                 retryable: false
             });
         if (this.anyActive()) throw this._busy(name);

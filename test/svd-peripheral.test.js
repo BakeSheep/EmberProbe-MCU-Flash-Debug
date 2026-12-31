@@ -148,6 +148,16 @@ class FakeDebugBridge {
             assert.equal(page.peripherals[0].registers[0].fields, undefined);
             await assert.rejects(service.list({ count: 0 }), { code: "INVALID_PARAMS" });
         });
+        await scenario("Compact register reads preserve values, selected fields and partial failures", async () => {
+            for (const partial of [false, true]) {
+                const read = await service.read({ targets: ["GPIOA.MODER"], partial, includeFields: false });
+                assert.ok(read.registers[0].value);
+                assert.equal(read.registers[0].fields, undefined);
+            }
+            await assert.rejects(service.read({ targets: ["GPIOA.MODER"], includeFields: 1 }), {
+                code: "INVALID_PARAMS"
+            });
+        });
         const read = await service.read({ targets: ["GPIOA.MODER.MODE0", "GPIOA.WIDE"] });
         assert.strictEqual(read.registers[0].value, "0x00000005");
         assert.strictEqual(read.registers[0].fields[0].enum, "Output");

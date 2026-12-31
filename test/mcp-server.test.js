@@ -339,6 +339,75 @@ const inspection = new AgentDebugInspection(debugBridge);
     const callsSince = (before) => bridge.calls.slice(before).map((call) => call.method);
     try {
         await require("./helpers/mcp-project")({ base, connect, startBridge, IOC, elfFile, sha256 });
+        await scenario("Continue a batch on the same MCP tool without another Bridge request", async () => {
+            let calls = 0;
+            const results = Array.from({ length: 64 }, (_, index) =>
+                index === 63 ? { index, error: { code: "FAIL", message: "last" } } : { index, data: "x".repeat(3000) }
+            );
+            const { client } = await connect({
+                factory: (opts) =>
+                    createServer({
+                        ...opts,
+                        call: async () => {
+                            calls++;
+                            return { status: "partial", succeeded: 63, failed: 1, failedIndices: [63], results };
+                        }
+                    })
+            });
+            try {
+                const call = (args, name = "cubemx_query") => client.callTool({ name, arguments: args });
+                const first = await call({ operations: [{ command: "pinout pin" }] });
+                const { resultCursor } = first.structuredContent;
+                assert.ok(resultCursor);
+                assert.equal(
+                    (await call({ resultCursor }, "rtos_snapshot")).structuredContent.error.code,
+                    "RESULT_CURSOR_STALE"
+                );
+                assert.equal((await call({ resultCursor, full: true })).structuredContent.error.code, "INVALID_PARAMS");
+                const seen = [];
+                let reply = first;
+                while (reply) {
+                    const page = JSON.parse(reply.content[0].text);
+                    assert.deepEqual(page, reply.structuredContent);
+                    assert.equal(page.failureReasons[0].message, "last");
+                    seen.push(...page.results);
+                    reply = page.resultCursor ? await call({ resultCursor: page.resultCursor }) : null;
+                }
+                assert.deepEqual(seen, results);
+                assert.equal(calls, 1);
+            } finally {
+                await client.close();
+            }
+        });
+        await scenario("Check paused session identity and epochs before serving a cached debug page", async () => {
+            const status = { paused: true, session: { id: "s" }, epoch: 2, inspectionEpoch: 3 };
+            const { client } = await connect({
+                factory: (opts) =>
+                    createServer({
+                        ...opts,
+                        call: async (_via, _target, method) => {
+                            if (method === "debug.status") return status;
+                            assert.equal(method, "debug.snapshot");
+                            return {
+                                sessionId: "s",
+                                stopEpoch: 2,
+                                inspectionEpoch: 3,
+                                locals: Array(90).fill({ value: "x".repeat(800) })
+                            };
+                        }
+                    })
+            });
+            try {
+                const call = (args) => client.callTool({ name: "debug_inspect", arguments: args });
+                const { resultCursor } = (await call({})).structuredContent;
+                assert.ok(resultCursor);
+                assert.ok((await call({ resultCursor })).structuredContent.locals.length);
+                status.epoch++;
+                assert.equal((await call({ resultCursor })).structuredContent.error.code, "DEBUG_INSPECTION_STALE");
+            } finally {
+                await client.close();
+            }
+        });
         await scenario("List every tool with annotations", async () => {
             const { client } = await connect();
             const { tools } = await client.listTools();

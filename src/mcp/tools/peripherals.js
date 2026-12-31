@@ -29,7 +29,7 @@ const PERIPHERAL_TOOLS = [
         name: "peripherals_list",
         title: "List SVD peripherals",
         toolset: "core",
-        description: "Search peripherals, registers and fields in bound SVD.",
+        description: "Page SVD registers via nextStart. Set includeFields for bit details.",
         methods: ["peripherals.list"],
         inputSchema: object({
             query: str(),
@@ -39,18 +39,24 @@ const PERIPHERAL_TOOLS = [
             includeFields: bool()
         }),
         resolveMethod: () => "peripherals.list",
-        request: (args) => ({ method: "peripherals.list", params: args })
+        request: (args) => ({ method: "peripherals.list", params: { start: 0, includeFields: false, ...args } })
     },
     {
         name: "peripherals_read",
         title: "Read peripheral registers",
         toolset: "core",
-        description: "Read SVD registers during sampling/debug (refuses read-clear); partial=true batches errors.",
+        description: "Read registers during sampling/debug. includeFields decodes bits. partial keeps errors.",
         methods: ["peripherals.read"],
         hardware: true,
-        inputSchema: object({ partial: bool(), targets: strings("", { minItems: 1, maxItems: 64 }) }, ["targets"]),
+        inputSchema: object(
+            { partial: bool(), includeFields: bool(), targets: strings("", { minItems: 1, maxItems: 64 }) },
+            ["targets"]
+        ),
         resolveMethod: () => "peripherals.read",
-        request: (args) => ({ method: "peripherals.read", params: args })
+        request: (args) => ({
+            method: "peripherals.read",
+            params: { includeFields: args.targets.some((t) => t.split(".").length > 2), ...args }
+        })
     },
     {
         name: "peripherals_write",

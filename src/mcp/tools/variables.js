@@ -82,7 +82,7 @@ const VARIABLE_TOOLS = [
         name: "variables_read",
         title: "Read or sample variables",
         toolset: "core",
-        description: "Read ELF/DWARF variables once (default) or pass count>=2 for bounded sampling (≤25 min).",
+        description: "Read variables or sample with count>=2. Large scalar batches use rows.",
         methods: ["variables.read", "variables.sample"],
         hardware: true,
         cancellable: (args) => (args?.count ?? 1) >= 2,
@@ -106,6 +106,7 @@ const VARIABLE_TOOLS = [
                     params: {
                         variables: toSpecs(args.variables),
                         count,
+                        compact: true,
                         intervalMs,
                         ...(args.summaryOnly ? { summaryOnly: true } : {})
                     },

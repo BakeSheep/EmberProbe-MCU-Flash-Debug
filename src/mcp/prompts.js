@@ -74,9 +74,10 @@ const PROMPTS = Object.freeze([
             "Modify an STM32CubeMX configuration through a candidate .ioc/.ioc2 and regenerate initialization code.",
         toolset: "cubemx",
         steps: [
-            "For an empty workspace or new relative subdirectory inside a trusted workspace, use `cubemx_init` (follows host fullAccess or explicit approval).",
-            "Use `workspace_status` (sections: cubemx) and `cubemx_inspect` (mode: summary/keys/commands/quick_check) to inspect the project and supported CubeMX2 commands. Use `cubemx_query` to query staged .ioc2 values when needed.",
-            "Use `cubemx_operation` (action: deep_check) when sandbox regenerability check is needed. Stage changes with `cubemx_prepare` (inline changes/deletions/candidatePath for .ioc, or operations for .ioc2) and retain the returned candidateHash.",
+            "For an empty workspace or new relative subdirectory inside a trusted workspace, use `cubemx_init` (follows host fullAccess or explicit approval). Check `activeProjectBound` in its result and call `workspace_config({ iocPath })` if the workspace is not yet bound to the new project.",
+            "Use `workspace_status` (sections: cubemx) and `cubemx_inspect` (mode: summary/keys/commands/quick_check) to inspect the project and supported CubeMX2 commands. Use `cubemx_query` (with optional `filter`, e.g. 'channel|prescaler') to query staged .ioc2 or candidate values.",
+            "For CubeMX2 (.ioc2), discover settable parameter paths, types and legal values with `sw-config list-available-parameters` (not `list-parameters`), set pin labels with `pinout add-label`, and re-query after enabling a channel or adding labels (GPIO paths include `(LABEL)`). When specific peripheral pins are required, calling `pinout assign-signal` before `peripherals enable` avoids auto-assigned pin conflicts.",
+            "Use `cubemx_operation` (action: deep_check) when sandbox regenerability check is needed. Stage changes with `cubemx_prepare` (inline changes/deletions/candidatePath for .ioc, or batched `operations` for .ioc2; pass `candidateHash` with `operations` to append onto a saved candidate) and retain the returned candidateHash.",
             "Use `cubemx_generate` (wait: true default to wait, or wait: false for background with `cubemx_inspect` mode: status). Submit a confirmation ID only when the execution tool returns one for the reviewed plan.",
             "Verify the reported generation result and changed files before claiming success. Use `cubemx_operation` (action: cancel) only when the user asks to stop a running operation."
         ]

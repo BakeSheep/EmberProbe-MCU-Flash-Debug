@@ -354,11 +354,34 @@ class AgentOperations {
         return entry;
     }
     assertLivePanel(entry, panelId = entry?.panelId) {
-        if (!entry?.ready || entry.disposed)
-            throw Object.assign(new Error("The requested Live Watch panel is not open and ready"), {
-                code: "LIVE_PANEL_NOT_OPEN",
-                details: { panelId }
-            });
+        if (!entry?.ready || entry.disposed) {
+            let backgroundHistoryAvailable = false;
+            if (panelId !== undefined) {
+                const fallback =
+                    this.host._sampling?.agentChart ||
+                    (!this.host._livePanels?.size ? { watchKey: CACHE_KEYS.watchList, archiveOnly: true } : null);
+                if (fallback) {
+                    const rows = this.host._samplingArchive?.status(
+                        this.host._debugSamplingScope(fallback.watchKey)
+                    )?.rows;
+                    backgroundHistoryAvailable = Boolean(rows > 0);
+                }
+            }
+            throw Object.assign(
+                new Error(
+                    backgroundHistoryAvailable
+                        ? "The requested Live Watch panel is not open and ready; background chart history is available if you omit panelId"
+                        : "The requested Live Watch panel is not open and ready"
+                ),
+                {
+                    code: "LIVE_PANEL_NOT_OPEN",
+                    details: {
+                        panelId,
+                        ...(backgroundHistoryAvailable ? { backgroundHistoryAvailable: true, omitPanelId: true } : {})
+                    }
+                }
+            );
+        }
     }
     listLivePanels() {
         const focused = this.host._focusedLivePanel();
@@ -380,8 +403,10 @@ class AgentOperations {
     historyStatus(params) {
         const entry = this.historyEntry(params.panelId, true);
         const status = this.host._historyFeed.archiveStatus(entry);
+        const source = entry.panelId !== undefined ? "panel" : entry.archiveOnly ? "archive" : "background";
         return {
-            panelId: entry.panelId,
+            source,
+            ...(entry.panelId !== undefined ? { panelId: entry.panelId } : { omitPanelId: true }),
             historyRevision: entry.historyRevision || 0,
             hasHistory: status.rows > 0,
             ...status
@@ -774,7 +799,9 @@ class AgentOperations {
                     ...this.host._writes.firmwareConsistency(elfResult),
                     ...(summary
                         ? { summary: Object.fromEntries(summary), completedSamples: completed, lastTimestamp }
-                        : { samples: result }),
+                        : params.compact === true
+                          ? agentPlans.sampleRows(result)
+                          : { samples: result }),
                     ...(variableErrors.length
                         ? {
                               status: "partial",
@@ -1121,16 +1148,23 @@ class AgentOperations {
     // Reads and decodes the Cortex-M fault registers; shares the _chipInfoRunning lock with chip.read (only one
     // one-shot OpenOCD process at a time)
     async readFault() {
-        const busy = (key, code) => {
-            throw Object.assign(new Error(this.host._t(key)), { i18nKey: key, code });
+        const busy = (key, code, activeOperation) => {
+            throw Object.assign(new Error(this.host._t(key)), {
+                i18nKey: key,
+                code,
+                ...(activeOperation
+                    ? { activeOperation, details: { activeOperation, requestedOperation: "faultRead" } }
+                    : {})
+            });
         };
         const router = this._router();
         const faultResolved = router.requireOperation("faultRead");
         if (this.host._chipInfoRunning) busy("chip.reading", "CHIP_READ_RUNNING");
-        if (this.host._downloadRunning) busy("chip.busyDownload", "PROBE_BUSY");
-        if (this.host._sampling.running) busy("chip.busyLive", "PROBE_BUSY");
-        if (this.readRunning) busy("chip.busyAgent", "PROBE_BUSY");
-        if (this.host.debugLaunch.starting || this.host.debugLaunch.liveSession()) busy("chip.busyDebug", "PROBE_BUSY");
+        if (this.host._downloadRunning) busy("chip.busyDownload", "PROBE_BUSY", "download");
+        if (this.host._sampling.running) busy("chip.busyLive", "PROBE_BUSY", "liveWatch");
+        if (this.readRunning) busy("chip.busyAgent", "PROBE_BUSY", "agentRead");
+        if (this.host.debugLaunch.starting || this.host.debugLaunch.liveSession())
+            busy("chip.busyDebug", "PROBE_BUSY", "debug");
         const elfLoad = this.host._elfService.load().catch(() => null);
         await faultResolved.facet.validateConfig?.();
         await this.host._rtt?.yieldOwnSession("chipInfo");
@@ -1142,7 +1176,8 @@ class AgentOperations {
             await elfLoad;
             router.assertOperationCurrent(faultResolved, "faultRead");
             const assertLease = () => {
-                if (lease.released) busy("chip.busyAgent", "PROBE_BUSY");
+                if (lease.released)
+                    busy("chip.busyAgent", "PROBE_BUSY", this.host._probeCoordinator.firstActive() || "agentRead");
                 router.assertOperationCurrent(faultResolved, "faultRead");
             };
             return await faultResolved.facet.read(

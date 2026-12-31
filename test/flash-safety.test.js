@@ -392,11 +392,26 @@ const { FirmwareRecord } = require("../src/services/firmwareRecord");
             };
             const flashed = await service.execute(params);
             assert.strictEqual(flashed.verified, true);
+            assert.strictEqual(flashed.rttYielded, undefined);
             assert.deepStrictEqual(flashed.programming, {
                 unchanged: false,
                 flashClockKhz: 12000,
                 speedFallback: true
             });
+            // When RTT held the probe and yielded for flash, the receipt reports rttYielded: true.
+            const { confirmationId: _spent, ...planParams } = params;
+            const freshPlan = await service.authorize(planParams);
+            const rttLease = coordinator.acquire("rtt");
+            service.yieldRtt = () => {
+                rttLease.release();
+                return Promise.resolve();
+            };
+            const flashedAfterYield = await service.execute({
+                ...planParams,
+                confirmationId: freshPlan.confirmationId
+            });
+            assert.strictEqual(flashedAfterYield.verified, true);
+            assert.strictEqual(flashedAfterYield.rttYielded, true);
             await assert.rejects(service.execute(params), /invalid/);
         } finally {
             release?.();
@@ -419,7 +434,13 @@ const { FirmwareRecord } = require("../src/services/firmwareRecord");
             }
         });
         const live = coordinator.acquire("liveWatch");
-        await assert.rejects(service.execute({}), { code: "PROBE_BUSY", activeOperation: "liveWatch" });
+        await assert.rejects(
+            service.execute({}),
+            (error) =>
+                error.code === "PROBE_BUSY" &&
+                error.activeOperation === "liveWatch" &&
+                error.details?.activeOperation === "liveWatch"
+        );
         assert.deepStrictEqual(yields, [], "a flash that cannot start leaves RTT attached");
         live.release();
         const rtt = coordinator.acquire("rtt");

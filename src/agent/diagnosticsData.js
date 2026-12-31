@@ -264,14 +264,22 @@ const DIAGNOSTICS_DATA = {
     ],
     LIVE_PANEL_NOT_OPEN: [
         "live_watch",
-        "没有可用的实时图表面板，无法读取其历史缓冲。",
-        ["打开“实时变量图表”面板并采集数据后重试。"],
+        "指定的实时图表面板未打开或未就绪，无法读取该面板的历史缓冲。",
+        [
+            '若 details.backgroundHistoryAvailable 为真，省略 panelId 重试 chart_history_query / chart_export_csv 读取后台历史；否则用 {{method:workspace.status}}（sections: ["charts"]）确认可用来源或打开实时图表面板。'
+        ],
         true
     ],
     INVALID_PANEL_ID: [
         "input",
         "指定的图表面板 ID 无效。",
         ['用 {{method:workspace.status}}（sections: ["charts"]）查看有效的 panelId。'],
+        false
+    ],
+    RESULT_CURSOR_STALE: [
+        "input",
+        "结果游标已过期，或当前工具与工程窗口和原请求不一致。",
+        ["核对原工具和工作区。已过期的快照无法恢复，不要自动重复采样或变更操作。"],
         false
     ],
     HISTORY_CURSOR_STALE: [

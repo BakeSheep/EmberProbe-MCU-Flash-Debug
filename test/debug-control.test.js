@@ -150,7 +150,11 @@ class FunctionBreakpoint {
         await service.updateBreakpoints({ action: "add", type: "source", file: "main.c", line: 4 });
         await service.updateBreakpoints({ action: "add", type: "source", file: "main.c", line: 4 });
         assert.strictEqual(breakpoints.length, 1, "adding an existing source breakpoint should be idempotent");
-        await service.updateBreakpoints({ action: "add", type: "function", function: "main" });
+        const changed = await service.updateBreakpoints({ action: "add", type: "function", function: "main" });
+        assert.deepEqual(
+            changed.breakpoints.map((item) => item.function),
+            ["main"]
+        );
         assert.strictEqual(breakpoints.length, 2);
         const listed = await service.listBreakpoints();
         assertFields(listed.breakpoints[0], { line: 4, verified: true });

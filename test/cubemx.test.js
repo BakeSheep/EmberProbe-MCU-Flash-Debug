@@ -1013,6 +1013,9 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                 assert(summaryInspect.summary);
                 assertFields(summaryInspect, { full: false, content: undefined, values: undefined });
 
+                const keysInspect = await service.inspect({ mode: "keys", summary: true });
+                assert.equal(keysInspect.content, undefined);
+                assert.equal(keysInspect.values["USART1.BaudRate"], "115200");
                 // Inspect with prefix filter
                 const prefixInspect = await service.inspect({ prefix: "USART1" });
                 assert.strictEqual(prefixInspect.values["USART1.BaudRate"], "115200");

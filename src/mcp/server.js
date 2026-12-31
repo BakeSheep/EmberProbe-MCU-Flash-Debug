@@ -30,6 +30,8 @@ const { callVia } = require("../agent/client");
 const flashCommon = require("../hardware/flashCommon");
 const tools = require("./tools");
 const results = require("./results");
+const { createResultPages } = require("./resultPages");
+const { project } = require("./projections");
 const confirm = require("./confirm");
 const prompts = require("./prompts");
 
@@ -109,6 +111,45 @@ function assertBatchResult(value) {
     }
 }
 
+async function resumePage(pages, scope, args, call) {
+    if (Object.keys(args).length !== 1)
+        throw Object.assign(new Error("Use resultCursor without other options"), { code: "INVALID_PARAMS" });
+    const page = pages.read(scope, args.resultCursor);
+    if (page.sessionId && page.stopEpoch !== undefined) {
+        const status = await call("debug.status", {});
+        if (
+            !status.paused ||
+            status.inspectionBusy ||
+            status.session?.id !== page.sessionId ||
+            status.epoch !== page.stopEpoch ||
+            status.inspectionEpoch !== page.inspectionEpoch
+        ) {
+            throw Object.assign(new Error("Debug state changed since the first page"), {
+                code: "DEBUG_INSPECTION_STALE"
+            });
+        }
+    }
+    return results.success(page);
+}
+
+function listWindows(opts, bindWindow) {
+    const workspaces = availableWorkspaces(opts)
+        .slice(0, 64)
+        .map((entry) => {
+            const located = locate(entry.primaryWorkspace, {
+                entries: [entry],
+                instance: entry.instanceId
+            });
+            return {
+                workspaceId: bindWindow(located),
+                name: path.basename(entry.primaryWorkspace),
+                host: entry.hostApp,
+                window: entry.instanceId.slice(0, 8)
+            };
+        });
+    return results.success({ workspaces });
+}
+
 /**
  * @param {{ env?: NodeJS.ProcessEnv, cwd?: string, call?: typeof callVia, progressIntervalMs?: number, registryDir?: string, clock?: typeof SYSTEM_CLOCK }} [options]
  */
@@ -116,6 +157,7 @@ function createServer(options = {}) {
     const env = options.env || process.env;
     const clock = options.clock || SYSTEM_CLOCK;
     const bridgeCall = options.call || callVia;
+    const pages = createResultPages(clock);
     const enabled = tools.TOOLS;
     const enabledPrompts = prompts.PROMPTS;
     const byName = new Map(enabled.map((tool) => [tool.name, tool]));
@@ -341,21 +383,7 @@ function createServer(options = {}) {
             const via = channel();
             const opts = { ...via, env: { ...process.env, ...env }, explicit: !!env.EMBERPROBE_WORKSPACE };
             if (tool.name === "workspace_list") {
-                const workspaces = availableWorkspaces(opts)
-                    .slice(0, 64)
-                    .map((entry) => {
-                        const located = locate(entry.primaryWorkspace, {
-                            entries: [entry],
-                            instance: entry.instanceId
-                        });
-                        return {
-                            workspaceId: bindWindow(located),
-                            name: path.basename(entry.primaryWorkspace),
-                            host: entry.hostApp,
-                            window: entry.instanceId.slice(0, 8)
-                        };
-                    });
-                return results.success({ workspaces });
+                return listWindows(opts, bindWindow);
             }
             const binding = bindings.get(workspaceId);
             if (workspaceId !== undefined && !binding) {
@@ -386,6 +414,8 @@ function createServer(options = {}) {
                     cancellable ? extra.signal : undefined
                 );
             };
+            const scope = JSON.stringify([tool.name, workspaceId, target, located?.instanceId]);
+            if (args.resultCursor !== undefined) return await resumePage(pages, scope, args, call);
             const flashSlot = binding || defaultPending;
             if (tool.kind === "flash") return await runFlash(tool, args, call, target, extra, flashSlot, track);
             if (tool.confirm) return await runConfirmable(tool, args, call, target, extra, track);
@@ -393,7 +423,8 @@ function createServer(options = {}) {
             track(request.method, "execute");
             const value = await call(request.method, request.params || {}, request.timeoutMs);
             assertBatchResult(value);
-            return results.success(tool.result ? tool.result(value, args, { workspace: target }) : value);
+            const output = project(tool.name, tool.result ? tool.result(value, args, { workspace: target }) : value);
+            return results.success(tool.inputSchema.properties.resultCursor ? pages.first(scope, output) : output);
         } catch (error) {
             return results.failure(error, { tool: tool.name, action: activeMethod, stage: activeStage });
         }

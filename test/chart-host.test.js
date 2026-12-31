@@ -615,9 +615,35 @@ async function panels() {
         p._chartHistory = null;
         const beforeRevision = entry.historyRevision;
         const otherMessageCount = panels[0].messages.length;
-        assert.strictEqual(routes["chart.history.status"]({ panelId: 2 }).rows, 2);
+        const panel2Status = routes["chart.history.status"]({ panelId: 2 });
+        assert.strictEqual(panel2Status.rows, 2);
+        assert.strictEqual(panel2Status.source, "panel");
+        assert.strictEqual(panel2Status.panelId, 2);
+        assert.strictEqual(panel2Status.omitPanelId, undefined);
         await rejectsCode(routes["chart.history.clear"]({}), "INVALID_PARAMS");
         await rejectsCode(routes["chart.history.clear"]({ panelId: 3 }), "LIVE_PANEL_NOT_OPEN");
+        // When background chart history exists without a focused ready panel, status reports source + omitPanelId,
+        // and requesting a non-ready panelId tells the caller backgroundHistoryAvailable + omitPanelId.
+        const savedFocused = p._focusedLivePanel;
+        const savedAgentChart = p._sampling.agentChart;
+        p._focusedLivePanel = () => null;
+        p._sampling.agentChart = { watchKey: "agent.chart", historyRevision: 4 };
+        scopes.set(p._debugSamplingScope("agent.chart"), { rows: 5, variables: ["bg"] });
+        const bgStatus = routes["chart.history.status"]({});
+        assert.strictEqual(bgStatus.source, "background");
+        assert.strictEqual(bgStatus.omitPanelId, true);
+        assert.strictEqual(bgStatus.panelId, undefined);
+        assert.strictEqual(bgStatus.rows, 5);
+        assert.throws(
+            () => routes["chart.history.status"]({ panelId: 3 }),
+            (error) =>
+                error.code === "LIVE_PANEL_NOT_OPEN" &&
+                error.details?.panelId === 3 &&
+                error.details?.backgroundHistoryAvailable === true &&
+                error.details?.omitPanelId === true
+        );
+        p._focusedLivePanel = savedFocused;
+        p._sampling.agentChart = savedAgentChart;
         assert.deepStrictEqual(await routes["chart.history.clear"]({ panelId: 2 }), {
             panelId: 2,
             historyRevision: beforeRevision + 1

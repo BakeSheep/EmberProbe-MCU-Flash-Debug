@@ -11,10 +11,21 @@ const project2 = require("../src/services/cubemx2Project");
 
 const fixture = path.join(__dirname, "fixtures/cubemx2/c593.ioc2");
 const USART = '"USART1": { "driverId": "STMicroelectronics::Device:STM32CubeMX2 Config:USART" },\n    ';
+const SPI2 = '"SPI2": { "driverId": "STMicroelectronics::Device:STM32CubeMX2 Config:SPI" },\n    ';
+const PERIPH_SNIPPETS = { USART1: USART, SPI2 };
 
 // A CubeMX2 backend that understands just enough commands to configure and generate the fixture project.
 function fakeCubeMx2(waRoot) {
-    const state = { started: 0, live: 0, commands: [], areas: [], closeResult: true, rcc: "rcc v1\n", stamp: 0 };
+    const state = {
+        started: 0,
+        live: 0,
+        commands: [],
+        areas: [],
+        closeResult: true,
+        rcc: "rcc v1\n",
+        stamp: 0,
+        failSave: false
+    };
     const pending = new Map();
     const option = (argv, name) => argv.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
     state.startBackend = async (_bundle, options) => {
@@ -50,22 +61,75 @@ function fakeCubeMx2(waRoot) {
                         return [{ name: "project", path: path.join(area, "project") }];
                     }
                     case "peripherals enable":
-                    case "peripherals disable":
-                        pending.set(project, [argv[1], option(argv, "peripheral")]);
+                    case "peripherals disable": {
+                        const list = pending.get(project) || [];
+                        list.push([argv[1], option(argv, "peripheral")]);
+                        pending.set(project, list);
                         return { message: "ok" };
+                    }
                     case "project save": {
-                        const [action] = pending.get(project) || [];
-                        if (action === "enable")
-                            await fs.writeFile(project, text.replace('"RCC": {', USART + '"RCC": {'));
-                        if (action === "disable") await fs.writeFile(project, text.replace(USART, ""));
+                        if (state.failSave) throw failure("CUBEMX2_COMMAND_FAILED", "Simulated save failure");
+                        let nextText = text;
+                        for (const [action, name] of pending.get(project) || []) {
+                            const snippet = PERIPH_SNIPPETS[name] || USART;
+                            if (action === "enable" && !nextText.includes(`"${name}"`))
+                                nextText = nextText.replace('"RCC": {', snippet + '"RCC": {');
+                            if (action === "disable") nextText = nextText.replace(snippet, "");
+                        }
+                        pending.delete(project);
+                        if (nextText !== text) await fs.writeFile(project, nextText);
                         return undefined;
                     }
                     case "clock get-clock-status":
                         return { status: "valid" };
-                    case "peripherals list":
-                        return text.includes('"USART1"')
-                            ? ["MPU", "ICACHE", "RCC", "NVIC", "USART1"]
-                            : ["MPU", "ICACHE", "RCC", "NVIC"];
+                    case "sw-config list-available-parameters":
+                        return [
+                            {
+                                parameter: "basic/time_base/prescaler",
+                                value: "0",
+                                readonly: false,
+                                attributes: {
+                                    type: "number",
+                                    default: 0,
+                                    possibleValues: "restricted",
+                                    bounds: { minimum: 0, maximum: 65535 }
+                                },
+                                actions: [{ type: "include", condition: "true" }]
+                            },
+                            {
+                                parameter: "channels/Channel 3/use_channel",
+                                value: "false",
+                                readonly: false,
+                                attributes: { type: "boolean", default: false, possibleValues: "any" },
+                                actions: [{}]
+                            },
+                            {
+                                parameter: "pins/PC0 (USER_LED)/basic/output_init_state",
+                                value: "RESET",
+                                readonly: false,
+                                attributes: {
+                                    type: "enum",
+                                    default: "RESET",
+                                    oneOf: [
+                                        { const: "RESET", title: "Low" },
+                                        { const: "SET", title: "High" }
+                                    ]
+                                },
+                                actions: [{}]
+                            }
+                        ];
+                    case "sw-config list-parameters":
+                        return [
+                            "basic/time_base/prescaler",
+                            "channels/CC3/use_channel",
+                            "pins/PC0/basic/output_init_state"
+                        ];
+                    case "peripherals list": {
+                        const list = ["MPU", "ICACHE", "RCC", "NVIC"];
+                        if (text.includes('"USART1"')) list.push("USART1");
+                        if (text.includes('"SPI2"')) list.push("SPI2");
+                        return list;
+                    }
                     case "peripherals view":
                         if (option(argv, "peripheral") === "NOPE")
                             throw failure("CUBEMX2_COMMAND_FAILED", "Configurable element with name 'NOPE' not found.");
@@ -191,6 +255,9 @@ const exists = (file) =>
                 assert.strictEqual(created.initialized, true);
                 assert.strictEqual(created.generated, true);
                 assert.strictEqual(created.generator, "cubemx2");
+                assert.strictEqual(created.configuredIocPath, null);
+                assert.strictEqual(created.activeProjectBound, false);
+                assert.match(created.nextStep, /workspace_config/);
                 assert.strictEqual(fake.live, 0);
                 assert.ok(fake.commands.includes("ide-project generate"));
                 assert.strictEqual(
@@ -223,6 +290,24 @@ const exists = (file) =>
                 );
                 const secondIocPath = path.join(ws, "second", "c593.ioc2");
                 assert.strictEqual(await exists(secondIocPath), true);
+                const boundInitService = new CubeMxService({
+                    platform: "linux",
+                    storage: { get: () => undefined, update: async () => {} },
+                    storageDir: path.join(root, "init-bound-storage"),
+                    stagingDir: path.join(root, "init-bound-staging"),
+                    fullAccess: () => true,
+                    config: () => ({ iocPath: path.join(ws, "bound", "c593.ioc2"), cubemx2Path: fixture }),
+                    roots: () => [ws],
+                    cubemx2: {
+                        installation: async () => ({ version: "1.2.0", executable: fixture }),
+                        applicationBundle: async () => ({ version: "1.2.0" }),
+                        startBackend: fake.startBackend
+                    }
+                });
+                const bound = await boundInitService.init({ directory: "bound", cpn: "STM32C593RET6", name: "c593" });
+                assert.strictEqual(bound.activeProjectBound, true);
+                assert.strictEqual(bound.configuredIocPath, path.join(ws, "bound", "c593.ioc2"));
+                assert.strictEqual(bound.nextStep, undefined);
                 const secondSummary = project2.summarize(
                     project2.parseIoc2(await fs.readFile(secondIocPath, "utf8")),
                     secondIocPath
@@ -376,6 +461,9 @@ const exists = (file) =>
                 version: "1.2.0",
                 launcherVersion: "1.1.2"
             });
+            const keys = await service.inspect({ mode: "keys", summary: true });
+            assert.ok(keys.internalFiles.length);
+            assert.equal(keys.content, undefined);
             const values = await service.inspect({ prefix: "project/.settings/peripherals" });
             assert.deepStrictEqual(Object.keys(values.values), ["project/.settings/peripherals.store.json"]);
             assert.strictEqual(fake.started, 0);
@@ -413,14 +501,70 @@ const exists = (file) =>
         });
 
         let firstResult;
+        await scenario("Keep parameter summaries compact with types/values/bounds and filter on demand", async () => {
+            const operations = [{ command: "sw-config list-available-parameters", args: { "resource-name": "TIM2" } }];
+            const brief = await service.query({ operations, full: false });
+            assert.deepStrictEqual(brief.results[0].data, [
+                {
+                    parameter: "basic/time_base/prescaler",
+                    value: "0",
+                    readonly: false,
+                    type: "number",
+                    bounds: { minimum: 0, maximum: 65535 }
+                },
+                {
+                    parameter: "channels/Channel 3/use_channel",
+                    value: "false",
+                    readonly: false,
+                    type: "boolean"
+                },
+                {
+                    parameter: "pins/PC0 (USER_LED)/basic/output_init_state",
+                    value: "RESET",
+                    readonly: false,
+                    type: "enum",
+                    values: ["RESET", "SET"]
+                }
+            ]);
+            const filtered = await service.query({
+                operations: [
+                    ...operations,
+                    { command: "sw-config list-parameters", args: { "resource-name": "TIM2" } }
+                ],
+                filter: "channel|output_init_state",
+                full: false
+            });
+            assert.strictEqual(filtered.results[0].filtered, true);
+            assert.strictEqual(filtered.results[0].total, 3);
+            assert.strictEqual(filtered.results[0].matched, 2);
+            assert.deepStrictEqual(
+                filtered.results[0].data.map((item) => item.parameter),
+                ["channels/Channel 3/use_channel", "pins/PC0 (USER_LED)/basic/output_init_state"]
+            );
+            assert.strictEqual(filtered.results[1].filtered, true);
+            assert.deepStrictEqual(filtered.results[1].data, [
+                "channels/CC3/use_channel",
+                "pins/PC0/basic/output_init_state"
+            ]);
+            const full = await service.query({ operations, full: true });
+            assert.strictEqual(full.results[0].data[0].attributes.type, "number");
+            assert.ok(Array.isArray(full.results[0].data[0].actions));
+            await rejectsCode(service.query({ operations, filter: "   |  " }), "INVALID_ARGUMENT");
+            await rejectsCode(service.query({ operations, filter: "a\nb" }), "INVALID_ARGUMENT");
+        });
+
         await scenario("Prepare a candidate with operations and generate it into the workspace", async () => {
             await rejectsCode(service.prepare({ content: original }), "INVALID_ARGUMENT");
             await rejectsCode(service.prepare({ candidatePath: iocPath }), "INVALID_ARGUMENT");
             await rejectsCode(
-                service.prepare({ operations: [{ command: "peripherals list" }], candidateHash: "0".repeat(64) }),
+                service.prepare({ operations: [{ command: "peripherals list" }], candidateHash: "not-a-hash" }),
                 "INVALID_ARGUMENT"
             );
-            // Batch failures report the failing operation index, completed count, command, and flag arguments.
+            await rejectsCode(
+                service.prepare({ operations: [{ command: "peripherals list" }], candidateHash: "0".repeat(64) }),
+                "CUBEMX_PROJECT_CHANGED"
+            );
+            // Batch failures report the failing operation index, completed count, saved=false, command, and flags.
             await assert.rejects(
                 service.prepare({
                     operations: [
@@ -433,6 +577,8 @@ const exists = (file) =>
                     assert.strictEqual(error.details.operationIndex, 1);
                     assert.strictEqual(error.details.totalOperations, 2);
                     assert.strictEqual(error.details.completedOperations, 1);
+                    assert.strictEqual(error.details.saved, false);
+                    assert.strictEqual(error.details.parentCandidateHash, undefined);
                     assert.strictEqual(error.details.command, "peripherals view");
                     assert.deepStrictEqual(error.details.args, ["--peripheral=NOPE"]);
                     return true;
@@ -443,6 +589,7 @@ const exists = (file) =>
                 operations: [{ command: "peripherals enable", args: { peripheral: "USART1", mode: "Async" } }]
             });
             assert.match(prepared.candidateHash, /^[0-9a-f]{64}$/);
+            assert.strictEqual(prepared.parentCandidateHash, undefined);
             assert.deepStrictEqual(prepared.operationResults, [
                 { command: "peripherals enable", data: { message: "ok" } }
             ]);
@@ -451,6 +598,74 @@ const exists = (file) =>
             assert.strictEqual(prepared.changes[0].path, "configuration.USART1");
             assert.match(prepared.question, /\.ioc2/);
             assert.strictEqual(await workspaceFile("c593.ioc2"), original);
+
+            // A failing incremental batch preserves the parent candidate and reports saved: false + parentCandidateHash.
+            await assert.rejects(
+                service.prepare({
+                    candidateHash: prepared.candidateHash,
+                    operations: [
+                        { command: "peripherals enable", args: { peripheral: "SPI2", mode: "FullDuplex" } },
+                        { command: "peripherals view", args: { peripheral: "NOPE" } }
+                    ]
+                }),
+                (error) => {
+                    assert.strictEqual(error.code, "CUBEMX2_COMMAND_FAILED");
+                    assert.strictEqual(error.details.operationIndex, 1);
+                    assert.strictEqual(error.details.completedOperations, 1);
+                    assert.strictEqual(error.details.saved, false);
+                    assert.strictEqual(error.details.parentCandidateHash, prepared.candidateHash);
+                    return true;
+                }
+            );
+            // A save failure also reports saved: false and leaves the parent candidate intact.
+            fake.failSave = true;
+            await assert.rejects(
+                service.prepare({
+                    candidateHash: prepared.candidateHash,
+                    operations: [{ command: "peripherals enable", args: { peripheral: "SPI2", mode: "FullDuplex" } }]
+                }),
+                (error) => {
+                    assert.strictEqual(error.code, "CUBEMX2_COMMAND_FAILED");
+                    assert.strictEqual(error.details.saved, false);
+                    assert.strictEqual(error.details.command, "project save");
+                    assert.strictEqual(error.details.parentCandidateHash, prepared.candidateHash);
+                    return true;
+                }
+            );
+            fake.failSave = false;
+
+            // Parent candidate remains intact and supports incremental appending with cumulative workspace diff.
+            const parentQuery = await service.query({
+                candidateHash: prepared.candidateHash,
+                operations: [{ command: "peripherals list" }]
+            });
+            assert.deepStrictEqual(parentQuery.results[0].data, ["MPU", "ICACHE", "RCC", "NVIC", "USART1"]);
+            const appended = await service.prepare({
+                summary: true,
+                candidateHash: prepared.candidateHash,
+                operations: [{ command: "peripherals enable", args: { peripheral: "SPI2", mode: "FullDuplex" } }]
+            });
+            assert.strictEqual(appended.parentCandidateHash, prepared.candidateHash);
+            assert.notStrictEqual(appended.candidateHash, prepared.candidateHash);
+            assert.strictEqual(appended.changesSummary.byCategory.peripherals, 2);
+            const appendedQuery = await service.query({
+                candidateHash: appended.candidateHash,
+                operations: [{ command: "peripherals list" }]
+            });
+            assert.deepStrictEqual(appendedQuery.results[0].data, ["MPU", "ICACHE", "RCC", "NVIC", "USART1", "SPI2"]);
+
+            // Cross-project candidates (different workingAreaId) are rejected for incremental prepare.
+            const foreignContent = project2.withWorkingArea(original, project2.newWorkingAreaId());
+            const foreignHash = require("../src/services/cubemxProject").hash(foreignContent);
+            const candidatesDir = path.join(service.store.projectDir(workspace), "candidates");
+            await fs.writeFile(path.join(candidatesDir, foreignHash + ".ioc2"), foreignContent);
+            await rejectsCode(
+                service.prepare({
+                    candidateHash: foreignHash,
+                    operations: [{ command: "peripherals list" }]
+                }),
+                "CUBEMX_PROJECT_CHANGED"
+            );
             // cubemx_query reads workspace .ioc2 by default, or the prepared candidate when candidateHash is passed.
             const diskQuery = await service.query({ operations: [{ command: "peripherals list" }] });
             assert.strictEqual(diskQuery.candidateHash, undefined);
