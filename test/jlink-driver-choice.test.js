@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const { resolveJlinkDriverTarget } = require("../src/services/jlinkDriverChoice");
 const jlinkDriverChoice = (inventory, probeSerial, selection, platform, arch) =>
     resolveJlinkDriverTarget(inventory, probeSerial, selection, null, platform, arch).choice || null;
@@ -104,8 +105,7 @@ const unlisted = device("4321");
 unlisted.pid = "9999";
 const notSwitchable = resolveTarget({ available: true, devices: [unlisted] }).error;
 assert.strictEqual(notSwitchable.code, "PROBE_DRIVER_NOT_SWITCHABLE");
-assert.strictEqual(notSwitchable.i18nKey, "probe.driverNotSwitchable");
-assert.strictEqual(notSwitchable.reasonKey, "probe.driverReasonProduct");
+assertFields(notSwitchable, { i18nKey: "probe.driverNotSwitchable", reasonKey: "probe.driverReasonProduct" });
 
 // The blocked operation's driver error carries the exact device and whether the helper may switch it.
 function driverError(connection) {
@@ -473,8 +473,8 @@ async function main() {
             return { ...connection, inventory: currentInventory };
         };
         const changing = provider._connectedProbes.changeDriver("winusb");
-        assert.throws(() => provider._connectedProbes.assertDriverIdle(), { code: "PROBE_DRIVER_BUSY" });
-        await assert.rejects(provider._connectedProbes.changeDriver("segger"), { code: "PROBE_DRIVER_BUSY" });
+        throwsCode(() => provider._connectedProbes.assertDriverIdle(), "PROBE_DRIVER_BUSY");
+        await rejectsCode(provider._connectedProbes.changeDriver("segger"), "PROBE_DRIVER_BUSY");
         assert.throws(() => provider._probeCoordinator.acquire("targetScan"), {
             code: "PROBE_BUSY",
             activeOperation: "driverSwitch"
@@ -482,9 +482,7 @@ async function main() {
         completeInstall();
         await changing;
         assert.strictEqual(provider._probeCoordinator.anyActive(), false);
-        await assert.rejects(provider._connectedProbes.changeDriver("invalid"), {
-            code: "PROBE_DRIVER_INVALID_CHOICE"
-        });
+        await rejectsCode(provider._connectedProbes.changeDriver("invalid"), "PROBE_DRIVER_INVALID_CHOICE");
 
         let answerWarning;
         warningResponse = new Promise((resolve) => (answerWarning = resolve));

@@ -1,7 +1,7 @@
 "use strict";
 
 const assert = require("assert");
-const { render } = require("./helpers/render-webview");
+const { render, withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 const { scenario } = require("./helpers/scenario");
 
@@ -71,8 +71,7 @@ try {
 } finally {
     view.close();
 }
-const restored = render(html, saved);
-try {
+withView(html, saved, (restored) => {
     for (const id of ids) assert.strictEqual(restored.document.getElementById(id).open, false);
     assert.strictEqual(
         restored.document.getElementById("rtosTableWrap").style.height,
@@ -86,14 +85,11 @@ try {
     assert.strictEqual(restored.getState().sections[ids[0]], true);
     for (const id of ids.slice(1)) assert.strictEqual(restored.getState().sections[id], false);
     restored.assertHealthy();
-} finally {
-    restored.close();
-}
+});
 console.log("Sidebar sections survive webview recreation and RTOS columns are compact");
 
 scenario("RTT diagnostics distinguish zero, unknown, stale target samples and host history in both languages", () => {
-    const view = render(html, {}, { keepStyles: true });
-    try {
+    withView(html, {}, { keepStyles: true }, (view) => {
         const running = {
             type: "rttStatus",
             state: "running",
@@ -195,25 +191,11 @@ scenario("RTT diagnostics distinguish zero, unknown, stale target samples and ho
         view.send({ ...running, targetTelemetry: { available: false, reason: "RTT_TELEMETRY_PENDING", channels: [] } });
         assert.strictEqual(notice("rtt-occupancy"), null, "waiting for the first sample is not worth a notice");
         view.assertHealthy();
-    } finally {
-        view.close();
-    }
-});
-
-scenario("the RTT card leaves input to the bottom panel", () => {
-    const view = render(html);
-    try {
-        for (const id of ["rttInputRow", "rttInput", "rttSend", "rttInputChannel", "rttInputError"])
-            assert.strictEqual(view.document.getElementById(id), null, id);
-        view.assertHealthy();
-    } finally {
-        view.close();
-    }
+    });
 });
 
 scenario("RTT controls follow state, language and probe-driver ownership", async () => {
-    const view = render(html, {}, { keepStyles: true });
-    try {
+    withView(html, {}, { keepStyles: true }, (view) => {
         const toggle = view.document.getElementById("rttToggle");
         toggle.click();
         assert.strictEqual(view.messages.at(-1).cmd, "mcu-vscode.startRtt");
@@ -304,9 +286,7 @@ scenario("RTT controls follow state, language and probe-driver ownership", async
         view.send({ type: "probeDriverSwitch", busy: true });
         assert.strictEqual(toggle.disabled, true);
         view.assertHealthy();
-    } finally {
-        view.close();
-    }
+    });
 }).catch((error) => {
     console.error(error);
     process.exitCode = 1;

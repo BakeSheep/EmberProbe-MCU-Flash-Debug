@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertFields } = require("./helpers/assertions");
 const { loadProvider, createProvider } = require("./helpers/load-provider");
 const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
@@ -205,8 +206,7 @@ const { ProbeCoordinator } = require("../src/probeCoordinator");
         assert.strictEqual(lifecycle.pending, true);
         lifecycle.markLaunchResponse({ id: "d3" }, true, false, { message: "Launch failed: target halted" });
         const res3 = await d3;
-        assert.strictEqual(res3.kind, "failed");
-        assert.strictEqual(res3.message, "Launch failed: target halted");
+        assertFields(res3, { kind: "failed", message: "Launch failed: target halted" });
         assert.strictEqual(lifecycle.pending, false);
 
         // 4. Launch failure arrives before initialized
@@ -214,8 +214,7 @@ const { ProbeCoordinator } = require("../src/probeCoordinator");
         lifecycle.session = { id: "d4" };
         lifecycle.markLaunchResponse({ id: "d4" }, true, false, { message: "Launch failed immediately" });
         const res4 = await d4;
-        assert.strictEqual(res4.kind, "failed");
-        assert.strictEqual(res4.message, "Launch failed immediately");
+        assertFields(res4, { kind: "failed", message: "Launch failed immediately" });
         assert.strictEqual(lifecycle.pending, false);
 
         // 5. Mismatched session events do not trigger ready
@@ -289,8 +288,7 @@ const { ProbeCoordinator } = require("../src/probeCoordinator");
             p._sampling.setArchiveBackpressure(true);
             await p._sampling.refreshSamplingPlan();
             // Runtime sampling runs in the Worker: it keeps acquiring and only holds delivery.
-            assert.strictEqual(server.samplingEnabled, true);
-            assert.strictEqual(server.deliveryHold, true);
+            assertFields(server, { samplingEnabled: true, deliveryHold: true });
             assert.strictEqual(p._debugBridge.intentEnabled, false);
             let stopped = 0,
                 restored = 0;

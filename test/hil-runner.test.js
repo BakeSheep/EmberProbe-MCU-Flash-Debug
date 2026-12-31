@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const { required, runOpenOcd, main } = require("./hil/run-hil");
 const fs = require("fs");
 const os = require("os");
@@ -9,10 +10,7 @@ const path = require("path");
     const previous = process.env.EMBERPROBE_TEST_REQUIRED;
     try {
         delete process.env.EMBERPROBE_TEST_REQUIRED;
-        assert.throws(
-            () => required("EMBERPROBE_TEST_REQUIRED"),
-            (error) => error.code === "HIL_CONFIG_MISSING"
-        );
+        throwsCode(() => required("EMBERPROBE_TEST_REQUIRED"), "HIL_CONFIG_MISSING");
         process.env.EMBERPROBE_TEST_REQUIRED = " value ";
         assert.strictEqual(required("EMBERPROBE_TEST_REQUIRED"), "value");
 
@@ -49,12 +47,11 @@ const path = require("path");
                 }
             });
             const report = () => {};
-            await assert.rejects(main({ prepare, report, run: async () => "shutdown command invoked" }), {
-                code: "HIL_VERIFY_MARKER_MISSING"
-            });
-            await assert.rejects(main({ prepare, report, run: async () => "not verified" }), {
-                code: "HIL_VERIFY_MARKER_MISSING"
-            });
+            await rejectsCode(
+                main({ prepare, report, run: async () => "shutdown command invoked" }),
+                "HIL_VERIFY_MARKER_MISSING"
+            );
+            await rejectsCode(main({ prepare, report, run: async () => "not verified" }), "HIL_VERIFY_MARKER_MISSING");
             const result = await main({
                 prepare,
                 report,
@@ -72,8 +69,7 @@ const path = require("path");
                     return "EP_HIL_VERIFY_OK\nshutdown command invoked";
                 }
             });
-            assert.strictEqual(result.probeSerial, "1234");
-            assert.strictEqual(result.transport, "swd");
+            assertFields(result, { probeSerial: "1234", transport: "swd" });
         } finally {
             for (const [key, value] of Object.entries(previousEnvironment)) {
                 if (value === undefined) delete process.env[key];

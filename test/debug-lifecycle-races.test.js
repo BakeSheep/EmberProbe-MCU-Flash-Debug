@@ -3,6 +3,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertFields } = require("./helpers/assertions");
 const { EventEmitter } = require("events");
 const { MiClient } = require("../src/debug/mi");
 const { EmberDebugSession } = require("../src/debug/session");
@@ -70,8 +71,7 @@ const running = '*running,thread-id="all"';
             assert(item.dap.verified);
             assert.strictEqual(item.dap.instructionReference, "0x0800fc54");
             feed("=breakpoint-modified," + multi.replaceAll(/0x[0-9a-f]+/g, "<PENDING>"));
-            assert.strictEqual(item.dap.verified, false);
-            assert.strictEqual(item.dap.instructionReference, undefined);
+            assertFields(item.dap, { verified: false, instructionReference: undefined });
             assert.match(item.dap.message, /none resolved/);
             feed(running);
             feed("=breakpoint-modified," + multi);
@@ -114,8 +114,7 @@ const running = '*running,thread-id="all"';
             const cause = "Invalid MI result (GDB/MI record: 1^done,bad-record)";
             assert(events.some((event) => event.body?.category === "stderr" && event.body.output.trim() === cause));
             for (const [index, response] of responses.entries()) {
-                assert.strictEqual(response.success, false);
-                assert.strictEqual(response.message, cause);
+                assertFields(response, { success: false, message: cause });
                 assert.strictEqual(response.body.error.showUser, index === 0);
                 assert.strictEqual(response.body.breakpoints, undefined);
             }
@@ -418,8 +417,7 @@ const running = '*running,thread-id="all"';
             await session.queue;
             const second = responses.find((response) => response.request_seq === 2);
             assert.strictEqual(second.success, false);
-            assert.strictEqual(second.error.showUser, true);
-            assert.strictEqual(second.error.format, "Remote communication error");
+            assertFields(second.error, { showUser: true, format: "Remote communication error" });
         } finally {
             await session.close();
         }

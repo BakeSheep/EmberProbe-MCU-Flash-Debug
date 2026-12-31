@@ -44,6 +44,7 @@ async function main() {
             submodules: { jimtcl: "d".repeat(40) },
             downloads: { "dependency.tar.gz": { sha256: sha256(Buffer.from("dependency source")) } }
         });
+        put(path.join(root, "native/vendor/libwdi/COPYING"), "fixture GPLv3 text");
         put(path.join(root, "THIRD_PARTY_NOTICES.md"), "fixture notices");
         const identity = buildIdentity(root);
         const buildId = sha256(JSON.stringify(identity));
@@ -270,6 +271,7 @@ async function main() {
             ...["build.sh", "prepare-build.js", "build-lock.json", "rebuild.sh", ...PATCHES, "README.md"].map(
                 (name) => "native/openocd/" + name
             ),
+            "native/vendor/libwdi/COPYING",
             "THIRD_PARTY_NOTICES.md"
         ];
         const zip = async (changed = "", omit = "") => {
@@ -288,6 +290,8 @@ async function main() {
         await verifyOpenOcdVsix(vsix, root);
         await zip("resources/openocd-win32-x64.tar.gz");
         await assert.rejects(verifyOpenOcdVsix(vsix, root), /VSIX bytes differ/);
+        await zip("", "native/vendor/libwdi/COPYING");
+        await assert.rejects(verifyOpenOcdVsix(vsix, root), /VSIX missing/);
         await zip("", "native/openocd/build-lock.json");
         await assert.rejects(verifyOpenOcdVsix(vsix, root), /VSIX missing/);
         const stage = path.join(tmp, "transaction");

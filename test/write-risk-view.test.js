@@ -2,7 +2,7 @@
 
 const assert = require("assert");
 const runtime = require("../src/webview/runtime");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 
 // Only one aligned 32-bit word is written without halting the core.
@@ -25,8 +25,7 @@ const symbols = [
     { name: "packed_gain", address: 0x20000006, size: 4, watchType: "i32", hasDwarfWriteType: true },
     { name: "position", address: 0x20000010, size: 8, watchType: "f64", hasDwarfWriteType: true }
 ];
-const view = render(getModernWebviewContent({}, "en"));
-try {
+withView(getModernWebviewContent({}, "en"), (view) => {
     view.send({ type: "availableVariables", symbols });
     view.send({ type: "liveStatus", running: true, canRead: true, canWrite: true, haltWrite: true });
     for (const button of view.document.querySelectorAll("#availableVars .av-write")) button.click();
@@ -139,7 +138,5 @@ try {
     view.send({ type: "liveStatus", running: true, canRead: true, canWrite: true, haltWrite: true });
     for (const row of view.document.querySelectorAll(".write-row")) assert(!row.classList.contains("gated"));
     view.assertHealthy();
-} finally {
-    view.close();
-}
+});
 console.log("Write risk markers and halt-aware write gating passed");

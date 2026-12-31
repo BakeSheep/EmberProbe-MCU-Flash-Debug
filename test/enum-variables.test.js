@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields, throwsCode } = require("./helpers/assertions");
 const c = require("../src/dwarf/constants");
 const { buildVariableTypes, buildCompositeLayouts } = require("../src/dwarf/types");
 const { createRuntimeLayoutResolver } = require("../src/dwarf/runtimeTypes");
@@ -74,9 +75,7 @@ const parsed = {
     new ElfService({ elfSymbols: elf, t: (key) => key })._enrich({ symbols }, types);
     assert.strictEqual(symbols[0].hasDwarfWriteType, false, "inferred encoding must not authorize writes");
     assert.strictEqual(symbols[1].watchType, "", "unknown enum must not fall back to unsigned");
-    assert.throws(() => elf.resolveVariableRequests(symbols, [{ name: "unknown" }]), {
-        code: "UNSUPPORTED_VARIABLE_TYPE"
-    });
+    throwsCode(() => elf.resolveVariableRequests(symbols, [{ name: "unknown" }]), "UNSUPPORTED_VARIABLE_TYPE");
     const watched = normalizeWatchList([{ name: "state", type: "u8", enumInfo: { entries: [] } }], symbols);
     assert.strictEqual(watched[0].type, "i8", "stale or forged watch metadata must use the ELF enum type");
     assert.strictEqual(watched[0].enumInfo, types.get("state").enumInfo);
@@ -89,9 +88,7 @@ const parsed = {
             null
         ).scalarSamples[0];
     const negative = decode(-1, "i8", types.get("state").enumInfo);
-    assert.strictEqual(negative.enumText, ".Error(-1)");
-    assert.strictEqual(negative.value, -1);
-    assert.strictEqual(negative.valueText, null);
+    assertFields(negative, { enumText: ".Error(-1)", value: -1, valueText: null });
     assert.strictEqual(decode(3, "i8", types.get("state").enumInfo).enumText, ".Active / .Alias(3)");
     assert.strictEqual(
         decode(3, "i8", { entries: [{ name: "app::State::Active", value: "3" }] }).enumText,
@@ -100,8 +97,7 @@ const parsed = {
     assert.strictEqual(types.get("state").enumInfo.entries[1].name, "app::State::Active");
     assert.strictEqual(decode(7, "i8", types.get("state").enumInfo).enumText, null, "unknown values remain numeric");
     const wide = decode("18446744073709551615", "u64", types.get("wide").enumInfo);
-    assert.strictEqual(wide.enumText, "Maximum(18446744073709551615)");
-    assert.strictEqual(wide.valueText, "18446744073709551615");
+    assertFields(wide, { enumText: "Maximum(18446744073709551615)", valueText: "18446744073709551615" });
     const packet = elf.decodeComposite([255, 7], layouts.get("packet"));
     assert.strictEqual(packet.members[0].enumText, negative.enumText);
     assert.strictEqual(packet.members[1].enumText, negative.enumText, "signed enum bitfields retain names");
@@ -134,9 +130,7 @@ const parsed = {
     const provider = Object.create(Provider.prototype);
     provider.readElfSymbols = () => ({ elf: { path: "enum-fixture.elf" }, symbols: [symbols[0], packetSymbol] });
     for (const name of ["state", "packet.state"])
-        assert.throws(() => writePlan([{ name, value: 3 }], () => provider.readElfSymbols()), {
-            code: "WRITE_TYPE_UNKNOWN"
-        });
+        throwsCode(() => writePlan([{ name, value: 3 }], () => provider.readElfSymbols()), "WRITE_TYPE_UNKNOWN");
     const history = service.decodeHistorySamples([{ name: "packet", bytes: [255, 7] }], 1, [
         { ...leaf, name: leaf.path, parentName: "packet", parentAddress: 0x20000000 }
     ]);
@@ -211,7 +205,7 @@ const parsed = {
         2,
         Array.from({ length: 1025 }, () => 3)
     );
-    assert.throws(() => buildVariableTypes(oversized), { code: "DWARF_BUDGET_EXCEEDED" });
+    throwsCode(() => buildVariableTypes(oversized), "DWARF_BUDGET_EXCEEDED");
     oversized.childrenMap.set(2, [3]);
     oversized.dies.set(3, { tag: c.DW_TAG_enumerator, name: "bad", constantValue: 0.5 });
     assert.strictEqual(buildVariableTypes(oversized).get("state").enumInfo, undefined);

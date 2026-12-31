@@ -6,6 +6,11 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+### CLion 分平台安装包 / Platform-specific CLion packages
+
+- CLion 按 Windows x64、Linux x64 和 macOS ARM64 分发。OpenOCD 完整对应源码可从插件更新说明中的链接单独下载。
+- Ship separate CLion packages for Windows x64, Linux x64 and macOS ARM64. Download the full corresponding OpenOCD source separately from the link in the plugin change notes.
+
 ## [0.9.21] - 2026-12-29
 
 ### KittyLink 虚拟串口 / KittyLink virtual COM
@@ -64,8 +69,8 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - 统一 Webview 字体（随附 Inter 与 Source Code Pro，见 `THIRD_PARTY_NOTICES.md`），优化侧栏、波形窗口与 RTT 终端排版，避免标签和数值过早截断。
 - Unify Webview typography (bundling Inter and Source Code Pro; see `THIRD_PARTY_NOTICES.md`) and refine sidebar, Live Watch, and RTT panel layouts to prevent premature label and value truncation.
 
-- 更新 EmberProbe 品牌、活动栏与侧栏顶部透明主题色图标（VS Code、CLion、mockup 与官网），精简中英文 README，并更新主截图与全部教程 GIF（新增 RTT 终端演示）。
-- Refresh EmberProbe brand, activity-bar, and transparent theme-colored sidebar header icons across VS Code, CLion, mockup, and website; streamline the Chinese and English READMEs; and update the hero screenshot and tutorial GIFs (adding an RTT terminal walkthrough).
+- 更新 EmberProbe 品牌、活动栏与侧栏顶部透明主题色图标（VS Code、CLion 与官网），精简中英文 README，并更新主截图与全部教程 GIF（新增 RTT 终端演示）。
+- Refresh EmberProbe brand, activity-bar, and transparent theme-colored sidebar header icons across VS Code, CLion, and website; streamline the Chinese and English READMEs; and update the hero screenshot and tutorial GIFs (adding an RTT terminal walkthrough).
 
 ### 修复 / Fixed
 

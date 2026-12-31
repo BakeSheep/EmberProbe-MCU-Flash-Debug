@@ -4,6 +4,7 @@
 // so an Agent asking for a C++ static by its display name (`ep7` for `_ZL3ep7`) used to
 // get `added: ["ep7"]` while nothing was saved.
 const assert = require("assert");
+const { assertColumn, rejectsCode, throwsCode } = require("./helpers/assertions");
 const zlib = require("zlib");
 const fixtures = require("./fixtures/runtime-layouts.json");
 const dwarf = require("../src/dwarf");
@@ -84,10 +85,11 @@ function provider(symbols) {
         await routes["watch.add"]({ variables: ["plain"], destination: "chart", panelId: 2 });
         assert.deepStrictEqual(routes["watch.list"]({ panelId: 2 }).chart.variables, [{ name: "plain", type: "u16" }]);
         assert.deepStrictEqual(routes["watch.list"]({}).chart, { panelId: 1, variables: [] });
-        await assert.rejects(routes["watch.add"]({ variables: ["plain"], destination: "both", panelId: 3 }), {
-            code: "LIVE_PANEL_NOT_OPEN"
-        });
-        await assert.rejects(routes["watch.remove"]({ variables: ["plain"], panelId: 2 }), { code: "INVALID_PARAMS" });
+        await rejectsCode(
+            routes["watch.add"]({ variables: ["plain"], destination: "both", panelId: 3 }),
+            "LIVE_PANEL_NOT_OPEN"
+        );
+        await rejectsCode(routes["watch.remove"]({ variables: ["plain"], panelId: 2 }), "INVALID_PARAMS");
         await routes["watch.remove"]({ variables: ["plain"], destination: "chart", panelId: 2 });
         assert.deepStrictEqual(stored.get("second"), []);
         assert.strictEqual(stored.size, 1);
@@ -96,9 +98,10 @@ function provider(symbols) {
             hidden.disposed = true;
             host._livePanels.set(2, { ...hidden, disposed: false, watchKey: "replacement" });
         };
-        await assert.rejects(routes["watch.add"]({ variables: ["plain"], destination: "chart", panelId: 2 }), {
-            code: "LIVE_PANEL_NOT_OPEN"
-        });
+        await rejectsCode(
+            routes["watch.add"]({ variables: ["plain"], destination: "chart", panelId: 2 }),
+            "LIVE_PANEL_NOT_OPEN"
+        );
         assert.strictEqual(stored.has("replacement"), false);
     });
     {
@@ -119,11 +122,7 @@ function provider(symbols) {
             assert.deepStrictEqual(result[target], { added: raw, alreadyPresent: [] }, target);
         }
         for (const list of stored.values()) {
-            assert.deepStrictEqual(
-                list.map((item) => item.name),
-                raw,
-                "every display-name request is saved under its raw ELF name"
-            );
+            assertColumn(list, "name", raw, "every display-name request is saved under its raw ELF name");
             // `params.types` stays keyed by the requested name.
             assert.strictEqual(list.find((item) => item.name === "_ZL7counter").type, "i32");
         }
@@ -160,10 +159,7 @@ function provider(symbols) {
         assert.deepStrictEqual(removed, {
             sidebar: { removed: ["_ZL3ep7.port", "_ZL3ep7.pin", "_ZL7counter"], notFound: ["missing"] }
         });
-        assert.deepStrictEqual(
-            host._agentOps.listWatch().sidebar.map((item) => item.name),
-            ["plain"]
-        );
+        assertColumn(host._agentOps.listWatch().sidebar, "name", ["plain"]);
         assert.strictEqual(host._agentOps.listWatch().chart.variables.length, 4, "the chart list is untouched");
         assert.deepStrictEqual(
             (await host._agentOps.removeWatch({ variables: ["plain"], destination: "both" })).chart,
@@ -180,10 +176,11 @@ function provider(symbols) {
                 notFound: ["plai"]
             }
         );
-        await assert.rejects(host._agentOps.removeWatch({ variables: [] }), { code: "NO_VARIABLES" });
-        await assert.rejects(host._agentOps.removeWatch({ variables: ["x"], destination: "panel" }), {
-            code: "INVALID_DESTINATION"
-        });
+        await rejectsCode(host._agentOps.removeWatch({ variables: [] }), "NO_VARIABLES");
+        await rejectsCode(
+            host._agentOps.removeWatch({ variables: ["x"], destination: "panel" }),
+            "INVALID_DESTINATION"
+        );
     }
 
     // variables.list pages the same symbol table variables.read resolves names against.
@@ -214,7 +211,7 @@ function provider(symbols) {
         );
         assert.strictEqual(listSymbols({ symbols: staticSymbols }, { start: 4 }).nextStart, undefined);
         for (const params of [{ query: 1 }, { query: "x".repeat(257) }, { count: 0 }, { count: 201 }, { start: -1 }])
-            assert.throws(() => listSymbols({ symbols: staticSymbols }, params), { code: "INVALID_PARAMS" });
+            throwsCode(() => listSymbols({ symbols: staticSymbols }, params), "INVALID_PARAMS");
     }
 
     // Semantic runtime roots (STL) take the same raw identity, including member paths.

@@ -3,7 +3,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
-const { render } = require("./helpers/render-webview");
+const { render, withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 
@@ -106,8 +106,7 @@ scenario("Share promoted anonymous paths and const write controls across views",
     const rootSymbol = { name: "root", size: 8, address: 0x20000000 };
     // The UI must use the same promoted anonymous paths and bitfield metadata as the backend.
     const symbol = { ...rootSymbol, isComposite: true, compositeLayout: root };
-    const sidebar = render(getModernWebviewContent({}, "en"));
-    try {
+    withView(getModernWebviewContent({}, "en"), (sidebar) => {
         sidebar.send({ type: "availableVariables", symbols: [symbol] });
         sidebar.document.querySelector(".available-row.comp .av-arrow").click();
         assert.strictEqual(sidebar.document.querySelector(".available-row.leaf .av-write").disabled, true);
@@ -119,11 +118,8 @@ scenario("Share promoted anonymous paths and const write controls across views",
         sidebar.document.querySelector("#liveValues .sb-comp-head").click();
         assert.strictEqual(sidebar.document.querySelector(".sb-mname").title, "root.value");
         sidebar.assertHealthy();
-    } finally {
-        sidebar.close();
-    }
-    const graph = render(getLiveWatchContent({ panelId: 1 }, "en"));
-    try {
+    });
+    withView(getLiveWatchContent({ panelId: 1 }, "en"), (graph) => {
         graph.send({ type: "watchList", items: [symbol] });
         graph.document.querySelector("#vars .comp-head").click();
         assert.strictEqual(graph.document.querySelector(".member-name").title, "root.value");
@@ -132,9 +128,7 @@ scenario("Share promoted anonymous paths and const write controls across views",
             "root.value"
         );
         graph.assertHealthy();
-    } finally {
-        graph.close();
-    }
+    });
 });
 
 console.log("C++ webview compatibility tests passed");

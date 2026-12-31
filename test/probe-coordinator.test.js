@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { throwsCode } = require("./helpers/assertions");
 const { ProbeCoordinator, PROBE_OPERATIONS } = require("../src/probeCoordinator");
 
 const coordinator = new ProbeCoordinator();
@@ -41,20 +42,14 @@ assert.strictEqual(starting.released, true);
 assert.strictEqual(running.operation, "liveWatch");
 assert.strictEqual(coordinator.isActive("liveStart"), false);
 assert.strictEqual(coordinator.isActive("liveWatch"), true);
-assert.throws(
-    () => starting.transition("chipInfo"),
-    (error) => error.code === "STALE_PROBE_LEASE"
-);
+throwsCode(() => starting.transition("chipInfo"), "STALE_PROBE_LEASE");
 running.release();
 
 const debugStart = coordinator.acquire("debugStart");
 const debugServer = debugStart.transition("debugServer");
 assert.strictEqual(coordinator.isActive("debugStart"), false);
 assert.strictEqual(coordinator.isActive("debugServer"), true);
-assert.throws(
-    () => coordinator.acquire("download"),
-    (error) => error.code === "PROBE_BUSY"
-);
+throwsCode(() => coordinator.acquire("download"), "PROBE_BUSY");
 debugServer.release();
 
 assert.throws(

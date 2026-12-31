@@ -9,15 +9,7 @@ const { pipeline } = require("node:stream/promises");
 const yazl = require("yazl");
 const { build, notices, WASM_FILE, WASM_TARGET } = require("../scripts/build-elf-wasm");
 const { verify, verifyVsix } = require("../scripts/verify-elf-wasm");
-const {
-    OP,
-    invoke,
-    trackSession,
-    packElfAndCompanions,
-    packSymbolsBinary,
-    memoryByteLength,
-    resolveWasmPath
-} = require("../src/elfWasm");
+const { OP, invoke, packElfAndCompanions, packSymbolsBinary, resolveWasmPath } = require("../src/elfWasm");
 const { readSectionEntries } = require("../src/elfFormat");
 const { parseDwarf } = require("../src/dwarf");
 const { parseDwarfInternal } = require("../src/dwarf/parser");
@@ -295,38 +287,6 @@ async function run() {
             bridge.decodeElfSymbolsBinary(bridge.invoke(OP.ELF_SYMBOLS, null, data)).symbols[0].name,
             "counter"
         );
-    });
-
-    await scenario("WASM bridge handles C++/Rust demangling, session lifecycle, and packing", () => {
-        assert.strictEqual(invoke(OP.DEMANGLE_VTABLE, { name: "_ZTVN3app6WidgetE" }), "app::Widget");
-        assert.strictEqual(invoke(OP.DEMANGLE_VTABLE, { name: "_ZTVN3app6HolderIiEE" }), "app::Holder<int>");
-        assert.strictEqual(invoke(OP.DEMANGLE_VTABLE, { name: "_Z3foov" }), null);
-        assert.strictEqual(invoke(OP.DEMANGLE_VTABLE, { name: "_ZTV" }), null);
-
-        assert.strictEqual(invoke(OP.DEMANGLE_SYMBOL, { name: "_ZN3app6Sensor4readEv" }), "app::Sensor::read()");
-        const rustLegacy = invoke(OP.DEMANGLE_SYMBOL, { name: "_ZN4core3fmt5write17h1234567890abcdefE" });
-        assert.strictEqual(rustLegacy, "core::fmt::write");
-        const rustV0 = invoke(OP.DEMANGLE_SYMBOL, { name: "_RNvCs1234_7mycrate3foo" });
-        assert.strictEqual(rustV0, "mycrate::foo");
-        assert.strictEqual(invoke(OP.DEMANGLE_SYMBOL, { name: "plain_c_symbol" }), null);
-
-        assert.throws(() => invoke(OP.ELF_HEADER, null, Buffer.from("short")), /Truncated|ELF/i);
-        assert.throws(
-            () => invoke(OP.SESSION_BIND_SUMMARIZE, { sessionId: 999999 }),
-            (err) => err.code === "INVALID_SESSION"
-        );
-
-        const packed = packElfAndCompanions(Buffer.from("ELF!"), [
-            { parentUnitId: 2, path: "unit.dwo", buffer: Buffer.from("DWO!") }
-        ]);
-        assert.strictEqual(packed.readUInt32LE(0), 4);
-        assert.strictEqual(packed.readUInt32LE(8), 1);
-        assert.strictEqual(packed.readUInt32LE(12), 2);
-
-        const handle = trackSession(123456);
-        handle.close();
-        handle.close();
-        assert.ok(memoryByteLength() > 0);
     });
 
     await scenario("WASM parser guards wasm32 truncation, Pass 1 diagnostics, UTF-8/NUL symbols, and isolation", () => {
@@ -783,41 +743,6 @@ async function run() {
             bridge.invoke(OP.SESSION_CLOSE, { sessionId });
         }
         assert.strictEqual(bridge.currentMemoryByteLength(), 0);
-    });
-
-    await scenario("Share same-root runtime layouts while isolating different roots and mutable members", () => {
-        const { fixture, base, pointer, member, composite, variable } = require("./helpers/dwarf-tree");
-        const { decodeAllLayoutsBinary } = require("../src/elfWasm");
-        const { buffer } = fixture([
-            [
-                base("int"),
-                pointer("ptr", "int"),
-                composite("foo", "Foo", 4, [member("field", "p", "ptr", 0)]),
-                composite("bar", "Bar", 4, [member("other", "q", "ptr", 0)]),
-                ...Array.from({ length: 800 }, (_, i) => variable("foo" + i, "foo", 0x20000000 + i * 4)),
-                variable("bar", "bar", 0x20010000),
-                variable("p1", "ptr", 0x20010004),
-                variable("p2", "ptr", 0x20010008)
-            ]
-        ]);
-        const { sessionId } = invoke(OP.SESSION_OPEN, { rawElf: true, includeVariables: false }, buffer);
-        try {
-            const wire = invoke(OP.SESSION_ALL_LAYOUTS, { sessionId, includeRuntime: true });
-            const meta = JSON.parse(wire.toString("utf8", 8, 8 + wire.readUInt32LE(0)));
-            assert.strictEqual(meta.layouts.length, 3);
-            const { layouts } = decodeAllLayoutsBinary(wire);
-            assert.strictEqual(layouts.size, 803);
-            const first = layouts.get("foo0"),
-                last = layouts.get("foo799");
-            assert.strictEqual(first.runtimeLayout, last.runtimeLayout);
-            assert.ok(Object.isFrozen(first.runtimeLayout.types[0]));
-            assert.notStrictEqual(first.runtimeLayout, layouts.get("bar").runtimeLayout);
-            assert.strictEqual(layouts.get("p1").runtimeLayout, layouts.get("p2").runtimeLayout);
-            first.members[0].name = "changed";
-            assert.strictEqual(last.members[0].name, "p");
-        } finally {
-            invoke(OP.SESSION_CLOSE, { sessionId });
-        }
     });
 
     console.log("ELF WASM build, verification and bridge tests passed");

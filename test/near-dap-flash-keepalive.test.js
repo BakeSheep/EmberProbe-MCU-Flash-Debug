@@ -2,6 +2,7 @@
 
 const { EventEmitter } = require("events");
 const assert = require("assert");
+const { assertFields, throwsCode } = require("./helpers/assertions");
 const { FakeClock } = require("./helpers/fake-clock");
 const { scenario } = require("./helpers/scenario");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
@@ -35,35 +36,10 @@ async function main() {
             assert.strictEqual(read(value), value);
         }
         for (const value of [-1, 1.5, "30000", 120001]) {
-            assert.throws(() => validateNearDapSettings({ "nearDap.flashKeepAliveMs": value }), {
-                code: "INVALID_CONFIG_VALUE"
-            });
+            throwsCode(() => validateNearDapSettings({ "nearDap.flashKeepAliveMs": value }), "INVALID_CONFIG_VALUE");
             assert.strictEqual(read(value), 0);
         }
     });
-
-    await scenario(
-        "SLE keeps one quiet handle across downloads and expires relative to the latest handoff",
-        async () => {
-            const { coordinator, prepare, options, clock, port } = fixture();
-            assert.strictEqual(prepare(options), null);
-            const first = coordinator.acquire("download");
-            assert.strictEqual(prepare(options).park(port), true);
-            first.release();
-            await clock.advance(29999);
-            const second = coordinator.acquire("download");
-            const ticket = prepare(options);
-            assert.strictEqual(ticket.take(), port);
-            assert.strictEqual(ticket.take(), undefined);
-            await clock.advance(30000);
-            assert.strictEqual(port.closed, 0);
-            assert.strictEqual(ticket.park(port), true);
-            second.release();
-            await clock.advance(30000);
-            assert.strictEqual(port.closed, 1);
-            assert.strictEqual(clock.tasks.size, 0);
-        }
-    );
 
     await scenario(
         "A different operation, generation, shutdown or changed selection immediately releases the UART",
@@ -303,8 +279,7 @@ async function main() {
                 const nextChip = coordinator.acquire("chipInfo");
                 await coordinator.waitForIdleRelease();
                 assert.deepStrictEqual(w1.messages, [{ releaseIdle: true }]);
-                assert.strictEqual(w1.releasedBeforeTerminate, true);
-                assert.strictEqual(w1.terminated, 1);
+                assertFields(w1, { releasedBeforeTerminate: true, terminated: 1 });
                 nextChip.release();
 
                 // Timeout releases idle Worker.

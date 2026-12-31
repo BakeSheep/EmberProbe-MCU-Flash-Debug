@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const path = require("path");
 const { SamplingConfiguration } = require("../src/services/samplingConfiguration");
@@ -77,7 +78,7 @@ async function main() {
                     assert.equal(controller.status().backend, backend);
                 }
                 fixture.settings.set("backend", "openocd");
-                await assert.rejects(controller.selectBackend("probe-rs"), { code: "PROBE_CONFIGURATION_CHANGED" });
+                await rejectsCode(controller.selectBackend("probe-rs"), "PROBE_CONFIGURATION_CHANGED");
                 assert.equal(fixture.settings.get("backend"), "openocd");
             } finally {
                 fixture.settings.delete("backend");
@@ -119,7 +120,7 @@ async function main() {
             busy = true;
             fixture.settings.set("backend", "openocd");
             assert.equal(controller.status().pending, true);
-            assert.throws(() => controller.assertAvailable("sampling"), { code: "PROBE_CONFIGURATION_BUSY" });
+            throwsCode(() => controller.assertAvailable("sampling"), "PROBE_CONFIGURATION_BUSY");
             busy = false;
             assert.equal(controller.status().backend, "openocd");
             controller.assertAvailable("flash");
@@ -142,9 +143,7 @@ async function main() {
                 });
                 assert.equal(issued.size, 0);
                 fixture.settings.set("backend", "probe-rs");
-                assert.throws(() => controller.assertGeneration(generation, "variables"), {
-                    code: "PROBE_CONFIGURATION_CHANGED"
-                });
+                throwsCode(() => controller.assertGeneration(generation, "variables"), "PROBE_CONFIGURATION_CHANGED");
             } finally {
                 busy = false;
                 host._writeAuthorization = original;
@@ -533,8 +532,7 @@ async function main() {
                         "XR-DAP（推荐） / Near-DAP"
                     );
                     const expandedXr = quickPickSteps[1].find((o) => o.id === "xrdap");
-                    assert.strictEqual(expandedXr.label, "$(blank) XR-DAP（推荐）");
-                    assert.strictEqual(expandedXr.description, "仅支持特定调试器");
+                    assertFields(expandedXr, { label: "$(blank) XR-DAP（推荐）", description: "仅支持特定调试器" });
                     assert.strictEqual(pickerFixture.state.get(CACHE_KEYS.backend), "openocd");
 
                     // With backend already openocd and XR-DAP connected, picked highlights XR-DAP rather than duplicating OpenOCD.
@@ -712,8 +710,7 @@ async function main() {
                     assert.strictEqual(createdQp.items.length, 3, "clearing query collapses again");
                     // Accepting the toggle expands in place without hiding/disposing.
                     createdQp.accept(createdQp.items.find((o) => o.toggleProbeSpecific));
-                    assert.strictEqual(createdQp.hidden, 0);
-                    assert.strictEqual(createdQp.disposed, 0);
+                    assertFields(createdQp, { hidden: 0, disposed: 0 });
                     assert.strictEqual(createdQp.items.length, 6);
                     assert.strictEqual(createdQp.activeItems[0].id, "future-dap");
                     // Accepting Near-DAP commits the selection and disposes once.

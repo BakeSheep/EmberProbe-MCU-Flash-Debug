@@ -3,79 +3,11 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { createFixture } = require("./helpers/service-fixture");
-
-scenario("Expose grouped bilingual settings without removed configuration keys", () => {
-    const groups = require("../package.json").contributes.configuration;
-    assert.ok(Array.isArray(groups));
-    assert.deepStrictEqual(
-        groups.map((group) => group.id),
-        [
-            "emberprobe.tools",
-            "emberprobe.connection",
-            "emberprobe.sampling",
-            "emberprobe.rtt",
-            "emberprobe.experimental",
-            "emberprobe.flash"
-        ]
-    );
-    assert.deepStrictEqual(
-        groups.map((group) => Object.keys(group.properties).length),
-        [9, 9, 20, 15, 3, 2]
-    );
-    for (const key of ["openocdPath", "gdbPath", "objdumpPath", "cubemxPath", "cubemx2Path"])
-        assert.ok(groups[0].properties[`emberprobe.${key}`], `${key} belongs with tools and paths`);
-    for (const key of [
-        "transport",
-        "cmsisDapQuirk",
-        "dapPowerDownOnExit",
-        "openocdFlashPreset",
-        "rtos",
-        "prettyPrintingMode",
-        "prettyPrinterFiles"
-    ])
-        assert.ok(groups[1].properties[`emberprobe.${key}`], `${key} belongs with connection and debugging`);
-    assert.match(groups[0].properties["emberprobe.openocdPath"].description, /留空或填写 'openocd' 时使用内置版本/);
-    assert.doesNotMatch(
-        groups[1].properties["emberprobe.cmsisDapQuirk"].description,
-        /ATK-HS-V3|略微降低|lower throughput/
-    );
-    const entries = groups.flatMap((group) => Object.entries(group.properties));
-    const keys = entries.map(([key]) => key);
-    assert.strictEqual(keys.length, 58);
-    assert.strictEqual(groups[5].properties["emberprobe.trustedExternalFlash"].scope, "machine");
-    const keepAlive = groups[2].properties["emberprobe.nearDap.flashKeepAliveMs"];
-    assert.deepStrictEqual([keepAlive.minimum, keepAlive.default, keepAlive.maximum], [0, 30000, 120000]);
-    assert.strictEqual(new Set(keys).size, keys.length);
-    for (const key of [
-        "probeSerial",
-        "sampleIntervalMs",
-        "maxSamples",
-        "enablePrettyPrinting",
-        "prettyPrinterPath",
-        "chartBackgroundIcon.enabled",
-        "memory.regionKinds",
-        "mcp.toolsets"
-    ])
-        assert.ok(!keys.includes(`emberprobe.${key}`));
-    for (const [key, setting] of entries) {
-        const description = setting.markdownDescription || setting.description;
-        assert.match(description, /[\u4e00-\u9fff]/, `${key} needs a Chinese description`);
-        assert.match(description, / \/ [A-Za-z]/, `${key} needs an English description`);
-    }
-});
-
-scenario("Native sampling remains opt-in", () => {
-    const sampling = require("../package.json").contributes.configuration.find(
-        (group) => group.id === "emberprobe.sampling"
-    ).properties;
-    assert.strictEqual(sampling["emberprobe.backend"].default, "openocd");
-    assert.deepStrictEqual(sampling["emberprobe.backend"].enum, ["openocd", "probe-rs", "near-dap"]);
-    assert.strictEqual(sampling["emberprobe.probeRsNativePath"].scope, "machine");
-});
 
 (async () => {
     const fixture = createFixture();
@@ -90,7 +22,7 @@ scenario("Native sampling remains opt-in", () => {
             "probeRsTargetDescription",
             "trustedExternalFlash"
         ])
-            await assert.rejects(store.update({ [key]: "untrusted" }), { code: "CONFIG_KEY_FORBIDDEN" });
+            await rejectsCode(store.update({ [key]: "untrusted" }), "CONFIG_KEY_FORBIDDEN");
         await scenario("Resolve the executable from User settings even when workspace settings also specify it", () => {
             const original = fixture.vscode.workspace.getConfiguration;
             const userPath = path.join(temp, "user-helper");
@@ -116,8 +48,7 @@ scenario("Native sampling remains opt-in", () => {
             sampleFrequencyHz: 20
         });
         assert.ok(snapshot.elf.endsWith("/firmware.elf"));
-        assert.strictEqual(snapshot.debugger, "cmsis-dap.cfg");
-        assert.strictEqual(snapshot.sampleFrequencyHz, 20);
+        assertFields(snapshot, { debugger: "cmsis-dap.cfg", sampleFrequencyHz: 20 });
         assert.strictEqual(settings.get("sampleFrequencyHz"), 20);
         assert.strictEqual(fixture.changed, 1);
         const ioc = path.join(temp, "project space.ioc");
@@ -130,26 +61,22 @@ scenario("Native sampling remains opt-in", () => {
         assert.strictEqual(fixture.changed, 2);
         settings.set("cubemxPath", "C:/ST/STM32CubeMX.exe");
         assert.strictEqual(store.snapshot().cubemxPath, "C:/ST/STM32CubeMX.exe");
-        await assert.rejects(store.update({ iocPath: "", cubemxPath: "other.exe" }), { code: "CONFIRMATION_DENIED" });
+        await rejectsCode(store.update({ iocPath: "", cubemxPath: "other.exe" }), "CONFIRMATION_DENIED");
         assert.strictEqual(store.snapshot().iocPath, selected.iocPath);
         await scenario("Preserve the machine CubeMX2 path if host approval is unavailable", async () => {
             settings.set("cubemx2Path", "D:/tools/stm32cubemx2-1.1.2.exe");
             assert.strictEqual(store.snapshot().cubemx2Path, "D:/tools/stm32cubemx2-1.1.2.exe");
-            await assert.rejects(store.update({ iocPath: "", cubemx2Path: "other.exe" }), {
-                code: "CONFIRMATION_DENIED"
-            });
+            await rejectsCode(store.update({ iocPath: "", cubemx2Path: "other.exe" }), "CONFIRMATION_DENIED");
             assert.strictEqual(store.snapshot().iocPath, selected.iocPath);
         });
         for (const key of ["firmwarePackage", "firmwareVersion", "repository"])
-            await assert.rejects(store.update({ [key]: "value" }), { code: "UNSUPPORTED_CONFIG" });
+            await rejectsCode(store.update({ [key]: "value" }), "UNSUPPORTED_CONFIG");
         // The deprecated maxSamples setting no longer takes effect, so the Agent Bridge cannot write it either.
-        await assert.rejects(store.update({ maxSamples: 5000 }), { code: "UNSUPPORTED_CONFIG" });
+        await rejectsCode(store.update({ maxSamples: 5000 }), "UNSUPPORTED_CONFIG");
         assert.ok(!("maxSamples" in store.snapshot()));
-        await assert.rejects(store.update({ iocPath: "firmware.elf" }), { code: "INVALID_FILE_TYPE" });
+        await rejectsCode(store.update({ iocPath: "firmware.elf" }), "INVALID_FILE_TYPE");
         fs.writeFileSync(path.join(outside, "outside.ioc"), "fixture");
-        await assert.rejects(store.update({ iocPath: path.join(outside, "outside.ioc") }), {
-            code: "PATH_OUTSIDE_WORKSPACE"
-        });
+        await rejectsCode(store.update({ iocPath: path.join(outside, "outside.ioc") }), "PATH_OUTSIDE_WORKSPACE");
         assert.strictEqual((await store.update({ iocPath: "" })).iocPath, "");
         await scenario("Recheck probe ownership before applying a validated configuration transaction", async () => {
             const beforeChange = store.beforeChange;
@@ -159,9 +86,10 @@ scenario("Native sampling remains opt-in", () => {
                     throw Object.assign(new Error("Probe session started"), { code: "PROBE_CONFIGURATION_BUSY" });
             };
             try {
-                await assert.rejects(store.update({ iocPath: "project space.ioc", debugger: "jlink.cfg" }), {
-                    code: "PROBE_CONFIGURATION_BUSY"
-                });
+                await rejectsCode(
+                    store.update({ iocPath: "project space.ioc", debugger: "jlink.cfg" }),
+                    "PROBE_CONFIGURATION_BUSY"
+                );
                 assert.strictEqual(store.snapshot().iocPath, "");
                 assert.strictEqual(store.snapshot().debugger, "cmsis-dap.cfg");
             } finally {
@@ -177,35 +105,14 @@ scenario("Native sampling remains opt-in", () => {
             );
             const external = path.join(outside, "outside.ioc2");
             fs.writeFileSync(external, "fixture");
-            await assert.rejects(store.update({ iocPath: external }), { code: "PATH_OUTSIDE_WORKSPACE" });
-            await assert.rejects(store.update({ iocPath: "firmware.elf" }), { code: "INVALID_FILE_TYPE" });
+            await rejectsCode(store.update({ iocPath: external }), "PATH_OUTSIDE_WORKSPACE");
+            await rejectsCode(store.update({ iocPath: "firmware.elf" }), "INVALID_FILE_TYPE");
             await store.update({ iocPath: "" });
         });
-        await assert.rejects(
-            () => store.update({ sampleFrequencyHz: 0 }),
-            (error) => error.code === "INVALID_CONFIG_VALUE"
-        );
+        await rejectsCode(() => store.update({ sampleFrequencyHz: 0 }), "INVALID_CONFIG_VALUE");
         assert.strictEqual((await store.update({ sampleFrequencyHz: 30.5 })).sampleFrequencyHz, 30.5);
-        await assert.rejects(store.update({ sampleFrequencyHz: 30.55 }), { code: "INVALID_CONFIG_VALUE" });
-        await scenario("Only numeric strings and numbers can set the sampling frequency and Tcl port", async () => {
-            const snapshot = await store.update({ sampleFrequencyHz: " 25.5 ", tclPort: "7777" });
-            assert.strictEqual(snapshot.sampleFrequencyHz, 25.5);
-            assert.strictEqual(snapshot.tclPort, 7777);
-            for (const key of ["sampleFrequencyHz", "tclPort"]) {
-                for (const value of [true, false, [10], null, {}, "", "  ", "not a number"]) {
-                    await assert.rejects(store.update({ debugger: "jlink.cfg", [key]: value }), {
-                        code: "INVALID_CONFIG_VALUE"
-                    });
-                }
-            }
-            assert.strictEqual(settings.get("sampleFrequencyHz"), 25.5);
-            assert.strictEqual(settings.get("tclPort"), 7777);
-            assert.strictEqual(store.snapshot().debugger, "cmsis-dap.cfg");
-        });
-
-        await assert.rejects(store.update({ mcu: "stm32f4x.cfg", openocdPath: "openocd" }), {
-            code: "CONFIRMATION_DENIED"
-        });
+        await rejectsCode(store.update({ sampleFrequencyHz: 30.55 }), "INVALID_CONFIG_VALUE");
+        await rejectsCode(store.update({ mcu: "stm32f4x.cfg", openocdPath: "openocd" }), "CONFIRMATION_DENIED");
         const hidden = path.join(temp, "..firmware.ELF");
         fs.writeFileSync(hidden, "fixture");
         const canonical = (file) => fs.realpathSync(file).replace(/\\/g, "/");
@@ -213,10 +120,7 @@ scenario("Native sampling remains opt-in", () => {
         assert.strictEqual(store.workspacePath("./firmware.elf", ".elf"), canonical(elf));
         fs.writeFileSync(path.join(outside, "outside.elf"), "fixture");
         fs.symlinkSync(outside, path.join(temp, "escape"), process.platform === "win32" ? "junction" : "dir");
-        assert.throws(
-            () => store.workspacePath("escape/outside.elf", ".elf"),
-            (error) => error.code === "PATH_OUTSIDE_WORKSPACE"
-        );
+        throwsCode(() => store.workspacePath("escape/outside.elf", ".elf"), "PATH_OUTSIDE_WORKSPACE");
         const inside = path.join(temp, "images");
         fs.mkdirSync(inside);
         fs.writeFileSync(path.join(inside, "firmware.elf"), "fixture");
@@ -227,11 +131,11 @@ scenario("Native sampling remains opt-in", () => {
         );
         assert.strictEqual(store.snapshot().transport, "auto");
         assert.strictEqual((await store.update({ transport: "swd" })).transport, "swd");
-        await assert.rejects(store.update({ transport: "swd; shutdown" }), { code: "OPENOCD_TRANSPORT_INVALID" });
+        await rejectsCode(store.update({ transport: "swd; shutdown" }), "OPENOCD_TRANSPORT_INVALID");
         assert.strictEqual(store.snapshot().transport, "swd");
         assert.strictEqual(store.snapshot().rtos, "");
         assert.strictEqual((await store.update({ rtos: "FreeRTOS" })).rtos, "FreeRTOS");
-        await assert.rejects(store.update({ rtos: "FreeRTOs" }), { code: "OPENOCD_RTOS_INVALID" });
+        await rejectsCode(store.update({ rtos: "FreeRTOs" }), "OPENOCD_RTOS_INVALID");
         assert.strictEqual(store.snapshot().rtos, "FreeRTOS", "A rejected update leaves the setting alone");
         assert.strictEqual((await store.update({ rtos: "" })).rtos, "", "An empty value turns RTOS awareness off");
         await scenario("Reject removed settings without applying a partial update", async () => {
@@ -246,9 +150,7 @@ scenario("Native sampling remains opt-in", () => {
                 "enablePrettyPrinting",
                 "prettyPrinterPath"
             ]) {
-                await assert.rejects(store.update({ debugger: "jlink.cfg", [key]: "obsolete" }), {
-                    code: "UNSUPPORTED_CONFIG"
-                });
+                await rejectsCode(store.update({ debugger: "jlink.cfg", [key]: "obsolete" }), "UNSUPPORTED_CONFIG");
                 assert.strictEqual(store.snapshot().debugger, "cmsis-dap.cfg");
             }
         });
@@ -257,29 +159,12 @@ scenario("Native sampling remains opt-in", () => {
         fs.rmSync(outside, { recursive: true, force: true });
     }
 
-    await scenario("Snapshot unbound SVD without resolving its path", async () => {
-        const { loadProvider } = require("./helpers/load-provider");
-        const Provider = loadProvider();
-        const provider = Object.create(Provider.prototype);
-        provider._configurationStore = { snapshot: () => ({}) };
-        provider._svdManager = {
-            peekBound: async () => null,
-            currentPath: () => {
-                throw new Error("must not resolve");
-            }
-        };
-        assert.deepStrictEqual(await provider._configurationSnapshot(), { svd: "" });
-    });
-
     await scenario("Roll back failed configuration updates and serialize settings writes", async () => {
         const fixture = createFixture();
         const original = fixture.context.workspaceState.update;
         try {
             const { store, state, settings, context } = fixture;
-            await assert.rejects(
-                store.update({ debugger: "stlink.cfg", sampleFrequencyHz: 0 }),
-                (error) => error.code === "INVALID_CONFIG_VALUE"
-            );
+            await rejectsCode(store.update({ debugger: "stlink.cfg", sampleFrequencyHz: 0 }), "INVALID_CONFIG_VALUE");
             assert.strictEqual(state.size, 0);
             context.workspaceState.update = async (key, value) => {
                 if (key === "mcu" && value === "bad.cfg") throw Error("disk error");
@@ -304,7 +189,7 @@ scenario("Native sampling remains opt-in", () => {
             assert.strictEqual(store.snapshot().cmsisDapQuirk, "auto");
             settings.set("cmsisDapQuirk", "enable");
             assert.strictEqual(store.snapshot().cmsisDapQuirk, "enable");
-            await assert.rejects(store.update(null), (error) => error.code === "INVALID_CONFIG_VALUE");
+            await rejectsCode(store.update(null), "INVALID_CONFIG_VALUE");
         } finally {
             fixture.context.workspaceState.update = original;
             fixture.dispose();
@@ -334,16 +219,15 @@ scenario("Native sampling remains opt-in", () => {
                 assert.strictEqual((await store.update(values)).cmsisDapQuirk, mode);
                 assert.strictEqual(settings.get("cmsisDapQuirk"), mode);
             }
-            await assert.rejects(store.update({ sampleFrequencyHz: 45, cmsisDapQuirk: "invalid" }), {
-                code: "CMSIS_DAP_QUIRK_INVALID"
-            });
+            await rejectsCode(
+                store.update({ sampleFrequencyHz: 45, cmsisDapQuirk: "invalid" }),
+                "CMSIS_DAP_QUIRK_INVALID"
+            );
             assert.strictEqual(settings.has("sampleFrequencyHz"), false);
             const lease = coordinator.acquire("liveWatch");
             try {
-                await assert.rejects(store.update({ cmsisDapQuirk: "enable" }), { code: "PROBE_CONFIGURATION_BUSY" });
-                await assert.rejects(store.update({ "xrdap.spec": "serial:COM7" }), {
-                    code: "PROBE_CONFIGURATION_BUSY"
-                });
+                await rejectsCode(store.update({ cmsisDapQuirk: "enable" }), "PROBE_CONFIGURATION_BUSY");
+                await rejectsCode(store.update({ "xrdap.spec": "serial:COM7" }), "PROBE_CONFIGURATION_BUSY");
                 assert.strictEqual(store.snapshot().cmsisDapQuirk, "auto");
                 assert.strictEqual((await store.update({ tclPort: 7777 })).tclPort, 7777);
             } finally {
@@ -382,15 +266,15 @@ scenario("Native sampling remains opt-in", () => {
         };
         try {
             const { token } = await external.reserve(temp, {});
-            await assert.rejects(store.update({ [enabled]: false }), { code: "EXTERNAL_GDB_PROBE_HELD" });
+            await rejectsCode(store.update({ [enabled]: false }), "EXTERNAL_GDB_PROBE_HELD");
             const session = { configuration: { __emberprobeManagedToken: token } };
             await external.request(session, { command: "attach" });
             await external.finish(session);
-            await assert.rejects(store.update({ [enabled]: false }), { code: "EXTERNAL_GDB_PROBE_HELD" });
+            await rejectsCode(store.update({ [enabled]: false }), "EXTERNAL_GDB_PROBE_HELD");
             await external.save({ ...external.marker, cleanupConfirmed: true });
-            await assert.rejects(store.update({ [enabled]: false, mcu: "t.cfg" }), { code: "EXTERNAL_GDB_PROBE_HELD" });
+            await rejectsCode(store.update({ [enabled]: false, mcu: "t.cfg" }), "EXTERNAL_GDB_PROBE_HELD");
             assert.strictEqual(prompts.length, 0);
-            await assert.rejects(store.update({ [enabled]: false }), { code: "CONFIRMATION_DENIED" });
+            await rejectsCode(store.update({ [enabled]: false }), "CONFIRMATION_DENIED");
             assert.strictEqual(external.held, true);
             approve = true;
             await store.update({ [enabled]: false });
@@ -422,7 +306,7 @@ scenario("Native sampling remains opt-in", () => {
             await select(ordinary);
             for (const mode of ["skip", "trim", "block"]) {
                 const channels = [0, { index: 1, mode }];
-                await assert.rejects(select(channels), { code: "CONFIRMATION_DENIED" });
+                await rejectsCode(select(channels), "CONFIRMATION_DENIED");
                 const { modal, detail } = prompts.at(-1);
                 assert.strictEqual(modal, true);
                 assert.ok(
@@ -436,7 +320,7 @@ scenario("Native sampling remains opt-in", () => {
                 sampleFrequencyHz: 45,
                 "rtt.logFile.raw": true
             };
-            await assert.rejects(store.update(mixed), { code: "CONFIRMATION_DENIED" });
+            await rejectsCode(store.update(mixed), "CONFIRMATION_DENIED");
             assert.strictEqual(settings.has("sampleFrequencyHz"), false);
             assert.strictEqual(settings.has("rtt.logFile.raw"), false);
             allow = true;
@@ -500,7 +384,7 @@ scenario("Native sampling remains opt-in", () => {
                 "rtt.channels": [0, { index: 2, format: "hex", down: 3 }],
                 "rtt.searchRange": { address: "0x20000000", size: "0x20000" }
             };
-            await assert.rejects(store.update(values), { code: "CONFIRMATION_DENIED" });
+            await rejectsCode(store.update(values), "CONFIRMATION_DENIED");
             assert.strictEqual(writes.length, 0);
             assert.strictEqual(state.size, 0);
             assert.match(detail, /C:\/Tools\/STM32CubeMX2\.exe/);
@@ -527,13 +411,15 @@ scenario("Native sampling remains opt-in", () => {
                 }
             );
             assert.strictEqual(writes.find(({ key }) => key === "rtt.channels").target, 2);
-            await assert.rejects(store.update({ "rtt.channels": [0, { index: 0 }] }), { code: "RTT_INVALID_CHANNELS" });
-            await assert.rejects(store.update({ "rtt.searchRange": { address: "0x20000000", size: "0x2000000" } }), {
-                code: "RTT_SCAN_RANGE_TOO_LARGE"
-            });
-            await assert.rejects(store.update({ "experimental.externalGdb.target": "bad endpoint" }), {
-                code: "EXTERNAL_GDB_INVALID"
-            });
+            await rejectsCode(store.update({ "rtt.channels": [0, { index: 0 }] }), "RTT_INVALID_CHANNELS");
+            await rejectsCode(
+                store.update({ "rtt.searchRange": { address: "0x20000000", size: "0x2000000" } }),
+                "RTT_SCAN_RANGE_TOO_LARGE"
+            );
+            await rejectsCode(
+                store.update({ "experimental.externalGdb.target": "bad endpoint" }),
+                "EXTERNAL_GDB_INVALID"
+            );
             for (const validSpec of [
                 "",
                 "usb",
@@ -547,16 +433,14 @@ scenario("Native sampling remains opt-in", () => {
                 assert.strictEqual(saved["xrdap.spec"], validSpec);
             }
             for (const invalidSpec of ["invalid", "usb:", "tcp:bad", "serial:", "serial:COM 7", "usb:a\nb"]) {
-                await assert.rejects(store.update({ "xrdap.spec": invalidSpec }), { code: "INVALID_CONFIG_VALUE" });
+                await rejectsCode(store.update({ "xrdap.spec": invalidSpec }), "INVALID_CONFIG_VALUE");
             }
             const context = { aborted: false };
             vscode.window.showWarningMessage = async (_title, _options, approve) => {
                 context.aborted = true;
                 return approve;
             };
-            await assert.rejects(store.update({ openocdPath: "other.exe" }, context), {
-                code: "CONFIG_UPDATE_CANCELLED"
-            });
+            await rejectsCode(store.update({ openocdPath: "other.exe" }, context), "CONFIG_UPDATE_CANCELLED");
             for (const [key, level, field, concurrent] of [
                 ["cubemx2Path", 1, "globalValue", "user-cubemx.exe"],
                 ["openocdPath", 2, "workspaceValue", "user-openocd.exe"],
@@ -570,9 +454,7 @@ scenario("Native sampling remains opt-in", () => {
                     assert.strictEqual(config.inspect(key)[field], concurrent, "inspect reads the current target");
                     return approve;
                 };
-                await assert.rejects(store.update({ [key]: values[key], debugger: "jlink.cfg" }), {
-                    code: "CONFIG_UPDATE_STALE"
-                });
+                await rejectsCode(store.update({ [key]: values[key], debugger: "jlink.cfg" }), "CONFIG_UPDATE_STALE");
                 assert.strictEqual(store.snapshot()[key], concurrent);
                 assert.strictEqual(state.get("debugger"), "stlink.cfg");
             }

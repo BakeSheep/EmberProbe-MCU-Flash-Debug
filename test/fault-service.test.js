@@ -1,10 +1,10 @@
 "use strict";
 const assert = require("assert");
+const { assertFields } = require("./helpers/assertions");
 const { FaultService } = require("../src/services/faultService");
-const { createFixture } = require("./helpers/service-fixture");
+const { withService } = require("./helpers/service-fixture");
 (async () => {
-    const fixture = createFixture();
-    try {
+    await withService(async (fixture) => {
         const fault = new FaultService(
             {
                 readFaultInfo: async () => ({
@@ -23,8 +23,7 @@ const { createFixture } = require("./helpers/service-fixture");
             }
         );
         const faultResult = await fault.read({}, () => [{ name: "main" }]);
-        assert.strictEqual(faultResult.pcSymbol, "main+0x4");
-        assert.strictEqual(faultResult.faultDetected, true);
+        assertFields(faultResult, { pcSymbol: "main+0x4", faultDetected: true });
         assert.strictEqual(faultResult.stall, undefined, "no samples, no stall verdict");
 
         // A hang inside an interrupt: IPSR names the vector, the vector table entry names the handler, and PC samples
@@ -56,17 +55,14 @@ const { createFixture } = require("./helpers/service-fixture");
         });
         assert.strictEqual(irq.faultDetected, false);
         assert.strictEqual(irq.execution.mode, "handler");
-        assert.strictEqual(irq.execution.exception.name, "UART7_IRQn");
-        assert.strictEqual(irq.execution.exception.handler, "UART7_IRQHandler");
-        assert.strictEqual(irq.execution.exception.irq, 71);
+        assertFields(irq.execution.exception, { name: "UART7_IRQn", handler: "UART7_IRQHandler", irq: 71 });
         assert.deepStrictEqual(irq.execution.masks, { basepri: 0x50, primask: 0 });
         assert.strictEqual(irq.stall.verdict, "tightLoop");
         assert.strictEqual(irq.stall.samples[0].symbol, "HAL_DMA_Abort+0x1C");
         assert.strictEqual(irq.stall.samples.length, 4);
 
         const unhandled = await stuck({ pc: "0x08000D00", xpsr: "0x01000025", handler: "0x08000D01", pcSamples: [] });
-        assert.strictEqual(unhandled.execution.exception.name, "IRQ21");
-        assert.strictEqual(unhandled.execution.exception.handler, "Default_Handler");
+        assertFields(unhandled.execution.exception, { name: "IRQ21", handler: "Default_Handler" });
         assert.strictEqual(unhandled.stall, undefined, "a target that was already halted has no samples");
 
         const moving = await stuck({ pc: "0x08001010", xpsr: "0x01000000", pcSamples: ["0x08004A10", "0x08001100"] });
@@ -76,9 +72,7 @@ const { createFixture } = require("./helpers/service-fixture");
         assert.strictEqual(sameFunction.stall.verdict, "sameFunction");
         const unsymbolized = await stuck({ pc: "0x08100000", xpsr: "0x01000000", pcSamples: ["0x08100400"] });
         assert.strictEqual(unsymbolized.stall.verdict, "unknown");
-    } finally {
-        fixture.dispose();
-    }
+    });
 })().catch((error) => {
     console.error(error);
     process.exitCode = 1;

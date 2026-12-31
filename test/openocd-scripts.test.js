@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { throwsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const fs = require("fs");
 const os = require("os");
@@ -57,10 +58,7 @@ try {
     assert.strictEqual(launch.cwd, launch.scriptsRoot, "OpenOCD must run from its trusted scripts directory");
     assert.strictEqual(launch.probePath, fs.realpathSync(path.join(interfaceDir, "cmsis-dap.cfg")));
     assert.strictEqual(launch.targetPath, fs.realpathSync(path.join(target, "geehy", "apm32f4x.cfg")));
-    assert.throws(
-        () => resolveOpenOcdLaunch(executable, "missing.cfg", "stm32f4x.cfg"),
-        (error) => error.code === "OPENOCD_CONFIG_NOT_FOUND"
-    );
+    throwsCode(() => resolveOpenOcdLaunch(executable, "missing.cfg", "stm32f4x.cfg"), "OPENOCD_CONFIG_NOT_FOUND");
 
     scenario("Only bundled OpenOCD falls back to known target moves when the saved path is missing", () => {
         const resolve = (name) => resolveOpenOcdLaunch(executable, "cmsis-dap.cfg", name).targetPath;
@@ -76,7 +74,7 @@ try {
             const file = path.join(target, after);
             fs.mkdirSync(path.dirname(file), { recursive: true });
             fs.writeFileSync(file, "");
-            assert.throws(() => resolve(before), { code: "OPENOCD_CONFIG_NOT_FOUND" });
+            throwsCode(() => resolve(before), "OPENOCD_CONFIG_NOT_FOUND");
         }
         fs.mkdirSync(path.join(temp, "distro-info"));
         fs.writeFileSync(path.join(temp, "distro-info", "emberprobe-targets.json"), "{}");
@@ -84,8 +82,8 @@ try {
             assert.strictEqual(resolve(before), fs.realpathSync(path.join(target, after)));
             assert(!discoverTargetConfigs(executable).includes(before));
         }
-        assert.throws(() => resolve("cc26x2.cfg"), { code: "OPENOCD_CONFIG_NOT_FOUND" });
-        assert.throws(() => resolve("../gd32vf103.cfg"), { code: "OPENOCD_CONFIG_INVALID" });
+        throwsCode(() => resolve("cc26x2.cfg"), "OPENOCD_CONFIG_NOT_FOUND");
+        throwsCode(() => resolve("../gd32vf103.cfg"), "OPENOCD_CONFIG_INVALID");
         const exact = path.join(target, "gd32vf103.cfg");
         fs.writeFileSync(exact, "");
         assert.strictEqual(resolve("gd32vf103.cfg"), fs.realpathSync(exact));

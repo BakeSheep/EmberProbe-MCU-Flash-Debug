@@ -1,6 +1,5 @@
 "use strict";
 
-// Self-contained so mockup/mock-csv.js can serialize it into the browser mock.
 // Integer-ms times keep the plain `.mmmZ` text; sub-ms times add three microsecond digits.
 function createSampleTimeFormatter() {
     let second = NaN,

@@ -2,6 +2,7 @@
 // C++ member roles and pointer metadata: artificial and standard-library internals are
 // classified for default hiding, pointers carry their target kind, raw paths stay intact.
 const assert = require("assert");
+const { assertColumn } = require("./helpers/assertions");
 const zlib = require("zlib");
 const c = require("../src/dwarf/constants");
 const dwarf = require("../src/dwarf");
@@ -119,8 +120,9 @@ for (const version of [4, 5]) {
     const motor = symbols.get("motor");
     const leaves = elf.expandCompositeLeaves(motor, motor.compositeLayout, null);
     assert.strictEqual(leaves.length, 26, `DWARF ${version}: every raw leaf remains addressable`);
-    assert.deepStrictEqual(
-        leaves.filter((leaf) => !leaf.memberRole).map((leaf) => leaf.path),
+    assertColumn(
+        leaves.filter((leaf) => !leaf.memberRole),
+        "path",
         VISIBLE_MOTOR_LEAVES,
         `DWARF ${version}: default view keeps only meaningful members`
     );
@@ -137,15 +139,9 @@ for (const version of [4, 5]) {
     assert.strictEqual(leaf("motor.speed").isPointer, undefined);
 
     const callback = motor.compositeLayout.members.find((member) => member.name === "callback");
-    assert.deepStrictEqual(
-        summaryRoute(callback).map((member) => member.name),
-        ["_M_invoker"]
-    );
+    assertColumn(summaryRoute(callback), "name", ["_M_invoker"]);
     const state = motor.compositeLayout.members.find((member) => member.name === "state");
-    assert.deepStrictEqual(
-        summaryRoute(state).map((member) => member.name),
-        ["@base0", "_M_i"]
-    );
+    assertColumn(summaryRoute(state), "name", ["@base0", "_M_i"]);
 
     const bytes = Buffer.alloc(motor.size);
     const base = Number(motor.address) >>> 0;

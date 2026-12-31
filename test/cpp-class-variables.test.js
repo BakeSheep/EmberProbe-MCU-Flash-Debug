@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields } = require("./helpers/assertions");
 const { EventEmitter } = require("events");
 const { EmberDebugSession } = require("../src/debug/session");
 
@@ -59,9 +60,7 @@ class ClassMi extends EventEmitter {
     const root = await adapter.handle("evaluate", { expression: "classObject" });
     const groups = await expand(root);
     assert.strictEqual(groups[0].name, "public");
-    assert.strictEqual(groups[0].value, "3 members");
-    assert.strictEqual(groups[0].evaluateName, undefined);
-    assert.strictEqual(groups[0].memoryReference, undefined);
+    assertFields(groups[0], { value: "3 members", evaluateName: undefined, memoryReference: undefined });
     assert.strictEqual(groups[0].presentationHint.kind, "virtual");
     assert(!mi.commands.some((command) => command.includes('path-expression "class.public"')));
     await assert.rejects(
@@ -72,10 +71,7 @@ class ClassMi extends EventEmitter {
     assert.strictEqual(page[0].name, "<anonymous union 1>");
     assert.strictEqual(page[0].presentationHint.visibility, "public");
     const full = await expand(groups[0]);
-    assert.deepStrictEqual(
-        full.map((item) => item.name),
-        ["value", "<anonymous union 1>", "<anonymous member 2>"]
-    );
+    assertColumn(full, "name", ["value", "<anonymous union 1>", "<anonymous member 2>"]);
     assert.strictEqual(full[1].variablesReference, page[0].variablesReference);
     assert(
         !full[0].presentationHint.attributes?.includes("readOnly"),

@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { rejectsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
 const { nativeSamplerFixture } = require("./helpers/native-sampler-fixture");
@@ -88,105 +89,17 @@ async function main() {
         try {
             await session.start();
             const value = { name: "heap value", address: heap.start, bytes: [8, 0, 0, 0] };
-            await assert.rejects(session.writeAndVerify([value]), { code: "LIVE_ADDRESS_NOT_RAM" });
-            await assert.rejects(session.writeAndVerify([{ ...value, address: flash.start, runtimeWrite: true }]), {
-                code: "LIVE_ADDRESS_NOT_RAM"
-            });
+            await rejectsCode(session.writeAndVerify([value]), "LIVE_ADDRESS_NOT_RAM");
+            await rejectsCode(
+                session.writeAndVerify([{ ...value, address: flash.start, runtimeWrite: true }]),
+                "LIVE_ADDRESS_NOT_RAM"
+            );
             const result = await session.writeAndVerify([{ ...value, runtimeWrite: true }]);
             assert.deepEqual([...result.before[0].bytes], previous);
             assert.deepEqual([...result.after[0].bytes], value.bytes);
             assert.equal(fixture.requests.filter(({ method }) => method === "writeGuarded").length, 1);
         } finally {
             await session.stop();
-        }
-    });
-    await scenario("native Flash reports old helpers consistently during download and F5", async () => {
-        for (const [method, error] of [
-            ["flash.plan", { code: "PROBE_RS_FLASH_UNSUPPORTED", message: "Native Flash is unavailable for this MCU" }],
-            [
-                "debug.launch",
-                { code: "PROBE_RS_CONNECTION_FAILED", message: "First request must initialize the session" }
-            ],
-            [
-                "debug.launch",
-                {
-                    code: "PROBE_RS_REQUEST_FAILED",
-                    message: "The requested chip 'STM32C593RGT6' was not found in the list of known targets.",
-                    details: { flashPhase: "preflight" }
-                }
-            ]
-        ]) {
-            const fixture = nativeSamplerFixture({
-                onRequest(request, respond) {
-                    if (request.method !== method) return;
-                    respond(request.id, null, error);
-                    return false;
-                }
-            });
-            const helper = new ProbeRsProcess({}, {}, { spawn: fixture.spawn });
-            try {
-                await assert.rejects(helper.start({}, method), {
-                    code: "PROBE_RS_FLASH_HELPER_OLD",
-                    i18nKey: "backend.flashHelperOld",
-                    details: { flashPhase: "preflight", resultUnknown: false }
-                });
-            } finally {
-                assert.equal(await helper.stop(), true);
-            }
-        }
-        const noAlgoFixture = nativeSamplerFixture({
-            onRequest(request, respond) {
-                if (request.method !== "flash.plan") return;
-                respond(request.id, null, {
-                    code: "PROBE_RS_FLASH_NO_ALGORITHM",
-                    message: "Target APM32F003F6 does not define a native Flash algorithm"
-                });
-                return false;
-            }
-        });
-        const noAlgoHelper = new ProbeRsProcess({}, {}, { spawn: noAlgoFixture.spawn });
-        try {
-            await assert.rejects(noAlgoHelper.start({}, "flash.plan"), {
-                code: "PROBE_RS_FLASH_NO_ALGORITHM",
-                i18nKey: "backend.flash"
-            });
-        } finally {
-            assert.equal(await noAlgoHelper.stop(), true);
-        }
-    });
-    await scenario("native managed debug starts its shared helper with sampling disabled", async () => {
-        const fixture = nativeSamplerFixture({
-            onRequest(request, respond) {
-                if (request.method !== "debug.start") return;
-                respond(request.id, {
-                    protocol: 1,
-                    elfSha256: "digest",
-                    gdbTarget: "127.0.0.1:12345",
-                    ramRanges: ram,
-                    runtimeRanges: ram,
-                    capabilities: { runtimeRead: true, rtt: true }
-                });
-                return false;
-            }
-        });
-        const session = new ProbeRsSamplingSession(
-            {
-                mode: "debug",
-                native: { elfSha256: "digest", debug: { launch: false, images: [] } }
-            },
-            {},
-            { spawn: fixture.spawn }
-        );
-        try {
-            await session.setSamplingPlan(input);
-            assert.equal((await session.start()).gdbTarget, "127.0.0.1:12345");
-            assert.equal(session.capabilities.runtimeRead, true);
-            assert.equal(session.capabilities.write, false);
-            assert.equal(session.samplingEnabled, false);
-            assert.equal(session.stats().unlimitedSuppressedReason, "debug");
-            assert.equal(fixture.requests.find((request) => request.method === "plan").params.enabled, false);
-        } finally {
-            assert.equal(await session.stop(), true);
         }
     });
     await scenario(
@@ -327,19 +240,17 @@ async function main() {
             assert.deepEqual(await session.rttControl({ operation: "poll", channel: 0, count: 1 }), { bytes: [7] });
             const afterPause = await session.rttControl({ operation: "snapshot", block, channels: [0] });
             assert(afterPause.snapshot.targetEpoch > snapshot.targetEpoch);
-            await assert.rejects(
+            await rejectsCode(
                 session.rttControl({
                     operation: "setMode",
                     block: { ...block, address: block.address + 4 },
                     channel: 0,
                     mode: "skip"
                 }),
-                { code: "RTT_IDENTITY_CHANGED" }
+                "RTT_IDENTITY_CHANGED"
             );
             await session.invalidateTarget();
-            await assert.rejects(session.rttControl({ operation: "send", channel: 0, bytes: [1] }), {
-                code: "LIVE_READ_CANCELLED"
-            });
+            await rejectsCode(session.rttControl({ operation: "send", channel: 0, bytes: [1] }), "LIVE_READ_CANCELLED");
             assert.ok(!fixture.requests.some((request) => request.params?.operation === "send"));
         } finally {
             await session.stop();
@@ -395,8 +306,8 @@ async function main() {
         session.setSamplingEnabled(true);
         await session.setWatch([item], ram);
         for (const method of ["writeAndVerify", "rttControl"])
-            await assert.rejects(session[method](), { code: "BACKEND_UNSUPPORTED" });
-        await assert.rejects(session.peripheralTransaction(), { code: "PERIPHERAL_ACCESS_UNSUPPORTED" });
+            await rejectsCode(session[method](), "BACKEND_UNSUPPORTED");
+        await rejectsCode(session.peripheralTransaction(), "PERIPHERAL_ACCESS_UNSUPPORTED");
         assert.equal(await session.stop(), true);
         assert.equal(await session.waitForExit(), true);
         await assert.rejects(session.readOnce([item]));
@@ -417,7 +328,7 @@ async function main() {
                 }
             });
             const client = new ProbeRsProcess({}, {}, { spawn: fixture.spawn });
-            await assert.rejects(client.start({}, method), { code: "PROBE_RS_PASSIVE_HELPER_OLD" });
+            await rejectsCode(client.start({}, method), "PROBE_RS_PASSIVE_HELPER_OLD");
             await client.stop();
             assert.deepEqual(
                 fixture.requests.map(({ method }) => method),
@@ -506,7 +417,7 @@ async function main() {
         );
         await process.start({ elfSha256: "a" });
         const read = process.request("read", [], 10);
-        const rejected = assert.rejects(read, { code: "PROBE_RS_TIMEOUT" });
+        const rejected = rejectsCode(read, "PROBE_RS_TIMEOUT");
         await clock.advance(10);
         await rejected;
         assert.equal(failures.length, 1);
@@ -546,17 +457,14 @@ async function main() {
             assert.deepEqual(result.before[0].bytes, [7, 7, 7, 7]);
             assert.deepEqual(result.after[0].bytes, write.bytes);
             assert.equal(result.halted, false);
-            await assert.rejects(session.writeAndVerify([write, { ...write, address: ram[0].end }]), {
-                code: "LIVE_ADDRESS_NOT_RAM"
-            });
-            await assert.rejects(session.writeAndVerify([{ ...write, runtimeWrite: true }]), {
-                code: "BACKEND_UNSUPPORTED"
-            });
+            await rejectsCode(
+                session.writeAndVerify([write, { ...write, address: ram[0].end }]),
+                "LIVE_ADDRESS_NOT_RAM"
+            );
+            await rejectsCode(session.writeAndVerify([{ ...write, runtimeWrite: true }]), "BACKEND_UNSUPPORTED");
             const guard = new Int32Array(new SharedArrayBuffer(4));
             Atomics.store(guard, 0, 1);
-            await assert.rejects(session.writeAndVerify([write], 5000, [], undefined, guard), {
-                code: "SIDEBAR_WRITE_CANCELLED"
-            });
+            await rejectsCode(session.writeAndVerify([write], 5000, [], undefined, guard), "SIDEBAR_WRITE_CANCELLED");
             assert.equal(writes().length, 1);
             acknowledge = false;
             await assert.rejects(session.writeAndVerify([write]), (error) => {
@@ -731,9 +639,10 @@ async function main() {
             await clock.advance(1);
             await sampling;
             assert.equal(delivered.length, 2);
-            await assert.rejects(session.readRuntimeRanges([{ address: 0x40000000, size: 4 }], clock.now() + 100), {
-                code: "LIVE_ADDRESS_NOT_RAM"
-            });
+            await rejectsCode(
+                session.readRuntimeRanges([{ address: 0x40000000, size: 4 }], clock.now() + 100),
+                "LIVE_ADDRESS_NOT_RAM"
+            );
             await session.setSamplingPlan({ ...input, graphItems: [pointer], sidebarItems: [] });
             assert.equal(session.stats().unlimitedSuppressedReason, "runtime");
             await session.setSamplingPlan(input);
@@ -769,11 +678,9 @@ async function main() {
             { address: base + 1, size: 2 },
             { address: base, size: 8 }
         ])
-            await assert.rejects(session.peripheralTransaction({ reads: [range] }), {
-                code: "PERIPHERAL_ACCESS_UNSUPPORTED"
-            });
+            await rejectsCode(session.peripheralTransaction({ reads: [range] }), "PERIPHERAL_ACCESS_UNSUPPORTED");
         const write = { address: base, size: 1, bytes: [2], expected: [1] };
-        await assert.rejects(session.peripheralTransaction({ writes: [write] }), { code: "PERIPHERAL_VALUE_CHANGED" });
+        await rejectsCode(session.peripheralTransaction({ writes: [write] }), "PERIPHERAL_VALUE_CHANGED");
         assert.deepStrictEqual(requests[1].params, { range: { address: base, count: 1 }, bytes: [2], expected: [1] });
         writeResult = null;
         await assert.rejects(

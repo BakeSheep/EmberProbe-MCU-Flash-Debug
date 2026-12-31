@@ -1,7 +1,7 @@
 "use strict";
 
 // Writes the social cards, assets/media/og-<lang>.jpg, from the built site. The hero still is the real UI.
-// Needs `node website/build.js` first and the same LIB as record.js.
+// Needs `node website/build.js` first and LIB pointing to a directory with playwright-core installed.
 const path = require("path");
 const { output } = require("../build");
 const { createSiteServer, base } = require("../serve");

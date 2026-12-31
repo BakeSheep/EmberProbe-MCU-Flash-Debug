@@ -8,7 +8,6 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
-import com.intellij.openapi.fileEditor.FileEditorOpenRequest
 import com.intellij.openapi.fileEditor.FileEditorPolicy
 import com.intellij.openapi.fileEditor.FileEditorProvider
 import com.intellij.openapi.fileEditor.FileEditorState
@@ -141,11 +140,14 @@ class LiveWatchEditorManager(private val project: Project) : Disposable {
     }
 
     private fun open(manager: FileEditorManager, file: LiveWatchVirtualFile) {
-        manager.requestOpenFile(file, FileEditorOpenRequest.withFocus(true)).whenComplete { _, failure ->
-            // A close or restart may win the race with the asynchronous open.
-            onEdt { current ->
-                if (files[file.viewId] !== file) current.closeFile(file)
-                else if (failure != null && !current.isFileOpen(file)) release(file)
+        // The focused requestOpenFile overload starts in 263. Both callers already run on the EDT.
+        try {
+            manager.openFile(file, true)
+        } finally {
+            // Opening can dispatch nested events, including a close or a Sidecar restart.
+            if (!project.isDisposed) {
+                if (files[file.viewId] !== file) manager.closeFile(file)
+                else if (!manager.isFileOpen(file)) release(file)
             }
         }
     }

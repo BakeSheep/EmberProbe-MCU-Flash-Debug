@@ -1,6 +1,8 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { text } = require("node:stream/consumers");
+const { openOcdSourceUrl } = require("./release-assets");
 const { KOFFI_FILES, KOFFI_BINARIES } = require("./sampling-timer-package");
 
 const RELEASE_VSIX_TARGETS = ["win32-x64", "linux-x64", "darwin-arm64"];
@@ -33,6 +35,7 @@ async function verifyPlatformContents(file, target, manifest) {
     const zip = await yauzl.openPromise(file);
     const seen = new Set();
     let identity;
+    let overview = "";
     try {
         for await (const entry of zip.eachEntry()) {
             const name = entry.fileName;
@@ -43,6 +46,10 @@ async function verifyPlatformContents(file, target, manifest) {
                     includesPlatformFile(name.slice("extension/".length), target),
                     `Unexpected ${target} file: ${name}`
                 );
+            }
+            if (name.toLowerCase() === "extension/readme.md") {
+                assert.ok(entry.uncompressedSize < 1024 * 1024, "VSIX overview exceeds size limit");
+                overview = await text(await zip.openReadStreamPromise(entry));
             }
             if (name === "extension.vsixmanifest") {
                 assert.ok(entry.uncompressedSize < 1024 * 1024, "VSIX manifest exceeds size limit");
@@ -57,6 +64,7 @@ async function verifyPlatformContents(file, target, manifest) {
         assert.strictEqual(identity?.Id, manifest.name, "VSIX extension name mismatch");
         assert.strictEqual(identity?.Publisher, manifest.publisher, "VSIX publisher mismatch");
         assert.strictEqual(identity?.Version, manifest.version, "VSIX version mismatch");
+        assert.ok(overview.includes(`](${openOcdSourceUrl(manifest.version)})`), "VSIX OpenOCD source link missing");
     } finally {
         zip.close();
     }

@@ -4,7 +4,7 @@ const elf = require("../src/elfSymbols");
 const { LiveWatchService, buildChartHistoryItems, buildActiveReadPlan } = require("../src/services/liveWatchService");
 const { ChartHistoryStore } = require("../src/services/chartHistoryStore");
 const { loadProvider } = require("./helpers/load-provider");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 
 (async () => {
@@ -66,8 +66,7 @@ const { getLiveWatchContent } = require("../src/liveWatchView");
     );
     await p._historyFeed.flushPending();
     const frozen = store.freeze("p");
-    const page = render(getLiveWatchContent({}, "en"));
-    try {
+    await withView(getLiveWatchContent({}, "en"), async (page) => {
         const w = page.window;
         Object.defineProperties(page.document.getElementById("chart"), {
             clientWidth: { value: 800 },
@@ -119,9 +118,7 @@ const { getLiveWatchContent } = require("../src/liveWatchView");
         p._historyFeed.configure(entry, 2200);
         assert.strictEqual(store.scopes.get("p").series.size, 0, "parent removal releases implicit histories");
         page.assertHealthy();
-    } finally {
-        page.close();
-    }
+    });
     const flags = {
         name: "flags",
         address: 0x20000020,

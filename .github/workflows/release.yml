@@ -11,7 +11,7 @@ on:
         required: true
         type: string
       rebuild:
-        description: Rebuild this workflow commit for the same version and replace its VSIX packages without moving the tag
+        description: Rebuild this workflow commit for the same version and replace its VSIX and CLion packages without moving the tag
         required: false
         default: false
         type: boolean
@@ -226,24 +226,27 @@ jobs:
         run: npm run bundle
 
       - name: Build and verify CLion plugin archive
-        run: clion/plugin/gradlew -p clion/plugin buildPlugin verifyPluginStructure verifyPlugin --build-cache --no-daemon
+        run: clion/plugin/gradlew -p clion/plugin buildPluginVariants verifyPluginStructure verifyPlugin --build-cache --no-daemon
 
-      - name: Stage and verify CLion release archive
+      - name: Stage and verify CLion release archives
+        run: node scripts/verify-clion-plugin.js --release
+
+      - name: Smoke test each unpacked CLion runtime
         run: |
-          version=$(node -p 'require("./package.json").version')
-          cp "clion/plugin/build/distributions/emberprobe-clion-${version}.zip" dist/emberprobe-clion.zip
-          node scripts/verify-clion-plugin.js --release dist/emberprobe-clion.zip
+          for target in win32-x64 linux-x64 darwin-arm64; do
+            dir="$RUNNER_TEMP/clion-$target"
+            unzip -q "dist/emberprobe-clion-$target.zip" -d "$dir"
+            node clion/host/test/fixtures/runtime-smoke.js "$dir/emberprobe-clion/emberprobe-runtime"
+          done
 
-      - name: Smoke test unpacked CLion release runtime
-        run: |
-          unzip -q dist/emberprobe-clion.zip -d "$RUNNER_TEMP/clion-release"
-          node clion/host/test/fixtures/runtime-smoke.js "$RUNNER_TEMP/clion-release/emberprobe-clion/emberprobe-runtime"
-
-      - name: Upload verified CLion plugin
+      - name: Upload verified CLion plugins
         uses: actions/upload-artifact@v7
         with:
           name: emberprobe-clion-plugin
-          path: dist/emberprobe-clion.zip
+          path: |
+            dist/emberprobe-clion-win32-x64.zip
+            dist/emberprobe-clion-linux-x64.zip
+            dist/emberprobe-clion-darwin-arm64.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -287,6 +290,13 @@ jobs:
 
       - name: Publish verified release
         run: node scripts/publish-release.js
+
+      - name: Verify public OpenOCD source before store uploads
+        run: |
+          url=$(node -p 'require("./scripts/release-assets").openOcdSourceUrl(require("./package.json").version)')
+          digest=$(node -p 'require("./resources/openocd-targets-manifest.json").source.sha256')
+          curl -fsSL --retry 4 --retry-all-errors "$url" -o "$RUNNER_TEMP/openocd-source.tar.gz"
+          echo "$digest  $RUNNER_TEMP/openocd-source.tar.gz" | sha256sum --check -
 
   publish-marketplace:
     timeout-minutes: 15
@@ -371,7 +381,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 25
-      # Reuse Gradle wrapper/plugin caches populated by build-clion; publishPlugin uploads the verified ZIP directly.
+      # Reuse Gradle wrapper/plugin caches populated by build-clion; publishPlugin uploads each verified ZIP directly.
       - name: Cache Gradle dependencies and wrapper
         uses: actions/cache@v6
         with:

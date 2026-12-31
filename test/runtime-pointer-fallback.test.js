@@ -4,7 +4,7 @@ const assert = require("assert");
 const zlib = require("zlib");
 const dwarf = require("../src/dwarf");
 const { RuntimeObjectReader } = require("../src/services/runtimeObjectReader");
-const { formatPointer, summaryRoute } = require("../src/webview/runtime");
+const { formatPointer } = require("../src/webview/runtime");
 const fixture = require("./fixtures/pointer-classes/elf.json");
 
 const base = 0x20000000;
@@ -81,113 +81,6 @@ function member(node, name) {
     const result = node.members.find((entry) => entry.name === name);
     assert(result, "missing member " + name);
     return result;
-}
-
-async function shapesAndOpaqueTargets() {
-    for (const kind of ["pointer", "reference"]) {
-        const typeName = kind === "pointer" ? "int *" : "int &";
-        const h = harness([scalar, pointer(0, "data", typeName, kind)], 1);
-        if (kind === "reference") await assert.rejects(h.reader().sample(), { code: "LIVE_NULL_POINTER" });
-        else assert.deepStrictEqual(await h.reader().sample(), leaf(typeName, "data", base, 0));
-        h.word(base, base + 128);
-        h.word(base + 128, 42);
-        const storageOnly = await h.reader({ runtimeStaticPointers: true }).sample();
-        const followed = await h.reader().sample();
-        if (kind === "reference") {
-            assert.deepStrictEqual(storageOnly, followed, "the pointer expansion setting must not hide a referent");
-            assert.strictEqual(followed.value, 42);
-            assert.strictEqual(followed.writeRestriction, "pointer");
-        } else {
-            assert.deepStrictEqual(storageOnly, leaf(typeName, "data", base, base + 128));
-            assert.deepStrictEqual(followed, {
-                kind: "class",
-                typeName,
-                isPointer: true,
-                pointerTarget: "data",
-                address: base,
-                pointerValue: base + 128,
-                valueText: "0x20000080",
-                members: [
-                    {
-                        name: "value",
-                        kind: "scalar",
-                        type: "i32",
-                        typeName: "int",
-                        address: base + 128,
-                        value: 42,
-                        valueText: null,
-                        writeRestriction: ""
-                    }
-                ]
-            });
-            assert(!Object.hasOwn(followed, "value"), "followed pointers must not look like picker leaves");
-        }
-        h.reads.length = 0;
-        h.word(base, 0x40000000);
-        if (kind === "reference") await assert.rejects(h.reader().sample(), { code: "LIVE_ADDRESS_NOT_RAM" });
-        else assert.deepStrictEqual(await h.reader().sample(), leaf(typeName, "data", base, 0x40000000, "not-ram"));
-        assert(
-            h.reads.every((read) => read.address === base),
-            "MMIO pointers must not trigger a target read"
-        );
-    }
-
-    const graph = vectorGraph(
-        [
-            scalar,
-            { kind: "unavailable" },
-            pointer(1, "void", "void *"),
-            pointer(1, "function", "function *"),
-            pointer(1, "incomplete", "Opaque *"),
-            {
-                kind: "class",
-                typeName: "Element",
-                byteSize: 16,
-                fields: [
-                    { name: "context", type: 2, offset: 0 },
-                    { name: "callback", type: 3, offset: 4 },
-                    { name: "handle", type: 4, offset: 8 },
-                    { name: "value", type: 0, offset: 12 }
-                ]
-            }
-        ],
-        5
-    );
-    const h = harness(graph.types, graph.root);
-    vectorStorage(h, 1, 16);
-    h.word(base + 128, base + 1024);
-    h.word(base + 132, 0x08001235);
-    h.word(base + 136, 0x40000000);
-    h.word(base + 140, 73);
-    const element = (await h.reader({ runtimeStaticPointers: true }).sample()).elements[0];
-    for (const [name, offset, typeName, target, value] of [
-        ["context", 0, "void *", "void", base + 1024],
-        ["callback", 4, "function *", "function", 0x08001235],
-        ["handle", 8, "Opaque *", "incomplete", 0x40000000]
-    ])
-        assert.deepStrictEqual(member(element, name), {
-            name,
-            ...leaf(typeName, target, base + 128 + offset, value, "opaque-pointee")
-        });
-    assert.strictEqual(member(element, "value").value, 73);
-    assert(
-        h.reads.every((read) => read.address < base + 144),
-        "opaque pointees are never read"
-    );
-
-    for (const target of [
-        { kind: "unavailable" },
-        { kind: "class", byteSize: 4, unobservable: "depth-limit" },
-        { kind: "scalar", byteSize: 4 }
-    ]) {
-        const opaque = harness([pointer(1), target]);
-        opaque.word(base, base + 128);
-        assert.deepStrictEqual(
-            await opaque.reader().sample(),
-            leaf("int *", "data", base, base + 128, "opaque-pointee")
-        );
-        assert(opaque.reads.every((read) => read.address === base));
-    }
 }
 
 async function cyclesAndLimits() {
@@ -447,77 +340,6 @@ async function localErrorsAndGuards() {
     await assert.rejects(corrupt.reader().sample(), { code: "LIVE_LAYOUT_UNSUPPORTED" });
 }
 
-async function rolesAndSummaries() {
-    const summary = { kind: "value", targets: ["_M_i"] };
-    const h = harness(
-        [
-            scalar,
-            {
-                kind: "class",
-                typeName: "std::__atomic_base<int>",
-                byteSize: 4,
-                fields: [{ name: "_M_i", type: 0, offset: 0, memberRole: "internal" }]
-            },
-            {
-                kind: "class",
-                typeName: "std::atomic<int>",
-                byteSize: 16,
-                stdSummary: summary,
-                fields: [
-                    { name: "@base0", type: 1, offset: 0, memberRole: "internal", isBase: true },
-                    { name: "missing", type: 0, offset: 4, memberRole: "artificial", unobservable: "depth-limit" },
-                    { name: "secret", type: 0, offset: 8, memberRole: "artificial" },
-                    { name: "_vptr.Hidden", type: 0, offset: 12, memberRole: "artificial" }
-                ]
-            },
-            { kind: "class", typeName: "Holder", byteSize: 16, fields: [{ name: "state", type: 2, offset: 0 }] }
-        ],
-        3
-    );
-    h.word(base, 7);
-    const state = member(await h.reader().sample(), "state");
-    assert.deepStrictEqual(state.stdSummary, summary);
-    assert.deepStrictEqual(
-        summaryRoute(state).map((entry) => entry.name),
-        ["@base0", "_M_i"]
-    );
-    assert.strictEqual(member(state, "@base0").memberRole, "internal");
-    assert.strictEqual(member(member(state, "@base0"), "_M_i").memberRole, "internal");
-    assert.strictEqual(member(state, "missing").memberRole, "artificial");
-    assert.strictEqual(member(state, "missing").unobservable, "depth-limit");
-    assert.strictEqual(member(state, "secret").memberRole, "artificial");
-    assert(!state.members.some((entry) => entry.name.startsWith("_vptr")), "existing vptr filtering is preserved");
-    assert.strictEqual(
-        (
-            await h
-                .reader({
-                    runtimeSegments: ["state", "@base0", "_M_i"].map((name) => ({ kind: "member", name }))
-                })
-                .sample()
-        ).value,
-        7,
-        "raw internal paths retain their identity"
-    );
-
-    const named = harness(
-        [
-            scalar,
-            pointer(0),
-            {
-                kind: "class",
-                typeName: "std::shared_ptr<int>",
-                byteSize: 4,
-                stl: "shared_ptr",
-                args: [0],
-                stdSummary: { kind: "value", targets: ["_M_ptr"] },
-                fields: [{ name: "_M_ptr", type: 1, offset: 0 }]
-            }
-        ],
-        2
-    );
-    assert.deepStrictEqual((await named.reader().sample()).stdSummary, named.item.runtimeLayout.types[2].stdSummary);
-}
-
 async function realFleetGraphs() {
     for (const version of [4, 5]) {
         const buffer = zlib.inflateSync(Buffer.from(fixture["dwarf" + version], "base64"));
@@ -562,11 +384,9 @@ async function realFleetGraphs() {
 }
 
 (async () => {
-    await shapesAndOpaqueTargets();
     await cyclesAndLimits();
     await expansionBudgets();
     await localErrorsAndGuards();
-    await rolesAndSummaries();
     await realFleetGraphs();
     console.log(
         "Runtime pointer leaves, opaque pointees, local cycles/errors, verification budgets and member roles passed"

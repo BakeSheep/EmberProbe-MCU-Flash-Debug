@@ -7,6 +7,7 @@ const { pipeline } = require("node:stream/promises");
 const yauzl = require("yauzl");
 const yazl = require("yazl");
 const { RELEASE_VSIX_TARGETS, includesPlatformFile, verifyPlatformContents } = require("./platform-vsix");
+const { openOcdSourceUrl } = require("./release-assets");
 const { VSCE_PACKAGE } = require("./publish-store");
 const { verify: verifyProbeRs, verifyVsix: verifyProbeRsVsix } = require("./verify-probe-rs");
 const { verifyOpenOcdVsix } = require("./verify-openocd-vsix");
@@ -34,6 +35,14 @@ function stagePackage(manifest, stage, target) {
         const destination = path.join(stage, file);
         fs.mkdirSync(path.dirname(destination), { recursive: true });
         fs.copyFileSync(source, destination);
+    }
+    // The stores may use any platform's overview for the entire version.
+    if (target) {
+        const link = openOcdSourceUrl(manifest.version);
+        fs.appendFileSync(
+            path.join(stage, "README.md"),
+            `\n\n[Windows / Linux OpenOCD 对应源码 · Corresponding source (GPLv3, v${manifest.version})](${link})\n`
+        );
     }
     // All stages use the same bundle. VSCE can package this directory without another prepublish build.
     const scripts = { ...manifest.scripts };

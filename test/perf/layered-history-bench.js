@@ -169,10 +169,13 @@ if (process.argv.includes("--browser-html")) {
             results.push(benchRun(window,state,window.BenchHistory.ChartHistoryStore,window.EmberProbeChartTransport,s.channels,s.seconds));
         } report.dataset.complete='true'; report.textContent=JSON.stringify({userAgent:navigator.userAgent,results},null,2);
         })().catch(e=>{report.dataset.complete='error';report.textContent=e.stack;});`;
+    const output = path.resolve(__dirname, "../../test-results/layered-bench.html");
+    fs.mkdirSync(path.dirname(output), { recursive: true });
     fs.writeFileSync(
-        path.join(__dirname, "../../mockup/dist/layered-bench.html"),
+        output,
         html.replace("</body>", `${nonce ? '<script nonce="' + nonce + '">' : "<script>"}${code}</script></body>`)
     );
+    console.log(output);
 } else {
     const results = scenarios.map(({ channels, seconds }) => {
         const page = render(getLiveWatchContent({ frequencyHz: 200 }, "en"));

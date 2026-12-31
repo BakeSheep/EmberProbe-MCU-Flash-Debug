@@ -670,7 +670,7 @@ class ChartHistoryStore {
         const state = this._source(scope, snapshotId);
         const series = [];
         const span = Math.max(1, range.max - range.min);
-        // Same power-of-two bins as chartInspection.columnBin; this file also runs standalone in the mockup page.
+        // Same power-of-two bins as chartInspection.columnBin.
         const bin = Math.pow(2, Math.round(Math.log2(span / width))),
             columnOf = (time) => Math.floor(time / bin);
         let totalPoints = 0;
@@ -701,9 +701,9 @@ class ChartHistoryStore {
             };
             const flushColumn = () => {
                 if (!first) return;
-                const refs = [first, min, max, { block: lastBlock, i: lastIndex, order: lastOrder }].sort(
-                    (a, b) => a.order - b.order
-                );
+                // First and last already bound the column; only the extrema need ordering.
+                const last = { block: lastBlock, i: lastIndex, order: lastOrder };
+                const refs = min.order <= max.order ? [first, min, max, last] : [first, max, min, last];
                 let previous = -1;
                 for (const ref of refs)
                     if (ref.order !== previous) {
@@ -745,7 +745,11 @@ class ChartHistoryStore {
                     // Exact numeric ties retain the original precision comparison.
                     const minValue = value(min),
                         maxValue = value(max);
-                    if (vv <= minValue || vv >= maxValue) {
+                    if (
+                        vv < minValue ||
+                        vv > maxValue ||
+                        ((vv === minValue || vv === maxValue) && Number.isInteger(vv) && !Number.isSafeInteger(vv))
+                    ) {
                         const ref = { block, i, order: n };
                         if (vv < minValue || (vv === minValue && compare(ref, min) < 0)) min = ref;
                         if (vv > maxValue || (vv === maxValue && compare(ref, max) > 0)) max = ref;

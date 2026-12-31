@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { throwsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -35,16 +36,9 @@ try {
     assert.strictEqual(validateVersion("2.0.0"), "2.0.0");
     assert.strictEqual(validateVersion("2.0.0-beta.1"), "2.0.0-beta.1");
     assert.strictEqual(validateDevVersion("2.0.0"), "2.0.0");
-    assert.throws(
-        () => validateVersion("v2"),
-        (error) => error.code === "INVALID_VERSION"
-    );
+    throwsCode(() => validateVersion("v2"), "INVALID_VERSION");
     for (const devVersion of ["1.6.0-beta.1", "1.6.0-beta", "v1.6.0", ""]) {
-        assert.throws(
-            () => validateDevVersion(devVersion),
-            (error) => error.code === "INVALID_DEV_VERSION",
-            devVersion
-        );
+        throwsCode(() => validateDevVersion(devVersion), "INVALID_DEV_VERSION", devVersion);
     }
     assert.deepStrictEqual(parseCli(["--dev", "1.6.0"]), {
         version: "1.6.0",
@@ -58,18 +52,12 @@ try {
         dryRun: true,
         dev: true
     });
-    assert.throws(
-        () => parseCli(["--dev", "1.6.0", "--date", "2026-08-05"]),
-        (error) => error.code === "INVALID_ARGUMENTS"
-    );
+    throwsCode(() => parseCli(["--dev", "1.6.0", "--date", "2026-08-05"]), "INVALID_ARGUMENTS");
 
     fs.mkdirSync(path.join(temp, "docs"));
     const record = path.join(temp, "docs", "record.md");
     fs.writeFileSync(record, "# record\n");
-    assert.throws(
-        () => parseCli(["1.3.0", "--no-clean-docs"]),
-        (error) => error.code === "UNKNOWN_ARGUMENT"
-    );
+    throwsCode(() => parseCli(["1.3.0", "--no-clean-docs"]), "UNKNOWN_ARGUMENT");
     const dryRun = prepareRelease(temp, "1.3.0", { date: "2026-07-30", dryRun: true });
     assert.ok(dryRun.changed.includes("package.json"));
     assert.strictEqual(JSON.parse(fs.readFileSync(path.join(temp, "package.json"), "utf8")).version, "1.2.3");
@@ -87,10 +75,7 @@ try {
     assert.ok(changelog.includes("## [1.3.0] - 2026-07-30"));
     assert.ok(changelog.indexOf("## [Unreleased]") < changelog.indexOf("## [1.3.0]"));
 
-    assert.throws(
-        () => prepareRelease(temp, "1.3.0", { date: "2026-07-30" }),
-        (error) => error.code === "VERSION_EXISTS"
-    );
+    throwsCode(() => prepareRelease(temp, "1.3.0", { date: "2026-07-30" }), "VERSION_EXISTS");
     fs.writeFileSync(
         path.join(temp, "CHANGELOG.md"),
         changelog.replace("## [Unreleased]", "## [Unreleased]\n\n- pending")
@@ -119,14 +104,8 @@ try {
     assert.ok(fs.readFileSync(path.join(temp, "README_EN.md"), "utf8").includes("`1.5.0`"));
     require("../scripts/validate-release").validateRelease(temp, "v1.5.0");
 
-    assert.throws(
-        () => prepareRelease(temp, "1.6.0", { date: "2026-08-04" }),
-        (error) => error.code === "UNRELEASED_EMPTY"
-    );
-    assert.throws(
-        () => bumpDevVersion(temp, "1.5.0"),
-        (error) => error.code === "VERSION_EXISTS"
-    );
+    throwsCode(() => prepareRelease(temp, "1.6.0", { date: "2026-08-04" }), "UNRELEASED_EMPTY");
+    throwsCode(() => bumpDevVersion(temp, "1.5.0"), "VERSION_EXISTS");
     const devDryRun = bumpDevVersion(temp, "1.6.0", { dryRun: true });
     assert.deepStrictEqual(devDryRun.changed, ["package.json", "package-lock.json"]);
     assert.strictEqual(JSON.parse(fs.readFileSync(path.join(temp, "package.json"), "utf8")).version, "1.5.0");
@@ -147,11 +126,7 @@ try {
     require("../scripts/validate-release").validateRelease(temp, "v1.6.0");
 
     for (const version of ["2.0.0-preview.1", "2.0.0-beta", "2.0.0+build.1"]) {
-        assert.throws(
-            () => validateVersion(version),
-            (error) => error.code === "INVALID_VERSION",
-            version
-        );
+        throwsCode(() => validateVersion(version), "INVALID_VERSION", version);
     }
     console.log("Release script tests passed");
 } finally {

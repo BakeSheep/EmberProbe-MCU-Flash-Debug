@@ -1,17 +1,21 @@
 "use strict";
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { pipeline } = require("node:stream/promises");
 const yazl = require("yazl");
 const yaml = require("yaml");
-const { publishRelease, CLION_PLUGIN_ASSET } = require("../scripts/publish-release");
+const { publishRelease } = require("../scripts/publish-release");
+const { CLION_VARIANTS, openOcdSourceUrl } = require("../scripts/release-assets");
+const { PATCHES } = require("../scripts/openocd-bundle");
+const { source } = require("../resources/openocd-targets-manifest.json");
+const clionPaths = CLION_VARIANTS.map(({ asset }) => asset);
 const { RELEASE_VSIX_PATHS, RELEASE_VSIX_TARGETS } = require("../scripts/platform-vsix");
 const { vsceArgs } = require("../scripts/package-platform-vsix");
 const { verifyClionPlugin, CLION_HOST_FILES, DIST_BUNDLES, RUNTIME_PREFIX } = require("../scripts/verify-clion-plugin");
 const {
-    DEFAULT_CLION_ARCHIVE_PATH,
     buildJetBrainsCommand,
     buildChildEnv: buildJetBrainsChildEnv,
     publishJetBrains
@@ -76,12 +80,16 @@ scenario("CLion and installed VSIX checks consume verified native artifacts inde
     const pack = steps.findIndex((step) => step.run === "npm run package");
     assert(download >= 0 && download < verify && verify < mode && mode < pack);
     const smoke = steps.slice(pack + 1).filter((step) => step.run?.includes("test/e2e/runPackaged.js"));
-    assert.deepStrictEqual(
-        smoke.map((step) => step.if),
-        ["runner.os == 'Linux'", "runner.os != 'Linux'"]
+    assertColumn(smoke, "if", ["runner.os == 'Linux'", "runner.os != 'Linux'"]);
+    assert(
+        clion.steps.some((step) => step.run?.includes("test buildPluginVariants verifyPluginStructure verifyPlugin "))
     );
-    assert(clion.steps.some((step) => step.run?.includes("test buildPlugin verifyPluginStructure verifyPlugin ")));
-    assert(clion.steps.some((step) => step.run?.includes("runtime-smoke.js")));
+    assert(clion.steps.some((step) => step.run === "node scripts/verify-clion-plugin.js"));
+    assert(
+        clion.steps.some(
+            (step) => step.run?.includes("runtime-smoke.js") && step.run.includes(RELEASE_VSIX_TARGETS.join(" "))
+        )
+    );
     assert.strictEqual(pkg.scripts.package, "node scripts/package-platform-vsix.js --local");
     assert.strictEqual(pkg.scripts["package:platforms"], "node scripts/package-platform-vsix.js");
 });
@@ -152,8 +160,7 @@ assert.ok(
 assert.strictEqual(release.permissions.contents, "read");
 assert.strictEqual(release.jobs.publish.permissions.contents, "write");
 assert.ok(!release.jobs.publish.permissions["id-token"]);
-assert.strictEqual(release.on.workflow_dispatch.inputs.rebuild.type, "boolean");
-assert.strictEqual(release.on.workflow_dispatch.inputs.rebuild.default, false);
+assertFields(release.on.workflow_dispatch.inputs.rebuild, { type: "boolean", default: false });
 const releaseSource = "${{ inputs.rebuild && github.sha || inputs.tag || github.ref }}";
 assert.strictEqual(release.jobs.gates.with.ref, releaseSource);
 for (const name of [
@@ -182,21 +189,34 @@ scenario("Release builds, verifies and publishes the CLion plugin archive", () =
     const driver = steps.findIndex((step) => step.with?.name === "native-driver-helper");
     const probeRs = steps.findIndex((step) => step.with?.pattern === "native-probe-rs-*");
     const bundle = steps.findIndex((step) => step.run === "npm run bundle");
-    const gradle = steps.findIndex((step) => step.run?.includes("buildPlugin verifyPluginStructure verifyPlugin"));
-    const verify = steps.findIndex((step) =>
-        step.run?.includes("node scripts/verify-clion-plugin.js --release dist/emberprobe-clion.zip")
+    const gradle = steps.findIndex((step) =>
+        step.run?.includes("buildPluginVariants verifyPluginStructure verifyPlugin")
     );
+    const verify = steps.findIndex((step) => step.run?.includes("node scripts/verify-clion-plugin.js --release"));
     const smoke = steps.findIndex((step) => step.run?.includes("runtime-smoke.js"));
     const upload = steps.findIndex(
         (step) =>
             step.uses === "actions/upload-artifact@v7" &&
             step.with?.name === "emberprobe-clion-plugin" &&
-            step.with?.path === "dist/emberprobe-clion.zip" &&
+            step.with?.path.trim() === clionPaths.join("\n") &&
             step.with?.["if-no-files-found"] === "error"
     );
     assert(koffi >= 0 && elf >= 0 && driver >= 0 && probeRs >= 0);
     assert(koffi < bundle && elf < bundle && driver < bundle && probeRs < bundle);
     assert(bundle < gradle && gradle < verify && verify < smoke && smoke < upload);
+    assert.deepStrictEqual(
+        CLION_VARIANTS.map(({ target }) => target),
+        RELEASE_VSIX_TARGETS
+    );
+    assert(steps[smoke].run.includes(RELEASE_VSIX_TARGETS.join(" ")));
+    const publish = release.jobs.publish.steps;
+    const makePublic = publish.findIndex((step) => step.run === "node scripts/publish-release.js");
+    assert(
+        makePublic >= 0 &&
+            publish
+                .slice(makePublic + 1)
+                .some((step) => step.run?.includes("openOcdSourceUrl") && step.run.includes("sha256sum --check"))
+    );
 });
 assert.strictEqual(release.jobs.publish.env.REPLACE_RELEASE_ASSET, "${{ inputs.rebuild && 'true' || 'false' }}");
 for (const [jobName, target] of [
@@ -274,40 +294,61 @@ for (const state of ["missing", "draft", "public"]) {
         assert.ok(calls[calls.length - 1].includes("--draft=false"));
         assert.deepStrictEqual(calls.find((args) => args[1] === "upload").slice(3, -1), [
             ...RELEASE_VSIX_PATHS,
-            CLION_PLUGIN_ASSET,
+            ...clionPaths,
             "native/openocd/emberprobe-openocd-source.tar.gz"
         ]);
     }
 }
+const publicRelease = JSON.stringify({
+    isDraft: false,
+    assets: [{ name: path.basename(source.file), digest: `sha256:${source.sha256}` }]
+});
+scenario("Keep public OpenOCD sources pinned across package rebuilds", () => {
+    for (const assets of [[], [{ name: path.basename(source.file), digest: "sha256:changed" }]]) {
+        assert.throws(
+            () =>
+                publishRelease(
+                    "v1.2.3",
+                    (args) => {
+                        assert(args[1] === "view" || args[0] === "api");
+                        return JSON.stringify({ isDraft: false, assets });
+                    },
+                    { replaceAsset: true }
+                ),
+            /Missing or changed public OpenOCD source/
+        );
+    }
+});
 for (const replaceAsset of [true, false, "true"]) {
     const calls = [];
     const result = publishRelease(
         "v1.2.3",
         (args) => {
             calls.push(args);
-            return args[1] === "view" ? '{"isDraft":false}' : "";
+            return args[1] === "view" || args[0] === "api" ? publicRelease : "";
         },
         { replaceAsset }
     );
     assert.strictEqual(result.published, replaceAsset === true);
-    assert.strictEqual(calls.length, replaceAsset === true ? 2 : 1);
-    if (replaceAsset === true)
-        assert.deepStrictEqual(calls[1], [
+    assert.strictEqual(calls.length, replaceAsset === true ? 3 : 1);
+    if (replaceAsset === true) {
+        assert.deepStrictEqual(calls[1], ["api", "repos/{owner}/{repo}/releases/tags/v1.2.3"]);
+        assert.deepStrictEqual(calls[2], [
             "release",
             "upload",
             "v1.2.3",
             ...RELEASE_VSIX_PATHS,
-            CLION_PLUGIN_ASSET,
-            "native/openocd/emberprobe-openocd-source.tar.gz",
+            ...clionPaths,
             "--clobber"
         ]);
+    }
 }
 assert.throws(
     () =>
         publishRelease(
             "v1.2.3",
             (args) => {
-                if (args[1] === "view") return '{"isDraft":false}';
+                if (args[1] === "view" || args[0] === "api") return publicRelease;
                 throw new Error("replacement upload failed");
             },
             { replaceAsset: true }
@@ -351,14 +392,8 @@ for (const [tag, prerelease] of [
         assert.strictEqual(prepare.includes("--prerelease"), prerelease, `${tag} ${state}`);
     }
 }
-assert.throws(
-    () => publishRelease("main"),
-    (error) => error.code === "INVALID_RELEASE_TAG"
-);
-assert.throws(
-    () => publishRelease("v1.2.3-nightly.1"),
-    (error) => error.code === "INVALID_RELEASE_TAG"
-);
+throwsCode(() => publishRelease("main"), "INVALID_RELEASE_TAG");
+throwsCode(() => publishRelease("v1.2.3-nightly.1"), "INVALID_RELEASE_TAG");
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-store-"));
 try {
@@ -454,7 +489,7 @@ try {
 
         for (const badPath of [missingVsix, emptyVsix]) {
             let missingCalled = false;
-            assert.throws(
+            throwsCode(
                 () =>
                     publishStore(
                         target,
@@ -464,7 +499,7 @@ try {
                         },
                         { vsixPath: badPath }
                     ),
-                (error) => error.code === "MISSING_VSIX"
+                "MISSING_VSIX"
             );
             assert.strictEqual(missingCalled, false);
         }
@@ -485,22 +520,10 @@ try {
 
     const sanitized = buildChildEnv({ KEEP: "1", VSCE_PAT: "x", OVSX_PAT: "y" });
     assert.deepStrictEqual(sanitized, { KEEP: "1" });
-    assert.throws(
-        () => publishStore("unknown", "v1.2.3", () => {}),
-        (error) => error.code === "INVALID_STORE_TARGET"
-    );
-    assert.throws(
-        () => buildStoreCommand("unknown"),
-        (error) => error.code === "INVALID_STORE_TARGET"
-    );
-    assert.throws(
-        () => publishStore("marketplace", "main", () => {}),
-        (error) => error.code === "INVALID_RELEASE_TAG"
-    );
-    assert.throws(
-        () => publishStore("openvsx", "v1.2.3-nightly.1", () => {}),
-        (error) => error.code === "INVALID_RELEASE_TAG"
-    );
+    throwsCode(() => publishStore("unknown", "v1.2.3", () => {}), "INVALID_STORE_TARGET");
+    throwsCode(() => buildStoreCommand("unknown"), "INVALID_STORE_TARGET");
+    throwsCode(() => publishStore("marketplace", "main", () => {}), "INVALID_RELEASE_TAG");
+    throwsCode(() => publishStore("openvsx", "v1.2.3-nightly.1", () => {}), "INVALID_RELEASE_TAG");
 } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
 }
@@ -540,23 +563,22 @@ scenario("both stores publish the same complete, preflighted platform set", () =
 async function testJetBrainsPublishing() {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-jetbrains-"));
     try {
-        const validClionZip = path.join(tempDir, "emberprobe-clion.zip");
-        const emptyClionZip = path.join(tempDir, "empty-clion.zip");
-        const missingClionZip = path.join(tempDir, "missing-clion.zip");
-        fs.writeFileSync(validClionZip, "zip-bytes");
-        fs.writeFileSync(emptyClionZip, "");
+        fs.mkdirSync(path.join(tempDir, "dist"));
+        for (const file of clionPaths) fs.writeFileSync(path.join(tempDir, file), "zip-bytes");
+        const versions = ["1.2.3-windows-x86_64", "1.2.3-linux-x86_64", "1.2.3-mac-arm64"];
+        const queries = [];
 
-        const linuxJb = buildJetBrainsCommand(DEFAULT_CLION_ARCHIVE_PATH, "linux", tempDir);
+        const linuxJb = buildJetBrainsCommand(clionPaths[0], "linux", tempDir);
         assert.strictEqual(linuxJb.command, path.join(tempDir, "clion", "plugin", "gradlew"));
         assert.deepStrictEqual(linuxJb.args, [
             "-p",
             "clion/plugin",
             "publishPlugin",
-            `-PpublishArchiveFile=${path.resolve(tempDir, DEFAULT_CLION_ARCHIVE_PATH)}`,
+            `-PpublishArchiveFile=${path.resolve(tempDir, clionPaths[0])}`,
             "--no-daemon"
         ]);
         assert.strictEqual(
-            buildJetBrainsCommand(DEFAULT_CLION_ARCHIVE_PATH, "win32", tempDir).command,
+            buildJetBrainsCommand(clionPaths[0], "win32", tempDir).command,
             path.join(tempDir, "clion", "plugin", "gradlew.bat")
         );
 
@@ -568,18 +590,18 @@ async function testJetBrainsPublishing() {
             },
             {
                 root: tempDir,
-                archivePath: validClionZip,
                 fetch: async (url, init) => {
                     assert.strictEqual(url.origin + url.pathname, "https://plugins.jetbrains.com/api/plugins/updates");
+                    queries.push(url.searchParams.get("version"));
                     assert.deepStrictEqual(Object.fromEntries(url.searchParams), {
                         xmlId: "com.bakesheep.emberprobe",
                         family: "intellij",
-                        version: "1.2.3"
+                        version: versions[queries.length - 1]
                     });
                     assert.strictEqual(init.headers.Authorization, "Bearer perm-test-token");
                     assert.strictEqual(init.redirect, "error");
                     return Response.json([
-                        { id: 1, version: "1.2.3", channel: "beta" },
+                        { id: 1, version: url.searchParams.get("version"), channel: "beta" },
                         { id: 2, version: "1.2.2", channel: "" }
                     ]);
                 },
@@ -596,9 +618,13 @@ async function testJetBrainsPublishing() {
             target: "jetbrains",
             published: true,
             version: "1.2.3",
-            archivePath: validClionZip
+            uploaded: versions
         });
-        assert.strictEqual(jbCalls.length, 1);
+        assert.deepStrictEqual(queries, versions);
+        assert.deepStrictEqual(
+            jbCalls.map(({ args }) => args[3]),
+            clionPaths.map((file) => `-PpublishArchiveFile=${path.resolve(tempDir, file)}`)
+        );
         assert.strictEqual(jbCalls[0].cwd, tempDir);
         assert.strictEqual(jbCalls[0].env.JETBRAINS_MARKETPLACE_TOKEN, "perm-test-token");
         assert.ok(!Object.hasOwn(jbCalls[0].env, "VSCE_PAT"));
@@ -617,7 +643,7 @@ async function testJetBrainsPublishing() {
                 () => {
                     called = true;
                 },
-                { root: tempDir, archivePath: missingClionZip, env: {} }
+                { root: tempDir, env: {} }
             );
             assert.deepStrictEqual(skipped, { target: "jetbrains", published: false, reason: "prerelease" });
             assert.strictEqual(called, false);
@@ -630,41 +656,33 @@ async function testJetBrainsPublishing() {
                 () => {
                     called = true;
                 },
-                { root: tempDir, archivePath: missingClionZip, rebuild: true, env: {} }
+                { root: tempDir, rebuild: true, env: {} }
             );
             assert.deepStrictEqual(skipped, { target: "jetbrains", published: false, reason: "rebuild" });
             assert.strictEqual(called, false);
         }
 
-        for (const badPath of [missingClionZip, emptyClionZip]) {
-            let called = false;
-            await assert.rejects(
-                () =>
-                    publishJetBrains(
-                        "v1.2.3",
-                        () => {
-                            called = true;
-                        },
-                        { root: tempDir, archivePath: badPath, env: { JETBRAINS_MARKETPLACE_TOKEN: "tok" } }
-                    ),
-                (error) => error.code === "MISSING_CLION_ARCHIVE"
-            );
-            assert.strictEqual(called, false);
-        }
-
-        await assert.rejects(
+        await rejectsCode(
             () =>
                 publishJetBrains("v1.2.3", () => assert.fail("Unexpected JetBrains publish"), {
                     root: tempDir,
-                    archivePath: validClionZip,
                     env: {}
                 }),
-            (error) => error.code === "MISSING_JETBRAINS_TOKEN"
+            "MISSING_JETBRAINS_TOKEN"
         );
-        await assert.rejects(
-            () => publishJetBrains("main", () => {}),
-            (error) => error.code === "INVALID_RELEASE_TAG"
-        );
+        const last = path.join(tempDir, clionPaths.at(-1));
+        for (const invalid of [() => fs.truncateSync(last), () => fs.unlinkSync(last)]) {
+            invalid();
+            await rejectsCode(
+                publishJetBrains("v1.2.3", () => assert.fail("Unexpected upload"), {
+                    root: tempDir,
+                    fetch: () => assert.fail("Archive preflight must precede lookup"),
+                    env: { JETBRAINS_MARKETPLACE_TOKEN: "tok" }
+                }),
+                "MISSING_CLION_ARCHIVE"
+            );
+        }
+        await rejectsCode(() => publishJetBrains("main", () => {}), "INVALID_RELEASE_TAG");
     } finally {
         fs.rmSync(tempDir, { recursive: true, force: true });
     }
@@ -679,7 +697,8 @@ async function testJetBrainsRetry() {
     for (const approve of [true, false]) {
         const result = await publishJetBrains("v1.2.3", skip, {
             ...options,
-            fetch: async () => Response.json([{ id: 42, version: "1.2.3", channel: "", approve }])
+            fetch: async (url) =>
+                Response.json([{ id: 42, version: url.searchParams.get("version"), channel: "", approve }])
         });
         assert.deepStrictEqual(result, {
             target: "jetbrains",
@@ -688,10 +707,21 @@ async function testJetBrainsRetry() {
             version: "1.2.3"
         });
     }
+    const retried = [];
+    await publishJetBrains("v1.2.3", (_, args) => retried.push(args[3]), {
+        ...options,
+        fetch: async () =>
+            Response.json([
+                { id: 1, version: "1.2.3-windows-x86_64", channel: "" },
+                { id: 2, version: "1.2.3-mac-arm64", channel: null }
+            ])
+    });
+    assert.deepStrictEqual(retried, [`-PpublishArchiveFile=${path.resolve(clionPaths[1])}`]);
     for (const response of [new Response(null, { status: 403 }), Response.json({}), Response.json([{}])]) {
-        await assert.rejects(publishJetBrains("v1.2.3", skip, { ...options, fetch: async () => response }), {
-            code: "JETBRAINS_LOOKUP_FAILED"
-        });
+        await rejectsCode(
+            publishJetBrains("v1.2.3", skip, { ...options, fetch: async () => response }),
+            "JETBRAINS_LOOKUP_FAILED"
+        );
     }
     await assert.rejects(
         publishJetBrains(
@@ -735,7 +765,13 @@ async function testClionArchive() {
         writeFixture("resources/openocd-targets-manifest.json", "{}");
         writeFixture("resources/openocd-win32-x64.tar.gz", "openocd-win");
         writeFixture("resources/openocd-linux-x64.tar.gz", "openocd-linux");
-        writeFixture("native/openocd/emberprobe-openocd-source.tar.gz", "openocd-src");
+        const legalFiles = [
+            ...[...PATCHES, "README.md", "build-lock.json", "build.sh", "prepare-build.js", "rebuild.sh"].map(
+                (file) => `native/openocd/${file}`
+            ),
+            "native/vendor/libwdi/COPYING"
+        ];
+        for (const file of [...legalFiles, "native/vendor/libwdi/COPYING-LGPL"]) writeFixture(file, file);
         writeFixture(`resources/elf-wasm/${WASM_FILE}`, Buffer.from([0x00, 0x61, 0x73, 0x6d]));
         writeFixture("resources/elf-wasm/manifest.json", "{}");
         writeFixture("resources/elf-wasm/THIRD_PARTY_NOTICES.txt", "elf-notices");
@@ -783,10 +819,27 @@ async function testClionArchive() {
             writeFixture(`resources/probe-rs/${platform}/THIRD_PARTY_NOTICES.txt`, "probe-rs-notices");
         }
 
-        const collectZipEntries = (overrides = {}) => {
+        const collectZipEntries = async (overrides = {}) => {
+            const { target, os, arch, suffix } = overrides.variant || CLION_VARIANTS[1];
             const entries = [];
             if (!overrides.omitJar) {
-                entries.push([`emberprobe-clion/lib/emberprobe-clion-${version}.jar`, Buffer.from("jar-bytes")]);
+                const jar = `emberprobe-clion/lib/emberprobe-clion-${version}.jar`;
+                const file = path.join(workDir, "plugin.jar");
+                const untilBuild = overrides.untilBuild ? ` until-build="${overrides.untilBuild}"` : "";
+                await buildZip(file, [
+                    [
+                        "META-INF/plugin.xml",
+                        `<idea-plugin>
+                    <id>com.bakesheep.emberprobe</id>
+                    <version>${version}-${overrides.suffix || suffix}</version>
+                    <idea-version since-build="${overrides.sinceBuild || "261"}"${untilBuild}/>
+                    <depends>com.intellij.modules.os.${os}</depends>
+                    <depends>com.intellij.modules.arch.${overrides.arch || arch}</depends>
+                    <change-notes><![CDATA[<a href="${overrides.url || openOcdSourceUrl(version)}">Source</a>]]></change-notes>
+                </idea-plugin>`
+                    ]
+                ]);
+                entries.push([jar, fs.readFileSync(file)]);
             }
             const addRuntime = (rel, mode) => {
                 const full = path.join(workDir, rel);
@@ -800,81 +853,106 @@ async function testClionArchive() {
             addRuntime("src/samplingClock.js");
             addRuntime("resources/deployment.schema.json");
             addRuntime("resources/openocd-targets-manifest.json");
-            addRuntime("resources/openocd-win32-x64.tar.gz");
-            addRuntime("resources/openocd-linux-x64.tar.gz");
-            addRuntime("native/openocd/emberprobe-openocd-source.tar.gz");
+            for (const file of legalFiles) addRuntime(file);
+            if (target !== "darwin-arm64") addRuntime(`resources/openocd-${target}.tar.gz`);
             for (const f of [WASM_FILE, "manifest.json", "THIRD_PARTY_NOTICES.txt"]) {
                 addRuntime(`resources/elf-wasm/${f}`);
             }
-            for (const f of [
-                "manifest.json",
-                "LICENSE",
-                "THIRD_PARTY_LICENSES.txt",
-                "win32-x64/xrdap_ffi.dll",
-                "linux-x64/libxrdap_ffi.so"
-            ]) {
+            for (const f of ["manifest.json", "LICENSE", "THIRD_PARTY_LICENSES.txt"])
                 addRuntime(`resources/xrdap/${f}`);
+            if (target === "linux-x64") addRuntime("resources/xrdap/linux-x64/libxrdap_ffi.so");
+            if (target === "win32-x64") {
+                addRuntime("resources/xrdap/win32-x64/xrdap_ffi.dll");
+                addRuntime("native/vendor/libwdi/COPYING-LGPL");
+                for (const f of ["manifest.json", "emberprobe-driver-helper.exe", "libwdi.dll"]) {
+                    addRuntime(`resources/driver-helper/win32-x64/${f}`);
+                }
             }
             for (const f of CLION_HOST_FILES) addRuntime(`clion/host/${f}`);
             for (const f of DIST_BUNDLES) addRuntime(`dist/${f}`);
-            for (const f of [...KOFFI_FILES, ...KOFFI_BINARIES]) addRuntime(`dist/sampling-timer/node_modules/${f}`);
-            for (const f of ["manifest.json", "emberprobe-driver-helper.exe", "libwdi.dll"]) {
-                addRuntime(`resources/driver-helper/win32-x64/${f}`);
+            for (const f of [...KOFFI_FILES, ...KOFFI_BINARIES.filter((file) => file.includes(target))]) {
+                addRuntime(`dist/sampling-timer/node_modules/${f}`);
             }
-            for (const platform of RELEASE_VSIX_TARGETS) {
-                const bin = `emberprobe-probe-rs${platform.startsWith("win32-") ? ".exe" : ""}`;
-                const binMode = platform.startsWith("win32-") ? 0o100644 : 0o100755;
-                addRuntime(`resources/probe-rs/${platform}/${bin}`, binMode);
-                addRuntime(`resources/probe-rs/${platform}/manifest.json`);
-                addRuntime(`resources/probe-rs/${platform}/THIRD_PARTY_NOTICES.txt`);
-            }
+            const bin = target === "win32-x64" ? "emberprobe-probe-rs.exe" : "emberprobe-probe-rs";
+            addRuntime(`resources/probe-rs/${target}/${bin}`, 0o100755);
+            addRuntime(`resources/probe-rs/${target}/manifest.json`);
+            addRuntime(`resources/probe-rs/${target}/THIRD_PARTY_NOTICES.txt`);
+            if (overrides.extra) entries.push([RUNTIME_PREFIX + overrides.extra, "forbidden"]);
             return entries;
         };
 
         const verifyOpts = {
             root: workDir,
+            target: "linux-x64",
             release: true,
             releaseTag: `v${version}`,
             verifyElf: () => ({}),
             verifyOpenOcd: async () => ({
-                archives: [{ file: "openocd-win32-x64.tar.gz" }, { file: "openocd-linux-x64.tar.gz" }],
+                archives: ["win32-x64", "linux-x64"].map((platform) => ({
+                    file: `openocd-${platform}.tar.gz`,
+                    platform
+                })),
                 source: { file: "native/openocd/emberprobe-openocd-source.tar.gz" }
             })
         };
 
         const validZip = path.join(workDir, "valid.zip");
-        await buildZip(validZip, collectZipEntries());
-        const ok = await verifyClionPlugin(validZip, verifyOpts);
-        assert.deepStrictEqual(ok, {
-            version,
-            jar: `emberprobe-clion/lib/emberprobe-clion-${version}.jar`,
-            officialRelease: true
-        });
+        for (const variant of CLION_VARIANTS) {
+            await buildZip(validZip, await collectZipEntries({ variant }));
+            const ok = await verifyClionPlugin(validZip, { ...verifyOpts, target: variant.target });
+            assert.deepStrictEqual(ok, {
+                version,
+                jar: `emberprobe-clion/lib/emberprobe-clion-${version}.jar`,
+                officialRelease: true
+            });
+        }
+        for (const [overrides, failure] of [
+            [{ arch: "arm64" }, /platform dependencies mismatch/],
+            [{ suffix: "mac-arm64" }, /variant version mismatch/],
+            [{ sinceBuild: "263" }, /minimum build mismatch/],
+            [{ untilBuild: "262.*" }, /upper build limit/],
+            [{ url: openOcdSourceUrl("1.2.2") }, /Missing OpenOCD source link/],
+            [{ extra: source.file }, /separate Release asset/],
+            ...[
+                "resources/openocd-win32-x64.tar.gz",
+                "resources/probe-rs/darwin-arm64/manifest.json",
+                "resources/driver-helper/win32-x64/libwdi.dll",
+                "resources/xrdap/win32-x64/xrdap_ffi.dll",
+                "dist/sampling-timer/node_modules/@koromix/koffi-win32-x64/index.js"
+            ].map((extra) => [{ extra }, /Unexpected linux-x64 file/])
+        ]) {
+            await buildZip(validZip, await collectZipEntries(overrides));
+            await assert.rejects(verifyClionPlugin(validZip, verifyOpts), failure);
+        }
 
         const noJarZip = path.join(workDir, "no-jar.zip");
-        await buildZip(noJarZip, collectZipEntries({ omitJar: true }));
+        await buildZip(noJarZip, await collectZipEntries({ omitJar: true }));
         await assert.rejects(() => verifyClionPlugin(noJarZip, verifyOpts), /JAR missing or empty/);
 
         const noExecZip = path.join(workDir, "no-exec.zip");
         await buildZip(
             noExecZip,
-            collectZipEntries({ modes: { "resources/probe-rs/linux-x64/emberprobe-probe-rs": 0o100644 } })
+            await collectZipEntries({ modes: { "resources/probe-rs/linux-x64/emberprobe-probe-rs": 0o100644 } })
         );
         await assert.rejects(() => verifyClionPlugin(noExecZip, verifyOpts), /executable mode missing/);
 
         const tamperedDriverZip = path.join(workDir, "tampered-driver.zip");
         await buildZip(
             tamperedDriverZip,
-            collectZipEntries({
+            await collectZipEntries({
+                variant: CLION_VARIANTS[0],
                 contents: { "resources/driver-helper/win32-x64/emberprobe-driver-helper.exe": Buffer.from("tampered") }
             })
         );
-        await assert.rejects(() => verifyClionPlugin(tamperedDriverZip, verifyOpts), /hash mismatch/);
+        await assert.rejects(
+            () => verifyClionPlugin(tamperedDriverZip, { ...verifyOpts, target: "win32-x64" }),
+            /hash mismatch/
+        );
 
         const wrongOfficialZip = path.join(workDir, "wrong-official.zip");
         await buildZip(
             wrongOfficialZip,
-            collectZipEntries({
+            await collectZipEntries({
                 contents: { "dist/buildInfo.json": Buffer.from(JSON.stringify({ version, officialRelease: false })) }
             })
         );

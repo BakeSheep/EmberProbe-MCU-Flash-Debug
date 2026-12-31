@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertColumn, throwsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { QUERY, MUTATING, MAX_OPERATIONS, commandArgs, operationList } = require("../src/services/cubemx2Commands");
 
@@ -78,12 +79,9 @@ const { QUERY, MUTATING, MAX_OPERATIONS, commandArgs, operationList } = require(
 
     await scenario("Bound operation lists and keep the excluded commands out of both tables", () => {
         const list = operationList([{ command: "peripherals list" }, { command: "clock get-clock-status" }]);
-        assert.deepStrictEqual(
-            list.map((item) => item.command),
-            ["peripherals list", "clock get-clock-status"]
-        );
+        assertColumn(list, "command", ["peripherals list", "clock get-clock-status"]);
         for (const value of [[], {}, Array(MAX_OPERATIONS + 1).fill({ command: "peripherals list" })])
-            assert.throws(() => operationList(value), { code: "CUBEMX2_OPERATION_INVALID" });
+            throwsCode(() => operationList(value), "CUBEMX2_OPERATION_INVALID");
         for (const command of [...Object.keys(QUERY), ...Object.keys(MUTATING)])
             assert.doesNotMatch(command, /generate|save|create|delete|pack-manager|enable-middleware|enable-utility/);
         for (const schema of [...Object.values(QUERY), ...Object.values(MUTATING)])

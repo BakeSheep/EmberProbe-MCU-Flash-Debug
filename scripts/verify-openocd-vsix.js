@@ -19,6 +19,7 @@ async function verifyOpenOcdVsix(file, root = ROOT, target = "") {
         "native/openocd/prepare-build.js",
         "native/openocd/rebuild.sh",
         "native/openocd/README.md",
+        "native/vendor/libwdi/COPYING",
         "THIRD_PARTY_NOTICES.md"
     ];
     const expected = new Map(

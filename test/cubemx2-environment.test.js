@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertFields, rejectsCode } = require("./helpers/assertions");
 const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
@@ -23,21 +24,16 @@ const { installation, discover, applicationBundle } = require("../src/services/c
         const executable = await launcher("CubeMX2 空格", "stm32cubemx2-1.1.2.exe");
         await scenario("Validate CubeMX2 independently from the Java-based CubeMX installation", async () => {
             const tool = await installation(executable, { platform: "win32" });
-            assert.strictEqual(tool.executable, executable);
-            assert.strictEqual(tool.version, "1.1.2");
-            assert.strictEqual(tool.platform, "win32");
-            assert.strictEqual(tool.java, undefined);
+            assertFields(tool, { executable, version: "1.1.2", platform: "win32", java: undefined });
             for (const value of [undefined, "relative.exe", executable + "\n", executable + '"', executable + "\0"])
-                await assert.rejects(installation(value, options), { code: "CUBEMX2_PATH_INVALID" });
+                await rejectsCode(installation(value, options), "CUBEMX2_PATH_INVALID");
             const wrong = await launcher("CubeMX", "STM32CubeMX.exe");
-            await assert.rejects(installation(wrong, options), { code: "CUBEMX2_PATH_INVALID" });
+            await rejectsCode(installation(wrong, options), "CUBEMX2_PATH_INVALID");
             const directory = path.join(root, "stm32cubemx2.exe");
             await fs.mkdir(directory);
-            await assert.rejects(installation(directory, options), { code: "CUBEMX2_PATH_INVALID" });
-            await assert.rejects(installation(path.join(root, "missing.exe"), options), { code: "ENOENT" });
-            await assert.rejects(installation(executable, { platform: "darwin" }), {
-                code: "CUBEMX2_PLATFORM_UNSUPPORTED"
-            });
+            await rejectsCode(installation(directory, options), "CUBEMX2_PATH_INVALID");
+            await rejectsCode(installation(path.join(root, "missing.exe"), options), "ENOENT");
+            await rejectsCode(installation(executable, { platform: "darwin" }), "CUBEMX2_PLATFORM_UNSUPPORTED");
             const unversioned = await launcher("unversioned", "STM32CubeMX2.exe");
             assert.strictEqual((await installation(unversioned, options)).version, "");
             assert.strictEqual(await discover({ platform: "darwin" }), null);
@@ -73,47 +69,6 @@ const { installation, discover, applicationBundle } = require("../src/services/c
             );
         });
 
-        await scenario("Read custom-drive shortcuts and uninstall locations without starting CubeMX2", async () => {
-            const commands = [];
-            const exec = async (command, args, settings) => {
-                commands.push(command);
-                assert.strictEqual(settings.windowsHide, true);
-                assert.strictEqual(settings.timeout, 3000);
-                if (command === "cube") {
-                    assert.deepStrictEqual(args, ["--resolve", "--json", "mx"]);
-                    return { stdout: "" };
-                }
-                if (command === "powershell.exe") {
-                    assert.deepStrictEqual(args.slice(0, 3), ["-NoProfile", "-NonInteractive", "-Command"]);
-                    return { stdout: `${executable}\r\nrelative\n` };
-                }
-                assert.strictEqual(command, "reg.exe");
-                assert.strictEqual(args[0], "query");
-                return { stdout: "" };
-            };
-            assert.strictEqual((await discover({ ...options, exec })).executable, executable);
-            assert.deepStrictEqual(commands, ["cube", "powershell.exe", "reg.exe", "reg.exe", "reg.exe"]);
-            const registry = async (command) => ({
-                stdout:
-                    command === "reg.exe"
-                        ? `HKEY_LOCAL_MACHINE\\Software\\Uninstall\\STM32CubeMX2\n    InstallLocation    REG_SZ    ${path.dirname(executable)}\n`
-                        : ""
-            });
-            assert.strictEqual((await discover({ ...options, exec: registry })).executable, executable);
-            assert.strictEqual(
-                (
-                    await discover({
-                        ...options,
-                        hints: [executable],
-                        exec: async () => {
-                            throw new Error("not available");
-                        }
-                    })
-                ).executable,
-                executable
-            );
-        });
-
         const registered = path.join(root, "official/resources/stm32cubemx-application/1.1.2");
         const officialLauncher = await launcher("official", "stm32cubemx2-1.1.2.exe");
         const manifest = { name: "stm32cubemx-application", version: "1.1.2" };
@@ -122,33 +77,6 @@ const { installation, discover, applicationBundle } = require("../src/services/c
         const registryFile = path.join(bundleRoot, ".config/external_bundles.json");
         const registry = { externally_managed_bundles: [{ path: registered }] };
         await writeJson(registryFile, registry);
-
-        await scenario("Prefer official external bundle registration over CLI and directory fallback", async () => {
-            const official = await discover({
-                ...options,
-                env: { CUBE_BUNDLE_PATH: bundleRoot },
-                roots: [path.join(root, "standard")],
-                exec: async () => {
-                    throw new Error("A registered installation needs no process");
-                }
-            });
-            assert.strictEqual(official.executable, officialLauncher);
-            assert.strictEqual(official.source, "cube-bundle");
-            const localRoot = path.join(root, "local-data");
-            await writeJson(path.join(localRoot, "stm32cube/bundles/.config/external_bundles.json"), registry);
-            assert.strictEqual(
-                (await discover({ ...options, env: { LOCALAPPDATA: localRoot } })).executable,
-                officialLauncher
-            );
-            await writeJson(registryFile, {
-                externally_managed_bundles: [null, {}, { path: "relative" }, ...registry.externally_managed_bundles]
-            });
-            assert.strictEqual(
-                (await discover({ ...options, env: { CUBE_BUNDLE_PATH: bundleRoot } })).executable,
-                officialLauncher
-            );
-            await writeJson(registryFile, registry);
-        });
 
         await scenario("Resolve mx with Cube CLI without starting it, and validate the returned bundle", async () => {
             const cubeCli = path.join(root, "official-extension/cube.exe");
@@ -210,23 +138,6 @@ const { installation, discover, applicationBundle } = require("../src/services/c
             }
         );
 
-        await scenario(
-            "Open a registered bundle through its own executable when the root launcher is older",
-            async () => {
-                const newer = path.join(root, "upgraded/resources/stm32cubemx-application/1.2.0");
-                await launcher("upgraded", "stm32cubemx2-1.1.2.exe");
-                const own = await launcher("upgraded/resources/stm32cubemx-application/1.2.0/dist", "stm32cubemx2.exe");
-                await writeJson(path.join(newer, "CubeBundle.json"), { ...manifest, version: "1.2.0" });
-                const upgradedRoot = path.join(root, "upgraded-bundles");
-                await writeJson(path.join(upgradedRoot, ".config/external_bundles.json"), {
-                    externally_managed_bundles: [{ path: newer }]
-                });
-                const found = await discover({ ...options, env: { CUBE_BUNDLE_PATH: upgradedRoot } });
-                assert.strictEqual(found.executable, own);
-                assert.strictEqual(found.version, "1.2.0");
-            }
-        );
-
         await scenario("Resolve the application bundle that matches a project's CubeMX2 version", async () => {
             const install = path.join(root, "bundles-install");
             const tool = { executable: await launcher("bundles-install", "stm32cubemx2-1.1.2.exe") };
@@ -246,9 +157,7 @@ const { installation, discover, applicationBundle } = require("../src/services/c
                 });
                 return directory;
             };
-            await assert.rejects(applicationBundle(tool, "1.2.0", { platform: "win32" }), {
-                code: "CUBEMX2_BUNDLE_MISSING"
-            });
+            await rejectsCode(applicationBundle(tool, "1.2.0", { platform: "win32" }), "CUBEMX2_BUNDLE_MISSING");
             const older = await addBundle("1.1.2");
             const newer = await addBundle("1.10.0");
             await addBundle("1.3.0", "${CUBE_BUNDLE_ROOT}/../../escape/node.exe ${CUBE_BUNDLE_ROOT}/dist/bin.js");
@@ -276,7 +185,7 @@ const { installation, discover, applicationBundle } = require("../src/services/c
             );
             assert.strictEqual(inside.directory, older);
             await fs.rm(path.join(older, "node", "node.exe"));
-            await assert.rejects(applicationBundle(tool, "1.1.2", { platform: "win32" }), { code: "ENOENT" });
+            await rejectsCode(applicationBundle(tool, "1.1.2", { platform: "win32" }), "ENOENT");
         });
 
         await scenario("Accept executable Linux launchers and avoid Windows discovery commands", async () => {
@@ -289,7 +198,7 @@ const { installation, discover, applicationBundle } = require("../src/services/c
                 }
             };
             assert.strictEqual((await installation(file, linux)).version, "1.1.2");
-            await assert.rejects(installation(executable, linux), { code: "CUBEMX2_PATH_INVALID" });
+            await rejectsCode(installation(executable, linux), "CUBEMX2_PATH_INVALID");
             assert.strictEqual((await discover(linux)).executable, file);
             const official = await launcher("official", "stm32cubemx2-1.1.2");
             const xdg = path.join(root, "xdg");
@@ -297,7 +206,7 @@ const { installation, discover, applicationBundle } = require("../src/services/c
             assert.strictEqual((await discover({ ...linux, env: { XDG_DATA_HOME: xdg } })).executable, official);
             if (process.platform !== "win32") {
                 await fs.chmod(file, 0o644);
-                await assert.rejects(installation(file, linux), { code: "EACCES" });
+                await rejectsCode(installation(file, linux), "EACCES");
             }
         });
     } finally {

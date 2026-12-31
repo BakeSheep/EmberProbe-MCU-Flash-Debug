@@ -23,12 +23,10 @@ node test/perf/layered-history-bench.js
 三个基准分别衡量长会话索引与查询、宿主处理与归档编码、视口缓存与重建。它们使用合成数据。宿主基准不计磁盘写入，浏览器绘图需单独运行。
 
 ```sh
-node mockup/build.js
 node test/perf/layered-history-bench.js --browser-html
-node mockup/serve.js 4175
 ```
 
-在本机浏览器打开 `http://localhost:4175/layered-bench.html`。记录环境、数据规模、预热和采样轮次，以及是否计入磁盘与消息传输。把可复用的历史结果追加到本地 `docs/records/validation/sampling-performance.md` 或 `docs/records/validation/waveform-software.md`。
+在本机浏览器打开命令输出的 `test-results/layered-bench.html`。记录环境、数据规模、预热和采样轮次，以及是否计入磁盘与消息传输。把可复用的历史结果追加到本地 `docs/records/validation/sampling-performance.md` 或 `docs/records/validation/waveform-software.md`。
 
 ## 实板对照
 

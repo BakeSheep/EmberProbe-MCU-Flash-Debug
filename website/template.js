@@ -16,24 +16,22 @@ const escape = (value) =>
 // Set before first paint, so what animates in never flashes at its final position.
 const MOTION_FLAG = `<script>if(!matchMedia("(prefers-reduced-motion: reduce)").matches)document.documentElement.classList.add("motion")</script>`;
 
-function head(lang, prefix, demo = false) {
+function head(lang, prefix) {
     const c = content[lang];
-    const canonical = origin + (demo ? "demo/" : lang === "en" ? "en/" : "");
+    const canonical = origin + (lang === "en" ? "en/" : "");
     const hero = `${prefix}assets/media/${heroImage.file}`;
-    const preload = demo ? "" : `<link rel="preload" as="image" href="${hero}" fetchpriority="high">`;
+    const preload = `<link rel="preload" as="image" href="${hero}" fetchpriority="high">`;
     // Without motion.js nothing would reveal what the flag hides.
-    const motion = demo
-        ? ""
-        : `<script src="${prefix}assets/motion.js" defer onerror="document.documentElement.classList.remove('motion')"></script>`;
+    const motion = `<script src="${prefix}assets/motion.js" defer onerror="document.documentElement.classList.remove('motion')"></script>`;
     return `<!doctype html><html lang="${c.htmlLang}"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escape(demo ? c.demoTitle : c.title)}</title><meta name="description" content="${escape(c.description)}">
+<title>${escape(c.title)}</title><meta name="description" content="${escape(c.description)}">
 <meta name="theme-color" content="#ffffff"><link rel="icon" href="${prefix}assets/icon.png">
 <link rel="canonical" href="${canonical}">
-${demo ? '<meta name="robots" content="noindex">' : `<link rel="alternate" hreflang="zh-CN" href="${origin}"><link rel="alternate" hreflang="en" href="${origin}en/"><link rel="alternate" hreflang="x-default" href="${origin}">`}
+<link rel="alternate" hreflang="zh-CN" href="${origin}"><link rel="alternate" hreflang="en" href="${origin}en/"><link rel="alternate" hreflang="x-default" href="${origin}">
 <meta property="og:type" content="website"><meta property="og:title" content="${escape(c.title)}"><meta property="og:description" content="${escape(c.description)}"><meta property="og:url" content="${canonical}"><meta property="og:image" content="${origin}assets/media/og-${lang}.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image">
 <link rel="preload" as="font" type="font/woff2" href="${prefix}assets/fonts/inter.woff2" crossorigin>${preload}
-<link rel="stylesheet" href="${prefix}assets/site.css">${demo ? "" : MOTION_FLAG}${demo ? `<script src="${prefix}assets/tour-data.js" defer></script>` : ""}<script src="${prefix}assets/${demo ? "demo" : "site"}.js" defer></script>${motion}</head>`;
+<link rel="stylesheet" href="${prefix}assets/site.css">${MOTION_FLAG}<script src="${prefix}assets/site.js" defer></script>${motion}</head>`;
 }
 
 // site.js loads a poster near the viewport and attaches a video source when the clip is selected to play.
@@ -258,60 +256,28 @@ function heroVisual(c, prefix) {
     return `<figure class="hero-visual"><div class="hero-scene" data-hero-scene><div class="hero-glow" aria-hidden="true"></div><div class="hero-card" data-hero-card style="--shot:${width} / ${height}; --shot-narrow:${width} / ${height}"><picture><img src="${prefix}assets/media/${file}" width="${width}" height="${height}" alt="${escape(c.heroAlt)}" fetchpriority="high"></picture></div></div></figure>`;
 }
 
-function heroCopy(c, links, demo) {
+function heroCopy(c, links) {
     const letters = [..."EmberProbe"].map((letter, i) => `<span style="--i:${i}">${letter}</span>`).join("");
     return `<div class="hero-copy"><h1><span class="visually-hidden">EmberProbe</span><span class="title-letters" aria-hidden="true">${letters}</span></h1><p class="subtitle" data-reveal style="--i:3">${escape(c.subtitle)}</p>
-<div class="hero-actions" data-reveal style="--i:5"><a class="button primary" href="${links.install}">${escape(c.install)}</a><a class="button" href="${links.marketplace}">${escape(c.marketplace)}</a><a class="button" href="${demo}" hidden>${c.tour}</a></div></div>`;
+<div class="hero-actions" data-reveal style="--i:5"><a class="button primary" href="${links.install}">${escape(c.install)}</a><a class="button" href="${links.marketplace}">${escape(c.marketplace)}</a></div></div>`;
 }
 
 function home(lang, version) {
     const c = content[lang];
     const prefix = lang === "en" ? "../" : "./";
-    const demo = `${prefix}demo/?lang=${lang}`;
     return `${head(lang, prefix)}<body>
 <a class="skip" href="#main">${c.skip}</a>
 <header class="header"><div class="wrap header-row"><a class="brand" href="${lang === "en" ? "./" : prefix}"><img src="${prefix}assets/icon.png" width="24" height="24" alt="">EmberProbe</a>
 <nav aria-label="${c.navLabel}"><i class="nav-marker" aria-hidden="true"></i>${[...c.chapters, c.tools].map((s) => `<a href="#${s.id}">${s.nav}</a>`).join("")}</nav>
 <div class="header-links"><a data-language href="${lang === "en" ? "../" : "./en/"}" lang="${lang === "en" ? "zh-CN" : "en"}">${c.language}</a><a href="${links.github}">GitHub</a></div></div><i class="scroll-progress" aria-hidden="true"></i></header>
 <main id="main">
-<section class="hero" data-hero><div class="hero-grid" aria-hidden="true"><i class="hero-grid-light"></i></div><div class="wrap hero-row">${heroCopy(c, links, demo)}${heroVisual(c, prefix)}</div></section>
+<section class="hero" data-hero><div class="hero-grid" aria-hidden="true"><i class="hero-grid-light"></i></div><div class="wrap hero-row">${heroCopy(c, links)}${heroVisual(c, prefix)}</div></section>
 ${c.chapters.map((section) => (section.zone ? samplingZone(c, prefix, lang, section) : chapter(c, prefix, lang, section))).join("\n")}
 ${toolsChapter(c, prefix, lang)}
 </main>
 <footer class="footer"><div class="wrap footer-row"><p>EmberProbe v${escape(version)}</p>
 <nav aria-label="${c.projectLabel}"><a href="${links.github}">${c.source}</a><a href="${links.github}/releases">${c.releases}</a><a href="${links.github}/issues">${c.issues}</a><a href="${links.github}/blob/master/LICENSE">${c.license}</a><a href="${prefix}credits.txt">Credits</a></nav></div></footer>
 </body></html>`;
-}
-
-// demo.js fills the page in for the language in the URL, so every language shares this one file.
-function demoPage(lang = "zh") {
-    const c = content[lang];
-    const names = [
-        "htmlLang",
-        "demoTitle",
-        "back",
-        "simulation",
-        "language",
-        "reset",
-        "tourTitle",
-        "tourExit",
-        "tourResume",
-        "tourPreparing",
-        "tourSkip",
-        "tourNext",
-        "tourNextChapter",
-        "tourChapterDone",
-        "tourAllDone",
-        "mobileHint",
-        "mobileLink"
-    ];
-    const translations = Object.fromEntries(
-        Object.entries(content).map(([key, value]) => [
-            key,
-            Object.fromEntries(names.map((name) => [name, value[name]]))
-        ])
-    );
-    return `${head(lang, "../", true)}<body class="demo-page" data-lang="${lang}"><header class="demo-header"><a class="brand" id="demo-back" href="${lang === "en" ? "../en/" : "../"}"><img src="../assets/icon.png" width="24" height="24" alt="">EmberProbe<span id="back-label">${c.back}</span></a><span id="simulation-label">${c.simulation}</span><div><button type="button" id="tour-resume">${c.tourResume}</button><a id="demo-language" href="?lang=${lang === "en" ? "zh" : "en"}">${c.language}</a><button type="button" id="reset-demo">${c.reset}</button></div></header><main><aside class="tour" aria-labelledby="tour-heading"><div class="tour-head"><h1 id="tour-heading">${c.tourTitle}</h1><button type="button" id="tour-exit">${c.tourExit}</button></div><ol id="tour-chapters"></ol></aside><div class="mobile-note"><p id="mobile-hint">${c.mobileHint}</p><a id="mobile-link" href="${lang === "en" ? "../en/" : "../"}">${c.mobileLink}</a></div><div class="editor-stage" id="editor-stage"><div class="editor-scroll"><iframe id="demo-editor" title="${c.demoTitle}" src="editor/?lang=${lang}&amp;theme=light" allow="clipboard-write"></iframe></div><div class="tour-layer" aria-hidden="true"><i id="tour-spot" hidden></i></div><p class="tour-wait" id="tour-preparing">${c.tourPreparing}</p></div><noscript>${c.noScript}</noscript></main><script type="application/json" id="demo-translations">${JSON.stringify(translations)}</script></body></html>`;
 }
 
 function installPage(lang = "zh") {
@@ -337,4 +303,4 @@ function installPage(lang = "zh") {
 <p class="install-foot"><a href="../">${escape(c.back)}</a></p></main></body></html>`;
 }
 
-module.exports = { home, demoPage, installPage, origin };
+module.exports = { home, installPage, origin };

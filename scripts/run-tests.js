@@ -426,12 +426,7 @@ async function main(args = process.argv.slice(2)) {
             ...(await runFiles(
                 ["src", "scripts"]
                     .flatMap((dir) => discover(path.join(root, dir), true))
-                    .concat(
-                        discover(path.join(root, "website")),
-                        discover(path.join(root, "mockup"), true).filter(
-                            (file) => !file.startsWith(path.join(root, "mockup", "dist") + path.sep)
-                        )
-                    ),
+                    .concat(discover(path.join(root, "website"))),
                 { syntax: true, reportDir, jobs, keepLogs }
             ))
         );

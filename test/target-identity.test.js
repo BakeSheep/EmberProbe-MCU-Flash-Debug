@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode } = require("./helpers/assertions");
 const { EventEmitter } = require("events");
 const { scenario } = require("./helpers/scenario");
 const {
@@ -151,8 +152,7 @@ async function main() {
     assert(monitor.line("EP_TARGET_MISMATCH idcode"));
     const mismatch = monitor.error();
     assert.strictEqual(monitor.error(), mismatch);
-    assert.strictEqual(mismatch.code, "PROBE_TARGET_MISMATCH");
-    assert.strictEqual(mismatch.i18nKey, "probe.targetMismatch");
+    assertFields(mismatch, { code: "PROBE_TARGET_MISMATCH", i18nKey: "probe.targetMismatch" });
     assert.deepStrictEqual(mismatch.i18nParams, {
         expected: "STM32F4x · Cortex-M4 · UID …53534C32",
         actual: "STM32H7x · Cortex-M7 · UID …32363235"
@@ -257,8 +257,7 @@ async function main() {
     const options = { probe: "jlink.cfg", target: "stm32f4x.cfg", executable: "openocd" };
     const picked = await service.prepare(options);
     assert.deepStrictEqual(identified.sort(), ["1111", "2222"], "both probes are read at once");
-    assert.strictEqual(picked.deviceId, "usb-2");
-    assert.strictEqual(picked.adapterSerial, "2222");
+    assertFields(picked, { deviceId: "usb-2", adapterSerial: "2222" });
     assert.strictEqual(picked.selection.probe, "target-chip");
     assert.deepStrictEqual(picked.targetCheck.expected, F407);
     assert.strictEqual(picked.targetCheck.deviceId, "usb-2");
@@ -286,16 +285,15 @@ async function main() {
     boards = { 1111: F407, 2222: OTHER_F407 };
     service.targetReadings.clear();
     await assert.rejects(service.prepare(options), (failure) => {
-        assert.strictEqual(failure.code, "PROBE_SELECTION_REQUIRED");
-        assert.strictEqual(failure.i18nKey, "probe.chooseInSidebar");
-        assert.deepStrictEqual(
-            failure.details.devices.map((device) => device.targetLabel),
-            [describeTargetIdentity(F407), describeTargetIdentity(OTHER_F407)]
-        );
+        assertFields(failure, { code: "PROBE_SELECTION_REQUIRED", i18nKey: "probe.chooseInSidebar" });
+        assertColumn(failure.details.devices, "targetLabel", [
+            describeTargetIdentity(F407),
+            describeTargetIdentity(OTHER_F407)
+        ]);
         return true;
     });
     assert.strictEqual(reveals, 0);
-    await assert.rejects(service.prepare(options, true), { code: "PROBE_SELECTION_REQUIRED" });
+    await rejectsCode(service.prepare(options, true), "PROBE_SELECTION_REQUIRED");
     assert.strictEqual(reveals, 1, "an interactive operation opens the list instead of prompting");
     assert(describeTargetIdentity(F407).startsWith("STM32F4x · Cortex-M4 · UID …53534C32"));
     assert.strictEqual(saved, null, "nothing is picked for the user");

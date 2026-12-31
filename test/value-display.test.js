@@ -3,14 +3,13 @@
 const assert = require("assert");
 const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 
 async function checkDisplay(html, listType, sampleType, selector) {
     const clock = new FakeClock();
-    const view = render(html, {}, { keepStyles: true, clock });
-    try {
+    await withView(html, {}, { keepStyles: true, clock }, async (view) => {
         view.send({ type: listType, items: [{ name: "counter", type: "u32", address: 536870912 }] });
         view.send({ type: sampleType, samples: [{ name: "counter", value: 9, valueText: "9", t: 1000 }] });
         const cell = view.document.querySelector(selector);
@@ -37,9 +36,7 @@ async function checkDisplay(html, listType, sampleType, selector) {
         assert.strictEqual(columns(), layout);
         assert.strictEqual(cell.title, "100000", "the complete value should remain available when the column clips it");
         view.assertHealthy();
-    } finally {
-        view.close();
-    }
+    });
 }
 
 (async () => {

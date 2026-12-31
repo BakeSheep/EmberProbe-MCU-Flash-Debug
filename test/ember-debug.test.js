@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertColumn, rejectsCode, throwsCode } = require("./helpers/assertions");
 const { EventEmitter } = require("events");
 const { PassThrough } = require("stream");
 const { MiClient, parseRecord, quote } = require("../src/debug/mi");
@@ -136,9 +137,9 @@ function session() {
         undefined
     );
     for (const bad of ["FreeRTOs", "freertos", "hwthread", "mqx; shutdown", 4])
-        assert.throws(
+        throwsCode(
             () => validateDebugConfiguration({ request: "launch", rtos: bad }, folder),
-            (error) => error.code === "OPENOCD_RTOS_INVALID",
+            "OPENOCD_RTOS_INVALID",
             `${JSON.stringify(bad)} is not an OpenOCD RTOS name`
         );
     assert.strictEqual(validateDebugConfiguration({ request: "launch", rtos: " FreeRTOS " }, folder).rtos, "FreeRTOS");
@@ -154,10 +155,7 @@ function session() {
         "validation must preserve null's fallback behavior"
     );
     assert.strictEqual(resolveRtos(undefined, undefined), "");
-    assert.throws(
-        () => resolveRtos({ rtos: "FreeRTOs" }, ""),
-        (error) => error.code === "OPENOCD_RTOS_INVALID"
-    );
+    throwsCode(() => resolveRtos({ rtos: "FreeRTOs" }, ""), "OPENOCD_RTOS_INVALID");
 
     const { adapter: a, mi: backend, events } = session();
     const config = {
@@ -356,10 +354,7 @@ function session() {
         { id: "4", name: "uart" }
     ];
     rtos.events.length = 0;
-    assert.deepStrictEqual(
-        (await rtos.adapter.handle("threads", {})).threads.map((t) => t.id),
-        [1, 2, 4]
-    );
+    assertColumn((await rtos.adapter.handle("threads", {})).threads, "id", [1, 2, 4]);
     assert.deepStrictEqual(
         [...rtos.adapter.threads].sort((l, r) => l - r),
         [1, 2, 4]
@@ -386,12 +381,12 @@ function session() {
     rtos.adapter.onRecord({ kind: "=", class: "thread-exited", data: { id: "2" } });
     assert.strictEqual(rtos.adapter.thread, null);
     const issued = rtos.mi.commands.length;
-    await assert.rejects(rtos.adapter.handle("next", { threadId: 2 }), (e) => e.code === "DEBUG_TASK_EXITED");
+    await rejectsCode(rtos.adapter.handle("next", { threadId: 2 }), "DEBUG_TASK_EXITED");
     assert(
         !rtos.mi.commands.slice(issued).some((c) => c.startsWith("-exec-")),
         "an exited task is rejected before any command reaches GDB"
     );
-    await assert.rejects(rtos.adapter.handle("continue", { threadId: 0 }), (e) => e.code === "DEBUG_THREAD_INVALID");
+    await rejectsCode(rtos.adapter.handle("continue", { threadId: 0 }), "DEBUG_THREAD_INVALID");
     rtos.mi.threads = [{ id: "1", name: "IDLE" }];
     await rtos.adapter.handle("restart", {});
     assert.deepStrictEqual([...rtos.adapter.threads], [1], "a reset rebuilds the task list");

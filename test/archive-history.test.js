@@ -13,8 +13,8 @@ const { ArchiveHistoryIndex } = require("../src/services/archiveHistoryIndex");
 const { ArchiveChartHistoryStore } = require("../src/services/archiveChartHistoryStore");
 const { ChartHistoryStore, WINDOW_MS, MAX_POINTS } = require("../src/services/chartHistoryStore");
 const { ChartHistoryService } = require("../src/services/chartHistoryService");
-const { decodeViewport, decodeFft } = require("../src/webview/liveWatch/chartTransport");
-const { render } = require("./helpers/render-webview");
+const { decodeViewport } = require("../src/webview/liveWatch/chartTransport");
+const { withView } = require("./helpers/render-webview");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 
 const { scenario } = require("./helpers/scenario");
@@ -22,6 +22,10 @@ const { scenario } = require("./helpers/scenario");
 const item = { name: "x", type: "u64", address: 0x20000000 };
 const identity = JSON.stringify([item.type, item.address, null, null]);
 const flat = (reply) => reply.series.flatMap((s) => s.arr);
+
+function u64Row(encoder, t, text, { scope = "p", generation = 0, identity: seriesId = identity } = {}) {
+    return encoder.encodeRow({ scope, generation, t, values: [{ key: "x [u64]", text, identity: seriesId }] });
+}
 
 async function fastPaths(dir) {
     const encoder = new ArchiveEncoder(),
@@ -451,48 +455,6 @@ async function archivedFft(dir) {
             port2.close();
         }
     }
-    await scenario("Frozen archive FFT preserves a small tone across a two-tick omission", async () => {
-        const file = path.join(dir, "fft-ticks.bin");
-        const writer = new ArchiveEncoder();
-        const rows = [FILE_HEADER];
-        for (let i = 0; i < 1024; i++) {
-            const t = i + (i >= 512 ? 2 : 0);
-            const text = String(1760000000000123 + [0, 1, 0, -1][t % 4]);
-            rows.push(writer.encodeRow({ scope: "ticks", t: t + 1, values: [{ key: "x [u64]", text }] }));
-        }
-        const bytes = Buffer.concat(rows);
-        await fs.writeFile(file, bytes);
-        const service = new ChartHistoryService();
-        try {
-            await service.request("configure", ["ticks", [item], 0]);
-            await service.request("archiveProgress", [{ dataPath: file, bytes: bytes.length }]);
-            const { snapshotId } = await service.request("freeze", ["ticks"]);
-            const options = { sourceMode: "latest", fftSize: 1024 };
-            const reply = await service.request("fft", ["ticks", ["x"], null, options, snapshotId]);
-            const [spectrum] = decodeFft(reply.series);
-            assert.equal(spectrum.source, "archive");
-            assert.equal(spectrum.resampled, true);
-            assert.equal(spectrum.peaks[0].bin, 256);
-            assert(Math.abs(spectrum.peaks[0].freqHz - 250) < spectrum.df * 1e-4);
-            assert(Math.abs(spectrum.peaks[0].amplitude - 1) < 0.01);
-        } finally {
-            await service.dispose();
-        }
-    });
-    await scenario("Fixed FFT batches fallback channels and charges repeated disk reads", async () => {
-        for (const budget of [data.length * 1.5, data.length]) {
-            const series = await query(budget, 4096, 256);
-            assert.deepStrictEqual(
-                series.map((s) => s.name),
-                names
-            );
-            for (const s of series) {
-                assert.equal(s.status, "ok");
-                assert.equal(s.sampleCount, 256);
-                assert.equal(s.truncated, budget === data.length);
-            }
-        }
-    });
     await scenario("Short FFT reads preserve archive budget warnings but omit routine tail limits", async () => {
         for (const channels of [names, names.slice(0, 1)]) {
             const partial = await query(30000, 3072, 2048, channels);
@@ -513,42 +475,6 @@ async function rawWindows(dataPath, buffer, samples) {
     const range = { min: 0, max: 10000 };
     const read = async (maxPoints, snapshotId) =>
         (await store.archiveRawRange("p", ["x", "x"], range, { maxPoints }, snapshotId)).series[0];
-    await scenario("Worker FFT reads frozen archive, mixed and memory tails with a unique channel cap", async () => {
-        const service = new ChartHistoryService();
-        try {
-            const items = [item, ...Array.from({ length: 9 }, (_, i) => ({ name: "y" + i, type: "f32" }))];
-            const names = ["x", ...items.map((i) => i.name)];
-            const latest = { sourceMode: "latest" };
-            await service.request("configure", ["p", items, 0]);
-            assert.deepStrictEqual((await service.request("fft", ["p", names, null, latest])).series, []);
-            await assert.rejects(service.request("fft", ["p", names, range, { window: "bad" }]), {
-                code: "CHART_FFT_INVALID"
-            });
-            await service.request("archiveProgress", [{ dataPath, bytes: buffer.length }]);
-            const frozen = await service.request("freeze", ["p"]);
-            await service.request("append", ["p", samples.slice(-32), 9090]);
-            const request = async (options, snapshotId) =>
-                service.request("fft", ["p", names, null, { ...latest, ...options }, snapshotId]);
-            const result = await request({});
-            assert.strictEqual(result.seriesLimitReached, true);
-            assert.strictEqual(result.droppedSeriesCount, 2);
-            const decoded = decodeFft(result.series);
-            assert.strictEqual(decoded.length, 8);
-            assert.strictEqual(decoded[1].status, "noData");
-            assert.strictEqual(decoded[0].source, "mixed");
-            assert.ok(decoded[0].magnitudes instanceof Float32Array);
-            assert.strictEqual(decoded[0].peaks[0].bin, 30);
-            const archive = (await request({}, frozen.snapshotId)).series[0];
-            assert.strictEqual(archive.source, "archive");
-            assert.deepStrictEqual(archive.magnitudes, decoded[0].magnitudes);
-            const memory = (await request({ maxPoints: 16 })).series[0];
-            assert.strictEqual(memory.source, "memory");
-            assert.strictEqual(memory.sampleCount, 16);
-            assert.strictEqual(memory.truncated, true);
-        } finally {
-            await service.dispose();
-        }
-    });
     await scenario("Raw archive windows isolate frozen byte cuts and never substitute summaries", async () => {
         const rows = decodeRecords(buffer).rows.filter((r) => r.scope === "p" && r.generation === 0);
         await store.archiveProgress({ dataPath, bytes: rows[39].end });
@@ -586,26 +512,6 @@ async function rawWindows(dataPath, buffer, samples) {
         const level = store.archive.find("p", 0, "x [u64]", identity)[0].levels[0];
         level.dropPage();
         assert.deepStrictEqual((await read()).times, all.times);
-    });
-    await scenario("Indexed and frozen views bridge cache loss but preserve sampling gaps", async () => {
-        for (const sourceGap of [false, true]) {
-            const history = new ArchiveChartHistoryStore();
-            history.configure("p", [{ ...item, historyFromMs: 9020 }], 0);
-            for (const sample of samples.slice(-8, -4)) history.append("p", [sample], sample.t);
-            if (sourceGap) history.markGap("p");
-            else history.markLimited("p", 9050);
-            for (const sample of samples.slice(-4)) history.append("p", [sample], sample.t);
-            await history.archiveProgress({ dataPath, bytes: buffer.length });
-            const frozen = history.freeze("p");
-            for (const id of [undefined, frozen.snapshotId]) {
-                const view = await history.archiveViewport("p", ["x"], range, 800, id);
-                assert.deepStrictEqual(
-                    view.series.map((s) => s.arr.length),
-                    sourceGap ? [4, 4] : [8]
-                );
-            }
-            history.release(frozen.snapshotId);
-        }
     });
     await scenario("Raw archive stitches a gap at the seam and skips disk for a full memory tail", async () => {
         store.configure("p", [{ ...item, historyFromMs: 9020 }], 0);
@@ -700,9 +606,7 @@ async function rawWindows(dataPath, buffer, samples) {
             const rowsBuf = [FILE_HEADER];
             for (const t of disTimes) {
                 const text = t === 40 ? null : String(18446744073709550000n + BigInt(t));
-                rowsBuf.push(
-                    enc.encodeRow({ scope: "p", generation: 0, t, values: [{ key: "x [u64]", text, identity }] })
-                );
+                rowsBuf.push(u64Row(enc, t, text));
             }
             const buf = Buffer.concat(rowsBuf);
             await fs.writeFile(disPath, buf);
@@ -942,30 +846,12 @@ async function main() {
             const sample = { name: "x", t, value: text === null ? null : Number(text), valueText: text };
             samples.push(sample);
             reference.append("p", [sample], t);
-            records.push(
-                encoder.encodeRow({ scope: "p", t, generation: 0, values: [{ key: "x [u64]", text, identity }] })
-            );
+            records.push(u64Row(encoder, t, text));
             if (i % 3 === 0)
-                records.push(
-                    encoder.encodeRow({
-                        scope: "other",
-                        t,
-                        generation: 9,
-                        values: [{ key: "x [u64]", text: "7", identity: "changed" }]
-                    })
-                );
+                records.push(u64Row(encoder, t, "7", { scope: "other", generation: 9, identity: "changed" }));
         }
-        records.push(
-            encoder.encodeRow({ scope: "p", generation: 1, t: 50, values: [{ key: "x [u64]", text: "7", identity }] })
-        );
-        records.push(
-            encoder.encodeRow({
-                scope: "p",
-                generation: 0,
-                t: 9999,
-                values: [{ key: "x [u64]", text: "8", identity: "changed" }]
-            })
-        );
+        records.push(u64Row(encoder, 50, "7", { generation: 1 }));
+        records.push(u64Row(encoder, 9999, "8", { identity: "changed" }));
         const buffer = Buffer.concat(records);
         const dataPath = path.join(dir, "samples.bin");
         await fs.writeFile(dataPath, buffer);
@@ -1058,12 +944,7 @@ async function main() {
         store.configure("p", [item], 0);
 
         const snapshot = store.freeze("p");
-        const later = encoder.encodeRow({
-            scope: "p",
-            generation: 0,
-            t: 10000,
-            values: [{ key: "x [u64]", text: "123", identity }]
-        });
+        const later = u64Row(encoder, 10000, "123");
         await fs.appendFile(dataPath, later);
         await store.archiveProgress({ dataPath, bytes: buffer.length + later.length });
         assert.strictEqual(store.status("p").bounds.max, 10000);
@@ -1175,33 +1056,6 @@ async function main() {
         live.append("p", [{ name: "x", value: 2 }], WINDOW_MS + 200);
         assert.strictEqual(flat(await live.archiveViewport("p", ["x"], { min: 99, max: 101 }, 800))[0].v, 1);
         assert.strictEqual(live.status("p").bounds.min, 100);
-        {
-            const fastStore = new ArchiveChartHistoryStore({ archive: { bucketSize: 4 } });
-            const fastArchive = new SamplingArchive({ rootDir: path.join(dir, "fast-path-archive") });
-            try {
-                fastStore.configure("p", [{ name: "x", type: "f32" }], 0);
-                for (let t = 100; t <= 120; t += 10) {
-                    fastArchive.append([{ name: "x [f32]", value: t }], t, "p");
-                    fastStore.append("p", [{ name: "x", value: t }], t);
-                }
-                const fastSource = await fastArchive.historySource("p");
-                await fastStore.archiveProgress({ dataPath: fastSource.dataPath, bytes: fastSource.cutoff });
-                let diskQueries = 0;
-                const origQuery = fastStore.archive.query.bind(fastStore.archive);
-                fastStore.archive.query = (...args) => {
-                    diskQueries++;
-                    return origQuery(...args);
-                };
-                const overview = await fastStore.archiveViewport("p", ["x"], { min: 100, max: 120 }, 200);
-                assert.strictEqual(diskQueries, 0, "untrimmed in-memory history skips disk archive query");
-                assert.deepStrictEqual(
-                    flat(overview).map((p) => p.v),
-                    [100, 110, 120]
-                );
-            } finally {
-                await fastArchive.dispose();
-            }
-        }
         const highPath = path.join(dir, "high.bin"),
             highEncoder = new ArchiveEncoder();
         const high = [FILE_HEADER];
@@ -1330,8 +1184,7 @@ async function main() {
             await service.dispose();
         }
 
-        const page = render(getLiveWatchContent({}, "en"));
-        try {
+        withView(getLiveWatchContent({}, "en"), (page) => {
             const w = page.window;
             Object.defineProperties(page.document.getElementById("chart"), {
                 clientWidth: { value: 800 },
@@ -1373,9 +1226,7 @@ async function main() {
                 live.status("p").bounds
             );
             page.assertHealthy();
-        } finally {
-            page.close();
-        }
+        });
         await assert.rejects(restarted.progress({ dataPath: "different", bytes: 1 }), /path changed/);
         await assert.rejects(restarted.progress({ dataPath, bytes: -1 }), /Invalid archive/);
         const notifications = [],

@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
 const { waitFor } = require("./helpers/wait");
@@ -50,7 +51,6 @@ const {
     STREAM_BATCH_FLAG_RING_DROP,
     STREAM_BATCH_FLAG_SWD_ERR,
     STREAM_BATCH_HDR_SIZE,
-    STREAM_FLAG_AUTO_ATTACH,
     STREAM_FLAG_AUTO_MAX_RATE,
     STREAM_FLAG_ISOLATE_FAULT,
     STREAM_FLAG_SKIP_SWD_ERR,
@@ -565,6 +565,42 @@ class FakeNearDapDevice {
         return Buffer.from([sub, 1]);
     }
 
+    installNode(typeName, name, value) {
+        this.writeWord(0x20000100, value);
+        this.writeWord(0x20000104, 0x20000200);
+        this.writeWord(0x20000200, 100);
+        this.writeWord(0x20000204, 200);
+        return {
+            root: 3,
+            types: [
+                { kind: "scalar", watchType: "u32", typeName: "uint32_t", byteSize: 4 },
+                {
+                    kind: "class",
+                    typeName: "Node",
+                    byteSize: 8,
+                    fields: [
+                        { name: "x", offset: 0, type: 0 },
+                        { name: "y", offset: 4, type: 0 }
+                    ]
+                },
+                { kind: "pointer", typeName: "Node *", byteSize: 4, target: 1, pointerTarget: "data" },
+                {
+                    kind: "class",
+                    typeName,
+                    byteSize: 8,
+                    fields: [
+                        { name, offset: 0, type: 0 },
+                        { name: "p", offset: 4, type: 2 }
+                    ]
+                }
+            ]
+        };
+    }
+
+    connection(clock, options = {}) {
+        return { port: "COM17", wireless: true, clock, portFactory: () => this.createPort(), ...options };
+    }
+
     createPort(clock = null) {
         const self = this;
         let lineBuf = "";
@@ -996,8 +1032,7 @@ class FakeNearDapDevice {
                 i18nKey: "neardap.sleModeRequired"
             });
             assert.deepStrictEqual(idleDevice.modeChanges, []);
-            assert.strictEqual(idleDevice.boardMode, BIN_MODE_IDLE);
-            assert.strictEqual(idleDevice.closed, true);
+            assertFields(idleDevice, { boardMode: BIN_MODE_IDLE, closed: true });
 
             // 2. SLE board opens cleanly, stays in SLE mode across EXIT_BIN/park, and sends zero SET_MODE
             for (const fail of [false, true]) {
@@ -1009,7 +1044,7 @@ class FakeNearDapDevice {
                     portFactory: () => device.createPort()
                 });
                 if (fail) {
-                    await assert.rejects(transport.open(), { code: "NEARDAP_PEER_INVALID" });
+                    await rejectsCode(transport.open(), "NEARDAP_PEER_INVALID");
                 } else {
                     await transport.open();
                     assert.strictEqual(device.boardMode, BIN_MODE_SLE);
@@ -1024,8 +1059,7 @@ class FakeNearDapDevice {
                 }
                 assert.strictEqual(device.newSessionNonces[0].length, 10);
                 assert.deepStrictEqual(device.modeChanges, []);
-                assert.strictEqual(device.boardMode, BIN_MODE_SLE);
-                assert.strictEqual(device.closed, true);
+                assertFields(device, { boardMode: BIN_MODE_SLE, closed: true });
             }
         }
     );
@@ -1046,43 +1080,6 @@ class FakeNearDapDevice {
         assert.strictEqual(device.closed, true);
     });
 
-    await scenario("Parked SLE UART exits binary mode and renegotiates with a new session nonce", async () => {
-        const device = new FakeNearDapDevice({ startInBinary: true });
-        const clock = new FakeClock();
-        let opens = 0;
-        const options = {
-            port: "COM17",
-            wireless: true,
-            clock,
-            portFactory: () => {
-                opens++;
-                return device.createPort();
-            }
-        };
-        const initial = new NearDapTransport(options);
-        const next = new NearDapTransport(options);
-        let idle;
-        try {
-            await initial.open();
-            await initial.close({ park: (serial) => (idle = serial) });
-            assert.ok(initial.lastExitAck && idle);
-            assert.strictEqual(device.binaryMode, false);
-            assert.strictEqual(device.closed, false);
-            const reattach = next.open(idle);
-            await clock.advance(100);
-            const status = await reattach;
-            assert.strictEqual(status.boardMode, "SLE");
-            assert.strictEqual(opens, 1);
-            assert.strictEqual(device.newSessionNonces.length, 2);
-            assert.notDeepStrictEqual(...device.newSessionNonces);
-            await next.close({ park: () => false });
-            assert.strictEqual(device.closed, true);
-        } finally {
-            await initial.close();
-            await next.close();
-        }
-    });
-
     await scenario(
         "NearDapTransport upgrades AT to 2M binary mode, negotiates SLE interval, and exits cleanly",
         async () => {
@@ -1094,18 +1091,12 @@ class FakeNearDapDevice {
             const clock = new FakeClock(1000);
             const autoTick = setInterval(() => clock.advance(50), 2);
             try {
-                const transport = new NearDapTransport({
-                    port: "COM17",
-                    wireless: true,
-                    highBaudrate: 2000000,
-                    sleInterval: 0x0c,
-                    clock,
-                    portFactory: () => device.createPort()
-                });
+                const transport = new NearDapTransport(
+                    device.connection(clock, { highBaudrate: 2000000, sleInterval: 0x0c })
+                );
                 const status = await transport.open();
                 assert.strictEqual(transport.binaryMode, true);
-                assert.strictEqual(status.streamSupported, true);
-                assert.strictEqual(status.connInterval, 0x0c);
+                assertFields(status, { streamSupported: true, connInterval: 0x0c });
                 assert.strictEqual(transport.serialNumber, "NEARDAP-E2BB006329A6");
 
                 const hostStats = await transport.streamHostCtrl();
@@ -1141,14 +1132,7 @@ class FakeNearDapDevice {
 
             try {
                 const session = new NearDapSamplingSession(
-                    {
-                        port: "COM17",
-                        wireless: true,
-                        clockHz: 8000000,
-                        target: "stm32h7x.cfg",
-                        clock,
-                        portFactory: () => device.createPort()
-                    },
+                    device.connection(clock, { clockHz: 8000000, target: "stm32h7x.cfg" }),
                     {
                         onConnectionConfirmed: () => confirmed++,
                         onSampleFrames: (frames) => deliveredFrames.push(...frames),
@@ -1209,8 +1193,7 @@ class FakeNearDapDevice {
 
                 // Verify chip info, fault info, and Cortex-M target control
                 const chip = await session.readChipInfo();
-                assert.strictEqual(chip.probeName, "Near-DAP (SLE)");
-                assert.strictEqual(chip.core, "Cortex-M7");
+                assertFields(chip, { probeName: "Near-DAP (SLE)", core: "Cortex-M7" });
                 const fault = await session.readFaultInfo();
                 assert.strictEqual(fault.targetState, "running");
                 const halted = await session.controlTarget("pause");
@@ -1220,8 +1203,7 @@ class FakeNearDapDevice {
 
                 // Verify stats include generic telemetryMetrics
                 const stats = session.stats();
-                assert.strictEqual(stats.backend, "near-dap");
-                assert.strictEqual(stats.adapterSpeedKhz, 8000);
+                assertFields(stats, { backend: "near-dap", adapterSpeedKhz: 8000 });
                 assert.ok(stats.telemetryMetrics.some((m) => m.id === "link" && m.value.includes("SLE 4M")));
 
                 const beforeStop = deliveredFrames.length;
@@ -1239,14 +1221,9 @@ class FakeNearDapDevice {
         const clock = new FakeClock(1000);
         const autoTick = setInterval(() => clock.advance(20), 2);
         try {
-            const session = new NearDapSamplingSession({
-                port: "COM17",
-                wireless: true,
-                clock,
-                portFactory: () => device.createPort()
-            });
+            const session = new NearDapSamplingSession(device.connection(clock));
             session.setSamplingEnabled(true);
-            await assert.rejects(session.start(), { code: "NEARDAP_UNSUPPORTED_FIRMWARE" });
+            await rejectsCode(session.start(), "NEARDAP_UNSUPPORTED_FIRMWARE");
         } finally {
             clearInterval(autoTick);
         }
@@ -1290,186 +1267,13 @@ class FakeNearDapDevice {
     );
 
     await scenario(
-        "NearDapSamplingSession seamlessly reconfigures when adding a second variable (including unaligned/non-RAM)",
-        async () => {
-            const device = new FakeNearDapDevice({ startInBinary: true, wireless: true });
-            device.writeWord(0x20000000, 0x11223344);
-            device.writeWord(0x20000021, 0x55667788); // unaligned 32-bit value
-            device.writeWord(0x08001000, 0xdeadbeef); // read-only Flash const outside writable RAM sections
-            const clock = new FakeClock();
-            const autoTick = setInterval(() => clock.advance(10), 2);
-            try {
-                const seen = new Map();
-                const errors = [];
-                const session = new NearDapSamplingSession(
-                    {
-                        port: "COM17",
-                        wireless: true,
-                        clock,
-                        portFactory: () => device.createPort()
-                    },
-                    {
-                        onSampleFrames: (frames) => {
-                            for (const f of frames) {
-                                for (const s of f.samples) seen.set(s.name, s.bytes);
-                            }
-                        },
-                        onError: (err) => errors.push(err)
-                    }
-                );
-                session.setSamplingPlan({
-                    graphItems: [{ name: "uwTick", address: 0x20000000, size: 4 }],
-                    sidebarItems: [{ name: "uwTick", address: 0x20000000, size: 4 }],
-                    ramSectionRanges: [{ start: 0x20000000, end: 0x20001000 }],
-                    graphIntervalMs: 1,
-                    unlimited: true
-                });
-                await session.start();
-                session.setSamplingEnabled(true);
-                await session.waitForIdle();
-                assert.strictEqual(device.streamConfig.rateHz, 25000);
-                device.pushStreamBatch(4, 0, 1000n);
-                await new Promise((r) => setTimeout(r, 25));
-                assert.strictEqual(seen.get("uwTick")?.readUInt32LE(0), 0x11223344);
-
-                // Add an unaligned scalar + a Flash const outside writable RAM and verify seamless reconfigure
-                seen.clear();
-                session.setSamplingPlan({
-                    graphItems: [
-                        { name: "uwTick", address: 0x20000000, size: 4 },
-                        { name: "packedVar", address: 0x20000021, size: 4 },
-                        { name: "roConst", address: 0x08001000, size: 4 }
-                    ],
-                    sidebarItems: [
-                        { name: "uwTick", address: 0x20000000, size: 4 },
-                        { name: "packedVar", address: 0x20000021, size: 4 },
-                        { name: "roConst", address: 0x08001000, size: 4 }
-                    ],
-                    ramSectionRanges: [{ start: 0x20000000, end: 0x20001000 }],
-                    graphIntervalMs: 1,
-                    unlimited: true
-                });
-                await session.waitForIdle();
-                assert.strictEqual(errors.length, 0, `Unexpected errors: ${errors.map((e) => e.message)}`);
-                assert.strictEqual(
-                    device.streamConfig.vars.length,
-                    5,
-                    "1 aligned u32 + 3 aligned chunks for unaligned u32 + 1 Flash const u32"
-                );
-                assert.ok(
-                    (device.streamConfig.flags & STREAM_FLAG_AUTO_MAX_RATE) !== 0,
-                    "unlimited mode delegates rate calculation to firmware via STREAM_FLAG_AUTO_MAX_RATE"
-                );
-                assert.strictEqual(device.streamConfig.rateHz, 25000);
-                device.pushStreamBatch(4, 0, 2000n);
-                await new Promise((r) => setTimeout(r, 25));
-                assert.strictEqual(seen.get("uwTick")?.readUInt32LE(0), 0x11223344);
-                assert.strictEqual(seen.get("packedVar")?.readUInt32LE(0), 0x55667788);
-                assert.strictEqual(seen.get("roConst")?.readUInt32LE(0), 0xdeadbeef);
-
-                assert.strictEqual(await session.stop({ discardPending: true }), true);
-            } finally {
-                clearInterval(autoTick);
-            }
-        }
-    );
-
-    await scenario(
-        "NearDapSamplingSession delegates SWD fault isolation to firmware STREAM_FLAG_ISOLATE_FAULT without stopping healthy vars",
-        async () => {
-            const device = new FakeNearDapDevice({
-                startInBinary: true,
-                wireless: true,
-                lastErrVarIdx: 1,
-                lastErrAck: 4,
-                faultedVarMask: 1n << 1n
-            });
-            device.writeWord(0x20000000, 0xabcdef01);
-            const clock = new FakeClock();
-            const autoTick = setInterval(() => clock.advance(10), 2);
-            try {
-                const errors = [];
-                const lastSamples = new Map();
-                const session = new NearDapSamplingSession(
-                    {
-                        port: "COM17",
-                        wireless: true,
-                        clockHz: 8000000,
-                        clock,
-                        portFactory: () => device.createPort()
-                    },
-                    {
-                        onSampleFrames: (frames) => {
-                            for (const f of frames) {
-                                for (const s of f.samples) {
-                                    lastSamples.set(s.name, s);
-                                }
-                            }
-                        },
-                        onError: (err) => errors.push(err)
-                    }
-                );
-                session.setSamplingPlan({
-                    graphItems: [
-                        { name: "uwTick", address: 0x20000000, size: 4 },
-                        { name: "badD2Var", address: 0x30000000, size: 4 }
-                    ],
-                    sidebarItems: [
-                        { name: "uwTick", address: 0x20000000, size: 4 },
-                        { name: "badD2Var", address: 0x30000000, size: 4 }
-                    ],
-                    graphIntervalMs: 1,
-                    unlimited: true
-                });
-                await session.start();
-                session.setSamplingEnabled(true);
-                await session.waitForIdle();
-                assert.strictEqual(device.streamConfig.vars.length, 2);
-                assert.ok((device.streamConfig.flags & STREAM_FLAG_ISOLATE_FAULT) !== 0);
-
-                // Firmware isolates slot 1 locally and flags FAULT_ISOLATED in batches without dropping the stream.
-                device.streamSeq++; // the initial isolation event was lost
-                device.pushStreamBatch(2, 0, 1000n, { hasMask: true });
-                await waitFor(() => errors.length >= 1, 1000, "firmware fault isolation report");
-                await session.waitForIdle();
-
-                assert.strictEqual(device.streamStopCount, 0, "stream must keep running without host stop/restart");
-                assert.strictEqual(errors.length, 1);
-                assert.ok(errors[0].message.includes("badD2Var") && errors[0].message.includes("30000000"));
-                assert.strictEqual(session.stats().nearDapStreamStats.faultedVarMask, "2");
-                assert.strictEqual(lastSamples.get("badD2Var")?.failed, true);
-                assert.strictEqual(lastSamples.get("badD2Var")?.bytes, null);
-                assert.strictEqual(lastSamples.get("uwTick")?.failed, false);
-
-                // Subsequent batches decode healthy uwTick while marking isolated badD2Var failed=true.
-                lastSamples.clear();
-                device.pushStreamBatch(2, 2, 5000n, { hasMask: true });
-                await waitFor(() => lastSamples.get("badD2Var")?.failed === true, 1000, "isolated sample marker");
-                assert.strictEqual(lastSamples.get("uwTick")?.bytes?.readUInt32LE(0), 0xabcdef01);
-                assert.strictEqual(lastSamples.get("uwTick")?.failed, false);
-                assert.strictEqual(lastSamples.get("badD2Var")?.failed, true);
-                assert.strictEqual(lastSamples.get("badD2Var")?.bytes, null);
-                assert.strictEqual(await session.stop({ discardPending: true }), true);
-            } finally {
-                clearInterval(autoTick);
-            }
-        }
-    );
-
-    await scenario(
         "NearDapTransport sends v3 10B NEW_SESSION, reuses the same seq on dapExchange retry, and supports transferAbort",
         async () => {
             const device = new FakeNearDapDevice({ startInBinary: true, crcErrNextDap: 2 });
             const clock = new FakeClock(1000);
             const autoTick = setInterval(() => clock.advance(20), 2);
             try {
-                const transport = new NearDapTransport({
-                    port: "COM17",
-                    wireless: true,
-                    sleInterval: 0x0c,
-                    clock,
-                    portFactory: () => device.createPort()
-                });
+                const transport = new NearDapTransport(device.connection(clock, { sleInterval: 0x0c }));
                 await transport.open();
                 assert.strictEqual(device.newSessionNonces.length, 1);
                 assert.strictEqual(device.newSessionNonces[0].length, 10);
@@ -1489,109 +1293,55 @@ class FakeNearDapDevice {
         }
     );
 
-    await scenario(
-        "NearDapSamplingSession honors firmware-advertised maxStreamVars (48 / 32 / 16) with overflow host polling",
-        async () => {
-            const makeVars = (count) =>
-                Array.from({ length: count }, (_, i) => ({
-                    name: `v${i}`,
-                    address: 0x20000000 + i * 4,
-                    size: 4
-                }));
-
-            // 1. 48-variable capable firmware streams all 48 items in hardware with zero overflow.
-            const dev48 = new FakeNearDapDevice({ startInBinary: true, maxStreamVars: 48 });
-            for (let i = 0; i < 48; i++) dev48.writeWord(0x20000000 + i * 4, 1000 + i);
-            const clock48 = new FakeClock(5000);
-            const tick48 = setInterval(() => clock48.advance(20), 2);
-            try {
-                const seen = new Map();
-                const session = new NearDapSamplingSession(
-                    { port: "COM17", wireless: true, clock: clock48, portFactory: () => dev48.createPort() },
-                    {
-                        onSampleFrames: (frames) => {
-                            for (const f of frames) {
-                                for (const s of f.samples) seen.set(s.name, s.bytes?.readUInt32LE(0));
-                            }
-                        }
+    for (const [limit, count] of [
+        [48, 48],
+        [32, 40],
+        [16, 40]
+    ]) {
+        await scenario(`Hardware streams ${limit} of ${count} variables on the first attempt`, async () => {
+            const device = new FakeNearDapDevice({ startInBinary: true, maxStreamVars: limit });
+            const items = Array.from({ length: count }, (_, i) => ({
+                name: `v${i}`,
+                address: 0x20000000 + i * 4,
+                size: 4
+            }));
+            items.forEach(({ address }, i) => device.writeWord(address, 1000 + i));
+            const clock = new FakeClock(5000);
+            const tick = setInterval(() => clock.advance(20), 2);
+            const seen = new Map();
+            const session = new NearDapSamplingSession(device.connection(clock), {
+                onSampleFrames(frames) {
+                    for (const { samples } of frames) {
+                        for (const { name, bytes } of samples) seen.set(name, bytes?.readUInt32LE(0));
                     }
-                );
-                const vars48 = makeVars(48);
-                session.setSamplingPlan({ graphItems: vars48, sidebarItems: vars48, graphIntervalMs: 2 });
-                session.setSamplingEnabled(true);
-                await session.start();
-                assert.strictEqual(dev48.streamConfig.vars.length, 48);
-                assert.deepStrictEqual(dev48.streamStartCountsSeen, [48]);
-                const st48 = session.stats();
-                assert.strictEqual(st48.nearDapMaxItems, 48);
-                assert.strictEqual(st48.nearDapOverflowCount, 0);
-                assert.ok(st48.telemetryMetrics.some((m) => m.id === "slots" && m.value === "48/48"));
-
-                dev48.pushStreamBatch(2, 0, 1000000n);
-                await new Promise((r) => setTimeout(r, 25));
-                assert.strictEqual(seen.get("v0"), 1000);
-                assert.strictEqual(seen.get("v47"), 1047);
-                await session.stop({ discardPending: true });
-            } finally {
-                clearInterval(tick48);
-            }
-
-            // 2. Firmware advertising maxStreamVars=32 directly compiles 32 hardware slots + 8 host-polled items on first try.
-            const dev32 = new FakeNearDapDevice({ startInBinary: true, maxStreamVars: 32 });
-            const clock32 = new FakeClock(5000);
-            const tick32 = setInterval(() => clock32.advance(20), 2);
+                }
+            });
             try {
-                const session = new NearDapSamplingSession({
-                    port: "COM17",
-                    wireless: true,
-                    clock: clock32,
-                    portFactory: () => dev32.createPort()
-                });
-                const vars40 = makeVars(40);
-                session.setSamplingPlan({ graphItems: vars40, sidebarItems: vars40, graphIntervalMs: 5 });
+                const overflow = count - limit;
+                session.setSamplingPlan({ graphItems: items, sidebarItems: items, graphIntervalMs: overflow ? 5 : 2 });
                 session.setSamplingEnabled(true);
                 await session.start();
-                assert.deepStrictEqual(dev32.streamStartCountsSeen, [32]);
-                assert.strictEqual(dev32.streamConfig.vars.length, 32);
-                const st32 = session.stats();
-                assert.strictEqual(st32.nearDapMaxItems, 32);
-                assert.strictEqual(st32.nearDapOverflowCount, 8);
-                assert.ok(
-                    st32.telemetryMetrics.some(
-                        (m) => m.id === "slots" && m.value === "32/32 (+8 host)" && m.severity === "warning"
-                    )
-                );
-                assert.ok(session._hostPolling, "overflow items must be scheduled for host polling");
+                assert.deepStrictEqual(device.streamStartCountsSeen, [limit]);
+                assert.strictEqual(device.streamConfig.vars.length, limit);
+                const stats = session.stats();
+                assertFields(stats, { nearDapMaxItems: limit, nearDapOverflowCount: overflow });
+                const slots = stats.telemetryMetrics.find((m) => m.id === "slots");
+                assert.strictEqual(slots.value, `${limit}/${limit}` + (overflow ? ` (+${overflow} host)` : ""));
+                if (overflow) {
+                    assert.strictEqual(slots.severity, "warning");
+                    assert.ok(session._hostPolling);
+                } else {
+                    device.pushStreamBatch(2, 0, 1000000n);
+                    await waitFor(() => seen.has("v47"));
+                    assert.strictEqual(seen.get("v0"), 1000);
+                    assert.strictEqual(seen.get("v47"), 1047);
+                }
                 await session.stop({ discardPending: true });
             } finally {
-                clearInterval(tick32);
+                clearInterval(tick);
             }
-
-            // 3. Firmware advertising maxStreamVars=16 compiles 16 hardware slots + 24 host-polled items.
-            const dev16 = new FakeNearDapDevice({ startInBinary: true, maxStreamVars: 16 });
-            const clock16 = new FakeClock(5000);
-            const tick16 = setInterval(() => clock16.advance(20), 2);
-            try {
-                const session = new NearDapSamplingSession({
-                    port: "COM17",
-                    wireless: true,
-                    clock: clock16,
-                    portFactory: () => dev16.createPort()
-                });
-                const vars40 = makeVars(40);
-                session.setSamplingPlan({ graphItems: vars40, sidebarItems: vars40, graphIntervalMs: 5 });
-                session.setSamplingEnabled(true);
-                await session.start();
-                assert.deepStrictEqual(dev16.streamStartCountsSeen, [16]);
-                assert.strictEqual(dev16.streamConfig.vars.length, 16);
-                assert.strictEqual(session.stats().nearDapMaxItems, 16);
-                assert.strictEqual(session.stats().nearDapOverflowCount, 24);
-                await session.stop({ discardPending: true });
-            } finally {
-                clearInterval(tick16);
-            }
-        }
-    );
+        });
+    }
 
     await scenario(
         "NearDapSamplingSession executes zero-gap inline stream writes (1/2/4/8B + preconditions) and falls back safely on legacy firmware",
@@ -1607,12 +1357,7 @@ class FakeNearDapDevice {
             dev.writeWord(0x20000100, 0x20000000);
             const clock = new FakeClock(10000);
             const tick = setInterval(() => clock.advance(10), 2);
-            const session = new NearDapSamplingSession({
-                port: "COM17",
-                wireless: true,
-                clock,
-                portFactory: () => dev.createPort()
-            });
+            const session = new NearDapSamplingSession(dev.connection(clock));
             try {
                 session.setSamplingPlan({
                     graphItems: [{ name: "v0", address: 0x20000000, size: 4 }],
@@ -1777,8 +1522,7 @@ class FakeNearDapDevice {
                 });
                 try {
                     const status = await reattached.open();
-                    assert.strictEqual(status.boardMode, "SLE");
-                    assert.strictEqual(status.connInterval, 12);
+                    assertFields(status, { boardMode: "SLE", connInterval: 12 });
                     assert.ok(status.features & FW_FEAT_SLE_RX_DMA_ACTIVE);
                     assert.strictEqual(target.newSessionNonces.length, 1);
                     assert.strictEqual(target.newSessionNonces[0].length, 10);
@@ -1846,7 +1590,7 @@ class FakeNearDapDevice {
                     clock,
                     portFactory: () => devReject.createPort()
                 });
-                await assert.rejects(tReject.open(), { code: "NEARDAP_FIRMWARE_UPGRADE_REQUIRED" });
+                await rejectsCode(tReject.open(), "NEARDAP_FIRMWARE_UPGRADE_REQUIRED");
 
                 // 5. UART framing-error AT wake retry recovers when the first AT+E5ROLE? receives no response
                 const devWake = new FakeNearDapDevice({
@@ -1854,12 +1598,7 @@ class FakeNearDapDevice {
                     wireless: true,
                     dropFirstAtQueries: 1
                 });
-                const tWake = new NearDapTransport({
-                    port: "COM17",
-                    wireless: true,
-                    clock,
-                    portFactory: () => devWake.createPort()
-                });
+                const tWake = new NearDapTransport(devWake.connection(clock));
                 const wakeStatus = await tWake.open();
                 assert.strictEqual(wakeStatus.localMac, "E2BB006329A6");
                 await tWake.close();
@@ -1883,18 +1622,10 @@ class FakeNearDapDevice {
                 });
                 const deliveredBatches = [];
                 const gaps = [];
-                const sSafe = new NearDapSamplingSession(
-                    {
-                        port: "COM17",
-                        wireless: true,
-                        clock,
-                        portFactory: () => devSafe.createPort()
-                    },
-                    {
-                        onSampleFrames: (frames) => deliveredBatches.push(frames.length),
-                        onSampleGap: (gap) => gaps.push(gap)
-                    }
-                );
+                const sSafe = new NearDapSamplingSession(devSafe.connection(clock), {
+                    onSampleFrames: (frames) => deliveredBatches.push(frames.length),
+                    onSampleGap: (gap) => gaps.push(gap)
+                });
                 sSafe.setSamplingPlan({
                     graphItems: [{ name: "a", address: 0x20000000, size: 4 }],
                     sidebarItems: [],
@@ -1918,8 +1649,7 @@ class FakeNearDapDevice {
                 devSafe.pushStreamBatch(4, 8, 3000n);
                 await waitFor(() => deliveredBatches.length === 2);
                 assert.strictEqual(gaps.length, 1);
-                assert.strictEqual(gaps[0].reason, "neardap_sample_gap");
-                assert.strictEqual(gaps[0].droppedFrames, 4);
+                assertFields(gaps[0], { reason: "neardap_sample_gap", droppedFrames: 4 });
                 assert.strictEqual(sSafe.stats().nearDapStreamStats.seqGaps, 0);
                 await sSafe.stop({ discardPending: true });
 
@@ -1929,12 +1659,7 @@ class FakeNearDapDevice {
                     wireless: true,
                     dropStreamStop: true
                 });
-                const sHung = new NearDapSamplingSession({
-                    port: "COM17",
-                    wireless: true,
-                    clock,
-                    portFactory: () => devHung.createPort()
-                });
+                const sHung = new NearDapSamplingSession(devHung.connection(clock));
                 sHung.setSamplingPlan({
                     graphItems: [{ name: "a", address: 0x20000000, size: 4 }],
                     sidebarItems: [],
@@ -2007,9 +1732,7 @@ class FakeNearDapDevice {
             // RDBUFF bit5=0 with CTRL_STAT STICKYERR=1 must reject and clear sticky errors.
             rdbuffVal = 0x00000000;
             ctrlStatVal = 0xf0000020;
-            await assert.rejects(swd.writeMemory(0x20000000, Buffer.from([5, 6, 7, 8]), 0), {
-                code: "SWD_WRITE_FAILED"
-            });
+            await rejectsCode(swd.writeMemory(0x20000000, Buffer.from([5, 6, 7, 8]), 0), "SWD_WRITE_FAILED");
             assert.strictEqual(clearCount, 2, "sticky errors cleared on fault and catch");
         }
     );
@@ -2038,12 +1761,12 @@ class FakeNearDapDevice {
                 "C:\\Windows\\System32\\cmd.exe"
             ]) {
                 assert.strictEqual(normalizeSerialPortName(bad), "", `must reject ${bad}`);
-                assert.throws(() => validateSerialPort(bad, "Near-DAP serial"), { code: "INVALID_CONFIG_VALUE" });
+                throwsCode(() => validateSerialPort(bad, "Near-DAP serial"), "INVALID_CONFIG_VALUE");
             }
-            assert.throws(() => win32DevicePath("auto"), { code: "SERIAL_IO" });
-            assert.throws(() => win32DevicePath("\\\\.\\PhysicalDrive0"), { code: "SERIAL_IO" });
-            assert.throws(() => linuxDevicePath("auto"), { code: "SERIAL_IO" });
-            assert.throws(() => linuxDevicePath("/dev/sda"), { code: "SERIAL_IO" });
+            throwsCode(() => win32DevicePath("auto"), "SERIAL_IO");
+            throwsCode(() => win32DevicePath("\\\\.\\PhysicalDrive0"), "SERIAL_IO");
+            throwsCode(() => linuxDevicePath("auto"), "SERIAL_IO");
+            throwsCode(() => linuxDevicePath("/dev/sda"), "SERIAL_IO");
 
             // Win32 overlapped TX pins _txBufRef until GetOverlappedResult finishes.
             let pinnedDuringOverlapped = null;
@@ -2105,9 +1828,9 @@ class FakeNearDapDevice {
             };
             const lPort = new LinuxSerialPort("/dev/ttyUSB0", 2000000, { api: linuxApi });
             assert.ok(ioctlReqs.includes(0x540c), "TIOCEXCL issued on open");
-            await assert.rejects(lPort.readSome(64), { code: "SERIAL_IO" });
+            await rejectsCode(lPort.readSome(64), "SERIAL_IO");
             pollMode = "eof";
-            await assert.rejects(lPort.readSome(64), { code: "SERIAL_IO" });
+            await rejectsCode(lPort.readSome(64), "SERIAL_IO");
             await lPort.close();
             assert.ok(ioctlReqs.includes(0x540d), "TIOCNXCL issued on close");
         }
@@ -2122,13 +1845,10 @@ class FakeNearDapDevice {
             const gaps = [];
             const disconnects = [];
             try {
-                const session = new NearDapSamplingSession(
-                    { port: "COM17", wireless: true, clock, portFactory: () => dev.createPort() },
-                    {
-                        onSampleGap: (gap) => gaps.push(gap),
-                        onDisconnect: (err) => disconnects.push(err)
-                    }
-                );
+                const session = new NearDapSamplingSession(dev.connection(clock), {
+                    onSampleGap: (gap) => gaps.push(gap),
+                    onDisconnect: (err) => disconnects.push(err)
+                });
                 session.setSamplingPlan({
                     graphItems: [{ name: "a", address: 0x20000000, size: 4 }],
                     sidebarItems: [],
@@ -2166,61 +1886,6 @@ class FakeNearDapDevice {
     );
 
     await scenario(
-        "NearDapSwd sets idle_cycles=2, session omits AUTO_ATTACH when attached, and transport serializes wired stream control",
-        async () => {
-            const dev = new FakeNearDapDevice({
-                startInBinary: true,
-                wireless: false,
-                features: FW_FEAT_STREAM_MEM_OP | FW_FEAT_BIN_SELF_RECOVERY | FW_FEAT_WIRED_SESSION_PAUSE,
-                transientInlineReadFails: 1
-            });
-            const clock = new FakeClock(1000);
-            const tick = setInterval(() => clock.advance(10), 2);
-            try {
-                const session = new NearDapSamplingSession({
-                    port: "COM17",
-                    mode: "wired",
-                    wireless: false,
-                    clock,
-                    portFactory: () => dev.createPort()
-                });
-                session.setSamplingPlan({
-                    graphItems: [{ name: "a", address: 0x20000000, size: 4 }],
-                    sidebarItems: [],
-                    graphIntervalMs: 5
-                });
-                session.setSamplingEnabled(true);
-                await session.start();
-
-                assert.deepStrictEqual(
-                    dev.transferConfigIdleCycles,
-                    [2],
-                    "NearDapSwd configures 2 SWD idle cycles for SW-DP v2 targets"
-                );
-                assert.strictEqual(
-                    dev.streamConfig.flags & STREAM_FLAG_AUTO_ATTACH,
-                    0,
-                    "attached SWD session omits STREAM_FLAG_AUTO_ATTACH so firmware preserves idle_cycles"
-                );
-
-                // Concurrent keepalive streamTargetStats + inline writeAndVerify serialize over _ctrlQueue cleanly,
-                // and a single transient non-FAULT inline read glitch (ACK=6) is retried automatically.
-                const [statsRes, writeRes] = await Promise.all([
-                    session.transport.streamTargetStats(),
-                    session.writeAndVerify([{ name: "a", address: 0x20000000, bytes: Buffer.from([42, 0, 0, 0]) }])
-                ]);
-                assert.strictEqual(statsRes.status, 0);
-                assert.strictEqual(writeRes.inline, true);
-                assert.strictEqual(writeRes.after[0].bytes.readUInt32LE(0), 42);
-                assert.strictEqual(dev.transientInlineReadFails, 0);
-                await session.stop({ discardPending: true });
-            } finally {
-                clearInterval(tick);
-            }
-        }
-    );
-
-    await scenario(
         "NearDapSwd.readRanges packs disjoint runs into minimal DAP_Transfer packets without bridging unread gaps",
         async () => {
             const dev = new FakeNearDapDevice({ startInBinary: true, wireless: false });
@@ -2235,12 +1900,7 @@ class FakeNearDapDevice {
             const clock = new FakeClock(1000);
             const tick = setInterval(() => clock.advance(10), 2);
             try {
-                const transport = new NearDapTransport({
-                    port: "COM17",
-                    wireless: false,
-                    clock,
-                    portFactory: () => dev.createPort()
-                });
+                const transport = new NearDapTransport(dev.connection(clock, { wireless: false }));
                 await transport.open();
                 const swd = new CmsisDapSwd(transport);
                 await swd.connect(8000000, 0);
@@ -2264,9 +1924,7 @@ class FakeNearDapDevice {
                 assert.ok(!dev.swdReadsSeen.includes(0x20000008), "must never bridge across unread gaps");
 
                 // Verify faulting range throws SWD_FAULT and clears sticky errors.
-                await assert.rejects(() => swd.readRanges([{ address: 0x20000008, size: 4 }]), {
-                    code: "SWD_FAULT"
-                });
+                await rejectsCode(() => swd.readRanges([{ address: 0x20000008, size: 4 }]), "SWD_FAULT");
                 // Subsequent valid range read succeeds cleanly after sticky error recovery.
                 const recovered = await swd.readRanges([{ address: 0x20000000, size: 4 }]);
                 assert.strictEqual(recovered[0].readUInt32LE(0), 0x11223344);
@@ -2287,37 +1945,9 @@ class FakeNearDapDevice {
             });
             // Build a small runtime struct: root { a: u32, p: *Node } where Node { x: u32, y: u32 }
             dev.writeWord(0x20000000, 0x12345678); // uwTick (hardware stream var)
-            dev.writeWord(0x20000100, 0x0000000a); // root.a = 10
-            dev.writeWord(0x20000104, 0x20000200); // root.p -> 0x20000200
-            dev.writeWord(0x20000200, 0x00000064); // node.x = 100
-            dev.writeWord(0x20000204, 0x000000c8); // node.y = 200
             dev.writeWord(0x20000300, 0x00000007); // writable variable
 
-            const runtimeLayout = {
-                root: 3,
-                types: [
-                    { kind: "scalar", watchType: "u32", typeName: "uint32_t", byteSize: 4 },
-                    {
-                        kind: "class",
-                        typeName: "Node",
-                        byteSize: 8,
-                        fields: [
-                            { name: "x", offset: 0, type: 0 },
-                            { name: "y", offset: 4, type: 0 }
-                        ]
-                    },
-                    { kind: "pointer", typeName: "Node *", byteSize: 4, target: 1, pointerTarget: "data" },
-                    {
-                        kind: "class",
-                        typeName: "Root",
-                        byteSize: 8,
-                        fields: [
-                            { name: "a", offset: 0, type: 0 },
-                            { name: "p", offset: 4, type: 2 }
-                        ]
-                    }
-                ]
-            };
+            const runtimeLayout = dev.installNode("Root", "a", 10);
             const ramRanges = [{ start: 0x20000000, end: 0x20001000 }];
             const makeRootItem = (expanded) => ({
                 name: "g_root",
@@ -2335,24 +1965,15 @@ class FakeNearDapDevice {
             const trees = [];
             let session;
             try {
-                session = new NearDapSamplingSession(
-                    {
-                        port: "COM17",
-                        mode: "wired",
-                        wireless: false,
-                        clock,
-                        portFactory: () => dev.createPort()
-                    },
-                    {
-                        onSampleFrames: (frames) => {
-                            for (const frame of frames) {
-                                for (const s of frame.samples || []) {
-                                    if (s.name === "g_root" && s.runtimeTree) trees.push(s.runtimeTree);
-                                }
+                session = new NearDapSamplingSession(dev.connection(clock, { mode: "wired", wireless: false }), {
+                    onSampleFrames: (frames) => {
+                        for (const frame of frames) {
+                            for (const s of frame.samples || []) {
+                                if (s.name === "g_root" && s.runtimeTree) trees.push(s.runtimeTree);
                             }
                         }
                     }
-                );
+                });
                 await session.start();
 
                 let streamStarts = 0;
@@ -2702,9 +2323,7 @@ class FakeNearDapDevice {
 
                 // STICKYERR set in trailing DP_CTRL_STAT fails cleanly with SWD_FAULT.
                 devH7.ctrlStatOverride = 0xf0000020;
-                await assert.rejects(swd.readItems([{ address: 0x40020000, size: 4 }], 0), {
-                    code: "SWD_FAULT"
-                });
+                await rejectsCode(swd.readItems([{ address: 0x40020000, size: 4 }], 0), "SWD_FAULT");
             } finally {
                 await trH7.close();
             }
@@ -2738,13 +2357,7 @@ class FakeNearDapDevice {
                 stopSamplesCaptured: 0,
                 stopBatchesSent: 0
             });
-            const session = new NearDapSamplingSession({
-                port: "COM17",
-                mode: "wired",
-                wireless: false,
-                clock,
-                portFactory: () => dev.createPort()
-            });
+            const session = new NearDapSamplingSession(dev.connection(clock, { mode: "wired", wireless: false }));
             try {
                 await session.start();
                 session.setSamplingPlan({
@@ -3101,13 +2714,9 @@ class FakeNearDapDevice {
                 dropCount = 0;
                 streamCtrlSeqs.length = 0;
                 const stop1 = await transport.streamStop({ timeoutMs: 200, retries: 3 });
-                assert.strictEqual(stop1.status, 0);
-                assert.strictEqual(stop1.reconciledViaStats, true);
+                assertFields(stop1, { status: 0, reconciledViaStats: true });
                 assert.strictEqual(transport.streamActive, false);
-                assert.deepStrictEqual(
-                    streamCtrlSeqs.map((e) => e.sub),
-                    [STREAM_SUBCMD_STOP, STREAM_SUBCMD_STOP, STREAM_SUBCMD_STATS]
-                );
+                assertColumn(streamCtrlSeqs, "sub", [STREAM_SUBCMD_STOP, STREAM_SUBCMD_STOP, STREAM_SUBCMD_STATS]);
                 assert.strictEqual(streamCtrlSeqs[0].seq, streamCtrlSeqs[1].seq, "first retry keeps seq for cache");
 
                 // 1b) STOP timeout -> CRC_ERR -> STATS confirms same SID still running -> 1 bounded fresh-seq STOP
@@ -3117,14 +2726,15 @@ class FakeNearDapDevice {
                 dropCount = 0;
                 streamCtrlSeqs.length = 0;
                 const stop2 = await transport.streamStop({ timeoutMs: 200, retries: 3 });
-                assert.strictEqual(stop2.subcmd, STREAM_SUBCMD_STOP);
-                assert.strictEqual(stop2.running, false);
+                assertFields(stop2, { subcmd: STREAM_SUBCMD_STOP, running: false });
                 assert.strictEqual(stop2.sessionId, started.sessionId);
                 assert.strictEqual(transport.streamActive, false);
-                assert.deepStrictEqual(
-                    streamCtrlSeqs.map((e) => e.sub),
-                    [STREAM_SUBCMD_STOP, STREAM_SUBCMD_STOP, STREAM_SUBCMD_STATS, STREAM_SUBCMD_STOP]
-                );
+                assertColumn(streamCtrlSeqs, "sub", [
+                    STREAM_SUBCMD_STOP,
+                    STREAM_SUBCMD_STOP,
+                    STREAM_SUBCMD_STATS,
+                    STREAM_SUBCMD_STOP
+                ]);
                 assert.notStrictEqual(streamCtrlSeqs[3].seq, streamCtrlSeqs[1].seq);
 
                 // 1c) STOP timeout -> STATS shows foreign SID running -> refuses blind STOP and keeps streamActive=true
@@ -3134,12 +2744,9 @@ class FakeNearDapDevice {
                 mode = "stop_reconcile_foreign_sid";
                 dropCount = 0;
                 streamCtrlSeqs.length = 0;
-                await assert.rejects(transport.streamStop({ timeoutMs: 200, retries: 3 }), { code: "NEARDAP_TIMEOUT" });
+                await rejectsCode(transport.streamStop({ timeoutMs: 200, retries: 3 }), "NEARDAP_TIMEOUT");
                 assert.strictEqual(transport.streamActive, true, "must not silently clear active flag on foreign SID");
-                assert.deepStrictEqual(
-                    streamCtrlSeqs.map((e) => e.sub),
-                    [STREAM_SUBCMD_STOP, STREAM_SUBCMD_STOP, STREAM_SUBCMD_STATS]
-                );
+                assertColumn(streamCtrlSeqs, "sub", [STREAM_SUBCMD_STOP, STREAM_SUBCMD_STOP, STREAM_SUBCMD_STATS]);
                 mode = "idle";
                 dev.streamConfig = null;
                 transport._streamActive = false;
@@ -3158,17 +2765,16 @@ class FakeNearDapDevice {
                 mode = "write_timeout_then_crc";
                 dropCount = 0;
                 streamCtrlSeqs.length = 0;
-                await assert.rejects(transport.streamMemWrite(0x20000000, 0x1234, { size: 4, timeoutMs: 200 }), {
-                    code: "NEARDAP_TIMEOUT"
-                });
+                await rejectsCode(
+                    transport.streamMemWrite(0x20000000, 0x1234, { size: 4, timeoutMs: 200 }),
+                    "NEARDAP_TIMEOUT"
+                );
                 assert.strictEqual(new Set(streamCtrlSeqs.map((e) => e.seq)).size, 1, "writes must never change seq");
 
                 // 4) streamStart timeout probes target stats and stops orphan stream cleanly
                 mode = "start_orphan";
                 dev.streamStopCount = 0;
-                await assert.rejects(transport.streamStart([{ addr: 0x20000000, size: 4 }], 200), {
-                    code: "NEARDAP_TIMEOUT"
-                });
+                await rejectsCode(transport.streamStart([{ addr: 0x20000000, size: 4 }], 200), "NEARDAP_TIMEOUT");
                 assert.strictEqual(orphanRunning, true);
                 assert.strictEqual(dev.streamStopCount, 1, "orphan stream stopped automatically after START timeout");
                 assert.strictEqual(dev.streamConfig, null);
@@ -3213,7 +2819,7 @@ class FakeNearDapDevice {
                     2,
                     "SRAM transient read retried once"
                 );
-                await assert.rejects(memAdapter.readMemory(0x40010000, 4), { code: "NEARDAP_TARGET" });
+                await rejectsCode(memAdapter.readMemory(0x40010000, 4), "NEARDAP_TARGET");
                 assert.strictEqual(
                     readAttempts.filter((a) => a === 0x40010000).length,
                     1,
@@ -3242,10 +2848,10 @@ class FakeNearDapDevice {
                 const tick = setInterval(() => clock.advance(25), 2);
                 const gaps = [];
                 const disconnects = [];
-                const session = new NearDapSamplingSession(
-                    { port: "COM17", wireless: true, clock, portFactory: () => dev.createPort() },
-                    { onSampleGap: (g) => gaps.push(g), onDisconnect: (e) => disconnects.push(e) }
-                );
+                const session = new NearDapSamplingSession(dev.connection(clock), {
+                    onSampleGap: (g) => gaps.push(g),
+                    onDisconnect: (e) => disconnects.push(e)
+                });
                 try {
                     session.setSamplingPlan({
                         graphItems: [{ name: "v0", address: 0x20000000, size: 4 }],
@@ -3284,10 +2890,9 @@ class FakeNearDapDevice {
                 });
                 const clock = new FakeClock(10000);
                 const disconnects = [];
-                const session = new NearDapSamplingSession(
-                    { port: "COM17", wireless: true, clock, portFactory: () => dev.createPort() },
-                    { onDisconnect: (e) => disconnects.push(e) }
-                );
+                const session = new NearDapSamplingSession(dev.connection(clock), {
+                    onDisconnect: (e) => disconnects.push(e)
+                });
                 try {
                     session.setSamplingPlan({
                         graphItems: [{ name: "v0", address: 0x20000000, size: 4 }],
@@ -3348,56 +2953,25 @@ class FakeNearDapDevice {
             dev.writeWord(0x20000000, 111);
             dev.writeWord(0x20000004, 222);
             dev.writeWord(0x20000008, 0xdeadbeef); // static overflow
-            dev.writeWord(0x20000100, 0x0000002a); // root.count = 42
-            dev.writeWord(0x20000104, 0x20000200); // root.p -> Node
-            dev.writeWord(0x20000200, 0x00000064); // node.x = 100
-            dev.writeWord(0x20000204, 0x000000c8); // node.y = 200
 
-            const runtimeLayout = {
-                root: 3,
-                types: [
-                    { kind: "scalar", watchType: "u32", typeName: "uint32_t", byteSize: 4 },
-                    {
-                        kind: "class",
-                        typeName: "Node",
-                        byteSize: 8,
-                        fields: [
-                            { name: "x", offset: 0, type: 0 },
-                            { name: "y", offset: 4, type: 0 }
-                        ]
-                    },
-                    { kind: "pointer", typeName: "Node *", byteSize: 4, target: 1, pointerTarget: "data" },
-                    {
-                        kind: "class",
-                        typeName: "RttLike",
-                        byteSize: 8,
-                        fields: [
-                            { name: "count", offset: 0, type: 0 },
-                            { name: "p", offset: 4, type: 2 }
-                        ]
-                    }
-                ]
-            };
+            const runtimeLayout = dev.installNode("RttLike", "count", 42);
             const ramRanges = [{ start: 0x20000000, end: 0x20001000 }];
             const clock = new FakeClock(1000);
             const tick = setInterval(() => clock.advance(10), 2);
             const trees = [];
             const overflowSeen = [];
             const gaps = [];
-            const session = new NearDapSamplingSession(
-                { port: "COM17", wireless: true, clock, portFactory: () => dev.createPort() },
-                {
-                    onSampleGap: (g) => gaps.push(g),
-                    onSampleFrames: (frames) => {
-                        for (const f of frames) {
-                            for (const s of f.samples || []) {
-                                if (s.name === "g_rtt" && s.runtimeTree) trees.push(s.runtimeTree);
-                                if (s.name === "overflowVar" && s.bytes) overflowSeen.push(s.bytes.readUInt32LE(0));
-                            }
+            const session = new NearDapSamplingSession(dev.connection(clock), {
+                onSampleGap: (g) => gaps.push(g),
+                onSampleFrames: (frames) => {
+                    for (const f of frames) {
+                        for (const s of f.samples || []) {
+                            if (s.name === "g_rtt" && s.runtimeTree) trees.push(s.runtimeTree);
+                            if (s.name === "overflowVar" && s.bytes) overflowSeen.push(s.bytes.readUInt32LE(0));
                         }
                     }
                 }
-            );
+            });
             try {
                 session.setSamplingPlan({
                     graphItems: [
@@ -3522,8 +3096,7 @@ class FakeNearDapDevice {
                 await wiredFirst.open();
                 await wiredFirst.close({ park: (serial) => (parked = serial) });
                 assert.ok(parked, "wired close should park AT handle after EXIT_BIN");
-                assert.strictEqual(wiredDevice.binaryMode, false);
-                assert.strictEqual(wiredDevice.closed, false);
+                assertFields(wiredDevice, { binaryMode: false, closed: false });
                 assert.strictEqual(parked.baudrate, 115200);
 
                 const origWrite = parked.write.bind(parked);

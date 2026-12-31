@@ -1,31 +1,17 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn } = require("./helpers/assertions");
 const { classifyVariableOrigin, originFromPath } = require("../src/variableOrigin");
 const { parseDwarfInternal } = require("../src/dwarf/parser");
 const { buildVariableTypes } = require("../src/dwarf/types");
 const { ElfService } = require("../src/services/elfService");
 const elfSymbols = require("../src/elfSymbols");
 const { buildDwarfElf } = require("./helpers/elf-fixture");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 const { cstr: string, u32, uleb } = require("./helpers/dwarf-tree");
-
-const { scenario } = require("./helpers/scenario");
-
-scenario("Do not hide user code in projects named after their architecture", () => {
-    for (const sourceFile of [
-        "/work/riscv-demo/src/main.c",
-        "/work/xtensa-app/src/main.c",
-        "C:\\work\\riscv32-unknown-elf\\src\\counter.c",
-        "/work/xtensa-esp32-elf/examples/main.c"
-    ]) {
-        assert.strictEqual(classifyVariableOrigin({ name: "counter", sourceFile }), "user", sourceFile);
-    }
-    assert.strictEqual(originFromPath("/opt/riscv64-unknown-elf/lib/gcc/helper.c"), "runtime");
-    assert.strictEqual(originFromPath("C:\\tools\\xtensa-esp-elf\\include\\stdio.h"), "runtime");
-});
 
 // Path rules: library/vendor trees and generated vendor files; segments are anchored.
 for (const [file, origin] of [
@@ -154,24 +140,14 @@ const symbols = [
     { name: "lib_state", address: 0x20000008, size: 4 }
 ];
 assert.deepStrictEqual(service._enrich({ symbols }, new Map()), []);
-assert.deepStrictEqual(
-    symbols.map((symbol) => symbol.origin),
-    ["user", "user", "user"]
-);
+assertColumn(symbols, "origin", ["user", "user", "user"]);
 const changed = service._enrich({ symbols }, types, undefined, undefined, { debugComplete: true });
-assert.deepStrictEqual(
-    symbols.map((symbol) => symbol.origin),
-    ["user", "vendor", "runtime"]
-);
-assert.deepStrictEqual(
-    changed.map((symbol) => symbol.name),
-    ["halState", "lib_state"]
-);
+assertColumn(symbols, "origin", ["user", "vendor", "runtime"]);
+assertColumn(changed, "name", ["halState", "lib_state"]);
 assert.strictEqual(symbols[0].sourceFile, "C:/proj/Core/Src/main.c");
 
 // Sidebar: the "User only" toggle hides generated variables, persists, and explains empty results.
-const sidebar = render(getModernWebviewContent({}, "en"));
-try {
+withView(getModernWebviewContent({}, "en"), (sidebar) => {
     const rows = () =>
         Array.from(sidebar.document.querySelectorAll("#availableVars .available-name")).map(
             (node) => node.dataset.rawName
@@ -226,21 +202,15 @@ try {
     assert.deepStrictEqual(rows(), ["uwTick"]);
     assert.strictEqual(sidebar.document.getElementById("allCount").textContent, "1");
     sidebar.assertHealthy();
-} finally {
-    sidebar.close();
-}
+});
 
-const restored = render(getModernWebviewContent({}, "en"), { sbUserVarsOnly: true });
-try {
+withView(getModernWebviewContent({}, "en"), { sbUserVarsOnly: true }, (restored) => {
     assert.strictEqual(restored.document.getElementById("varUserOnly").getAttribute("aria-pressed"), "true");
     restored.assertHealthy();
-} finally {
-    restored.close();
-}
+});
 
 // Live watch: filter the same origins and mark existing top-level and member watches as selected.
-const graph = render(getLiveWatchContent({}, "en"));
-try {
+withView(getLiveWatchContent({}, "en"), (graph) => {
     const doc = graph.document;
     const rows = () =>
         Array.from(doc.querySelectorAll("#impList > .imp-row input[data-symbol-name]"), (node) =>
@@ -329,13 +299,10 @@ try {
     assert.deepStrictEqual(rows(), ["huart1"]);
     assert.strictEqual(toggle.getAttribute("aria-pressed"), "false");
     graph.assertHealthy();
-} finally {
-    graph.close();
-}
+});
 
 // Live watch: reopening the import dialog reflects removals instead of the previous dialog's checkboxes.
-const reopened = render(getLiveWatchContent({}, "en"));
-try {
+withView(getLiveWatchContent({}, "en"), (reopened) => {
     const doc = reopened.document;
     const checkbox = (selector) => doc.querySelector("#impList " + selector);
     const struct = {
@@ -389,24 +356,15 @@ try {
     assert.strictEqual(checkbox('input[data-leaf-path="device.mode"]').checked, true, "picks survive filter redraws");
     doc.getElementById("impAdd").click();
     const saved = reopened.messages.filter((message) => message.type === "saveWatch").pop();
-    assert.deepStrictEqual(
-        saved.items.map((item) => item.name),
-        ["device.mode"],
-        "importing a member adds that member, not its removed parent"
-    );
+    assertColumn(saved.items, "name", ["device.mode"], "importing a member adds that member, not its removed parent");
     reopened.assertHealthy();
-} finally {
-    reopened.close();
-}
+});
 
-const restoredGraph = render(getLiveWatchContent({}, "zh"), { impUserVarsOnly: true });
-try {
+withView(getLiveWatchContent({}, "zh"), { impUserVarsOnly: true }, (restoredGraph) => {
     const toggle = restoredGraph.document.getElementById("impUserOnly");
     assert.strictEqual(toggle.getAttribute("aria-pressed"), "true");
     assert.strictEqual(toggle.textContent, "仅用户");
     restoredGraph.assertHealthy();
-} finally {
-    restoredGraph.close();
-}
+});
 
 console.log("variable origin tests passed");

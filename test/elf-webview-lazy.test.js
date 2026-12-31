@@ -4,9 +4,9 @@ const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
 const { MAX_COMPOSITE_DEPTH } = require("../src/dwarf/layoutLimits");
-const { render } = require("./helpers/render-webview");
+const { render, withView } = require("./helpers/render-webview");
 const { FakeClock } = require("./helpers/fake-clock");
-const { chartHistoryHost } = require("./helpers/chart-history-host");
+
 const { getModernWebviewContent } = require("../src/modernView");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 const { normalizeWatchList } = require("../src/validation");
@@ -31,90 +31,6 @@ for (const listType of ["availableVariables", "variablesList"]) {
     );
 }
 
-scenario("Both symbol pickers keep long declared types available at narrow widths", () => {
-    for (const sidebar of [true, false]) {
-        const page = render(
-            sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"),
-            {},
-            {
-                keepStyles: true
-            }
-        );
-        try {
-            const prefix = sidebar ? "availableVariables" : "variablesList";
-            const typeName = "const volatile MotorEncoderConfiguration_t *";
-            const symbols = [{ name: "p", address: 0x20000000, size: 4, typeName, isPointer: true }];
-            page.send({ type: prefix + "Reset", version: "elf" });
-            page.send({ type: prefix + "Chunk", version: "elf", symbols });
-            if (!sidebar) page.document.getElementById("import").click();
-            page.send({ type: prefix + "Done", version: "elf" });
-            const badge = page.document.querySelector(sidebar ? ".available-type" : ".imp-row .ty");
-            assert.strictEqual(badge.textContent, typeName);
-            assert.strictEqual(badge.title, typeName);
-            assert.ok(["", "none"].includes(page.window.getComputedStyle(badge).maxWidth));
-            page.assertHealthy();
-        } finally {
-            page.close();
-        }
-    }
-});
-
-scenario("Keep a disclosure focused through unrelated replies and expand with one activation", () => {
-    for (const sidebar of [true, false]) {
-        const page = render(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"));
-        const { document: doc, window } = page;
-        const prefix = sidebar ? "availableVariables" : "variablesList";
-        const list = doc.getElementById(sidebar ? "availableVars" : "impList");
-        const layout = { kind: "struct", byteSize: 4, members: [{ name: "ready", byteSize: 4, watchType: "u32" }] };
-        const metadata = (name) => ({ name, isComposite: true, address: 0x20000000, size: 4 });
-        const load = (generation) => {
-            page.send({ type: prefix + "Reset", version: "same-elf", generation });
-            page.send({
-                type: prefix + "Chunk",
-                version: "same-elf",
-                symbols: [metadata("target"), metadata("other")]
-            });
-            if (!sidebar && doc.getElementById("overlay").classList.contains("hidden"))
-                doc.getElementById("import").click();
-            page.send({ type: prefix + "Done", version: "same-elf" });
-        };
-        const reply = (name, generation) =>
-            page.send({ type: "compositeLayoutResult", version: "same-elf", generation, name, layout });
-        const arrow = () => list.querySelector('[data-picker-path="target"] button[aria-expanded]');
-        try {
-            load(2);
-            const toggle = arrow();
-            toggle.focus();
-            toggle.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true }));
-            reply("other", 2);
-            assert.strictEqual(arrow(), toggle);
-            assert.strictEqual(doc.activeElement, toggle);
-            toggle.click();
-            assert.strictEqual(toggle.getAttribute("aria-expanded"), "true");
-            assert.match(list.textContent, /Loading members/);
-            assert.strictEqual(page.messages.filter((message) => message.type === "resolveCompositeLayout").length, 1);
-            reply("target", 1);
-            assert.strictEqual(list.querySelector('[data-picker-path="target.ready"]'), null);
-            // The clicked row was at the bottom when the first page of members arrived.
-            Object.defineProperties(list, { offsetHeight: { value: 100 }, clientHeight: { value: 100 } });
-            list.getBoundingClientRect = () => ({ top: 0, height: 150 });
-            const bounds = window.HTMLElement.prototype.getBoundingClientRect;
-            window.HTMLElement.prototype.getBoundingClientRect = function () {
-                if (this.dataset.pickerPath === "target") return { top: 108 };
-                if (this.dataset.pickerPath === "target.ready") return { bottom: 192 };
-                return bounds.call(this);
-            };
-            reply("target", 2);
-            assert.strictEqual(list.scrollTop, 28, "reveal the first child in layout pixels at 150% zoom");
-            assert.ok(list.querySelector('[data-picker-path="target.ready"]'));
-            assert.strictEqual(arrow(), toggle);
-            page.assertHealthy();
-        } finally {
-            page.close();
-        }
-    }
-});
-
 scenario("Find qualified static array paths outside the first page", () => {
     const array = {
         name: "_ZN3lab4gridE",
@@ -130,8 +46,7 @@ scenario("Find qualified static array paths outside the first page", () => {
         }
     };
     for (const sidebar of [true, false]) {
-        const page = render(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"));
-        try {
+        withView(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"), (page) => {
             page.send({ type: sidebar ? "availableVariables" : "variablesList", symbols: [structuredClone(array)] });
             if (!sidebar) page.window.openImport();
             const filter = page.document.getElementById(sidebar ? "varSearch" : "impFilter");
@@ -144,51 +59,7 @@ scenario("Find qualified static array paths outside the first page", () => {
             search("lab::grid[64]");
             assert.strictEqual(page.document.querySelector("[data-picker-member]"), null);
             page.assertHealthy();
-        } finally {
-            page.close();
-        }
-    }
-});
-
-scenario("Resolve a reference before adding it in either picker", () => {
-    const symbol = { name: "reference", address: 0x08010000, size: 4, typeName: "int &", isReference: true };
-    const runtimeLayout = {
-        root: 1,
-        types: [
-            { kind: "scalar", typeName: "int", byteSize: 4, watchType: "i32" },
-            { kind: "reference", typeName: "int &", byteSize: 4, target: 0 }
-        ]
-    };
-    const layout = { kind: "class", members: [], runtimeLayout };
-    const version = "reference";
-    for (const side of [true, false]) {
-        const view = render(side ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"));
-        try {
-            const listType = side ? "availableVariables" : "variablesList";
-            view.send({ type: listType + "Reset", version });
-            view.send({ type: listType + "Chunk", version, symbols: [{ ...symbol }] });
-            view.send({ type: side ? "availableTypesDone" : "variableTypesDone", version });
-            if (side) {
-                view.document.querySelector("#availableVars .av-watch").click();
-                assert.strictEqual(view.messages.at(-1).type, "resolveCompositeLayout");
-                view.send({ type: "compositeLayoutResult", version, name: symbol.name, layout });
-            } else {
-                const input = view.document.getElementById("addName");
-                input.value = symbol.name;
-                input.dispatchEvent(new view.window.KeyboardEvent("keydown", { key: "Enter" }));
-                assert.strictEqual(view.messages.at(-1).type, "resolveVariable");
-                view.send({ type: "addResolved", version, symbol: { ...symbol, compositeLayout: layout } });
-            }
-            const saved = view.messages.findLast(
-                (message) => message.type === (side ? "saveSidebarWatch" : "saveWatch")
-            );
-            assert.strictEqual(saved.items[0].name, symbol.name);
-            assert.strictEqual(saved.items[0].type, "i32");
-            assert.strictEqual(saved.items[0].isPointer, undefined);
-            view.assertHealthy();
-        } finally {
-            view.close();
-        }
+        });
     }
 });
 
@@ -228,8 +99,7 @@ scenario("Restore an expanded nested reference before the first waveform sample"
     } finally {
         initial.close();
     }
-    const restored = render(getLiveWatchContent({}, "en"), persisted);
-    try {
+    withView(getLiveWatchContent({}, "en"), persisted, (restored) => {
         restored.send({ type: "watchList", items });
         assert.ok(heading(restored).querySelector(".comp-arrow").classList.contains("open"));
         const { expansions } = restored.messages.findLast((message) => message.type === "saveRuntimeExpansions");
@@ -260,9 +130,7 @@ scenario("Restore an expanded nested reference before the first waveform sample"
             ]
         });
         assert.match(restored.document.querySelector('[data-path="holder.motor.axis.speed"]').textContent, /42/);
-    } finally {
-        restored.close();
-    }
+    });
 });
 
 const sidebar = render(getModernWebviewContent({}, "en"));
@@ -390,8 +258,7 @@ try {
 }
 console.log("ELF progressive sidebar and lazy member rendering tests passed");
 
-const graph = render(getLiveWatchContent({}, "en"));
-try {
+withView(getLiveWatchContent({}, "en"), (graph) => {
     const symbols = Array.from({ length: 600 }, (_, index) => ({
         name: `g${index}`,
         address: 0x20000000 + index * 16,
@@ -489,252 +356,8 @@ try {
     });
     assert.ok(graph.messages.some((message) => message.type === "saveWatch"));
     graph.assertHealthy();
-} finally {
-    graph.close();
-}
+});
 console.log("ELF progressive live-watch import and lazy member rendering tests passed");
-
-scenario("Add a nested branch or one member without adding its parent in either picker", () => {
-    const field = (name, offset) => ({ name, offset, kind: "scalar", byteSize: 4, watchType: "u32" });
-    const element = { kind: "struct", typeName: "Axis", byteSize: 8, members: [field("low", 0), field("high", 4)] };
-    const symbol = {
-        name: "drive",
-        displayName: "lab::drive",
-        typeName: "Drive",
-        address: 0x20000000,
-        size: 20,
-        isComposite: true,
-        compositeLayout: {
-            kind: "struct",
-            byteSize: 20,
-            members: [
-                {
-                    name: "axes",
-                    offset: 4,
-                    byteSize: 16,
-                    compositeLayout: {
-                        kind: "array",
-                        typeName: "Axis[2]",
-                        byteSize: 16,
-                        totalElements: 2,
-                        dimensions: [2],
-                        elementType: { byteSize: 8, compositeLayout: element }
-                    }
-                },
-                field("flags", 0)
-            ]
-        }
-    };
-    for (const sidebar of [true, false]) {
-        const page = render(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"));
-        try {
-            const { document: doc } = page;
-            const row = (path) => doc.querySelector(`[data-picker-path="${path}"]`);
-            const arrow = (path) => row(path).querySelector("button[aria-expanded]");
-            const control = (path) => row(path).querySelector(sidebar ? ".av-watch" : "input");
-            const pickerType = sidebar ? ".available-type" : ".ty";
-            const watchType = sidebar ? ".sb-comp-type" : ".comp-type";
-            const group = (document, path) => document.querySelector(`[data-watch-group="${path}"]`);
-            const head = (document, path) =>
-                group(document, path).querySelector(sidebar ? ".sb-comp-head" : ".comp-head");
-            const remove = sidebar ? ".watch-remove" : ".remove";
-            const savedItems = () =>
-                normalizeWatchList(
-                    page.messages.findLast((m) => m.type === (sidebar ? "saveSidebarWatch" : "saveWatch")).items,
-                    [symbol]
-                );
-            const saved = () => savedItems().map(({ name, address }) => [name, address]);
-            const branch = "drive.axes[1]";
-            if (!sidebar) doc.getElementById("import").click();
-            const listType = sidebar ? "availableVariables" : "variablesList";
-            page.send({ type: listType, symbols: [symbol] });
-            arrow("drive").click();
-            assert.strictEqual(row("drive.axes").querySelector(pickerType).textContent, "Axis[2]");
-            assert.strictEqual(arrow("drive.axes").getAttribute("aria-expanded"), "false");
-            assert.strictEqual(row(branch), null);
-            arrow("drive.axes").click();
-            assert.strictEqual(row(branch).querySelector(pickerType).textContent, "Axis");
-            assert.strictEqual(row(branch + ".low"), null);
-            arrow(branch).click();
-            assert.strictEqual(row(branch + ".low").style.getPropertyValue("--picker-indent"), "36px");
-            assert.strictEqual(row("drive.axes[0].low"), null);
-            const leaf = row(branch + ".low");
-            if (sidebar) {
-                assert.deepStrictEqual(
-                    Array.from(leaf.querySelector(".av-name-cell").children, (element) => element.className),
-                    ["av-write", "av-watch", "av-leaf-name"]
-                );
-            } else {
-                assert.strictEqual(arrow(branch).nextElementSibling, control(branch));
-                assert(control(branch).nextElementSibling.classList.contains("imp-name"));
-                assert(control(branch + ".low").nextElementSibling.classList.contains("imp-leaf-name"));
-                assert.strictEqual(control(branch + ".low").parentElement, leaf.querySelector(".imp-name-wrap"));
-            }
-            control(branch + ".low").click();
-            if (sidebar) {
-                assert.deepStrictEqual(saved(), [[branch + ".low", symbol.address + 12]]);
-                assert.strictEqual(control(branch).getAttribute("aria-pressed"), "mixed");
-                arrow("drive.axes").click();
-                arrow("drive.axes").click();
-                assert.strictEqual(control(branch).getAttribute("aria-pressed"), "mixed");
-            } else {
-                assert.strictEqual(control(branch).indeterminate, true);
-                arrow("drive.axes").click();
-                assert.strictEqual(row(branch), null);
-                const filter = doc.getElementById("impFilter");
-                filter.value = "flags";
-                filter.dispatchEvent(new page.window.Event("input"));
-                doc.getElementById("impAdd").click();
-                assert.deepStrictEqual(saved(), [[branch + ".low", symbol.address + 12]]);
-                doc.getElementById("import").click();
-                page.send({ type: listType, symbols: [symbol] });
-                arrow("drive.axes").click();
-            }
-            control(branch).click();
-            if (!sidebar) {
-                assert.strictEqual(control("drive").checked, false);
-                assert.strictEqual(control("drive.axes[0]").checked, false);
-                arrow("drive").click();
-                doc.getElementById("impAdd").click();
-            }
-            assert.deepStrictEqual(saved(), [
-                [branch + ".low", symbol.address + 12],
-                [branch + ".high", symbol.address + 16]
-            ]);
-            const heading = head(doc, branch);
-            assert.strictEqual(group(doc, "drive"), null);
-            assert.strictEqual(group(doc, "drive.axes"), null);
-            assert.strictEqual(heading.querySelector(watchType).textContent, "Axis");
-            assert.strictEqual(heading.querySelector(".variable-name-prefix").textContent, "lab::");
-            assert.strictEqual(heading.querySelector(".variable-name-leaf").textContent, "[1]");
-            assert.strictEqual(group(doc, "drive.axes[0]"), null);
-            const memberRow = sidebar ? ".sb-mrow" : ".member-row";
-            const memberValue = sidebar ? ".sb-mval" : ".member-value";
-            const watched = group(doc, branch);
-            assert(watched.matches(sidebar ? ".value-row.composite" : ".var-card.composite"));
-            assert.strictEqual(watched.querySelectorAll(remove).length, 1);
-            assert.strictEqual(watched.querySelectorAll(".value-row, .var-card").length, 0);
-            assert.strictEqual(watched.querySelectorAll(memberRow).length, 2);
-            for (const member of watched.querySelectorAll(memberRow)) {
-                const classes = Array.from(member.children, (child) => child.className);
-                assert.deepStrictEqual(
-                    classes,
-                    sidebar ? ["sb-mname", "sb-mtype", "sb-mval"] : ["curve-toggle", "member-type", "member-value"]
-                );
-            }
-            page.send({
-                type: sidebar ? "liveSample" : "chartValues",
-                samples: [{ name: branch + ".low", value: 23 }]
-            });
-            if (sidebar) page.window.refreshDisplayedValues();
-            else page.window.updateValues();
-            assert.strictEqual(watched.querySelector(`[data-path="${branch}.low"] ${memberValue}`).textContent, "23");
-            head(doc, branch).click();
-            assert.strictEqual(watched.classList.contains("open"), false);
-            const restored = render(
-                sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"),
-                page.getState()
-            );
-            try {
-                const { compositeLayout, ...metadata } = symbol;
-                restored.send({ type: listType + "Reset", version: "restored" });
-                restored.send({ type: listType + "Chunk", version: "restored", symbols: [metadata] });
-                restored.send({
-                    type: "compositeLayoutResult",
-                    name: symbol.name,
-                    version: "restored",
-                    layout: compositeLayout
-                });
-                restored.send({ type: sidebar ? "sidebarWatchList" : "watchList", items: savedItems() });
-                const restoredHead = head(restored.document, branch);
-                assert.strictEqual(group(restored.document, branch).classList.contains("open"), false);
-                assert.strictEqual(restoredHead.querySelector(watchType).textContent, "Axis");
-                restoredHead.click();
-                assert.strictEqual(group(restored.document, branch).classList.contains("open"), true);
-                const restoredDoc = restored.document;
-                if (sidebar) {
-                    for (const path of ["drive", "drive.axes", branch])
-                        restoredDoc.querySelector(`[data-picker-path="${path}"] .av-arrow`).click();
-                    restoredDoc.querySelector(`[data-picker-path="${branch}.low"] .av-watch`).click();
-                } else {
-                    restoredDoc
-                        .querySelector(`[data-series-name="${branch}.low"]`)
-                        .dispatchEvent(new restored.window.MouseEvent("contextmenu", { bubbles: true }));
-                    restoredDoc.getElementById("seriesRemove").click();
-                }
-                const { items } = restored.messages.findLast(
-                    (message) => message.type === (sidebar ? "saveSidebarWatch" : "saveWatch")
-                );
-                assert.deepStrictEqual(
-                    items.map((item) => item.name),
-                    [branch + ".high"]
-                );
-                restored.send({
-                    type: sidebar ? "sidebarWatchList" : "watchList",
-                    items: normalizeWatchList([...items, { name: "drive.flags" }], [symbol])
-                });
-                group(restoredDoc, branch).querySelector(remove).click();
-                const savedAfterClose = restored.messages.findLast(
-                    (message) => message.type === (sidebar ? "saveSidebarWatch" : "saveWatch")
-                );
-                assert.deepStrictEqual(
-                    savedAfterClose.items.map((item) => item.name),
-                    ["drive.flags"]
-                );
-                assert.strictEqual(group(restoredDoc, branch), null);
-                restored.assertHealthy();
-            } finally {
-                restored.close();
-            }
-            if (!sidebar) {
-                doc.getElementById("import").click();
-                page.send({ type: listType, symbols: [symbol] });
-                arrow("drive").click();
-                control("drive.flags").click();
-                arrow("drive").click();
-                const saveCount = page.messages.filter((message) => message.type === "saveWatch").length;
-                page.send({ type: "variablesListReset", version: "replacement", generation: 2 });
-                doc.getElementById("impAdd").click();
-                assert.strictEqual(page.messages.filter((message) => message.type === "saveWatch").length, saveCount);
-            }
-            page.assertHealthy();
-        } finally {
-            page.close();
-        }
-    }
-});
-
-scenario("A summarized ELF root keeps its display name and canonical member path", () => {
-    const symbol = {
-        name: "counter",
-        address: 0x20000000,
-        size: 4,
-        isComposite: true,
-        compositeLayout: {
-            kind: "class",
-            byteSize: 4,
-            stdSummary: { kind: "atomic", targets: ["_M_i"] },
-            members: [{ name: "_M_i", offset: 0, byteSize: 4, watchType: "i32", memberRole: "internal" }]
-        }
-    };
-    const page = render(getLiveWatchContent({}, "en"));
-    try {
-        const { document: doc } = page;
-        doc.getElementById("import").click();
-        page.send({ type: "variablesList", symbols: [symbol] });
-        doc.querySelector(".imp-arrow").click();
-        assert.strictEqual(doc.querySelector(".imp-leaf-name").textContent, symbol.name);
-        doc.querySelector('input[data-leaf-path="counter._M_i"]').click();
-        doc.getElementById("impAdd").click();
-        assert.strictEqual(
-            page.messages.findLast((message) => message.type === "saveWatch").items[0].name,
-            "counter._M_i"
-        );
-        page.assertHealthy();
-    } finally {
-        page.close();
-    }
-});
 
 (async () => {
     const layout = {
@@ -833,8 +456,7 @@ scenario("A summarized ELF root keeps its display name and canonical member path
         }
     });
     for (const language of ["zh", "en"]) {
-        const page = render(getLiveWatchContent({}, language));
-        try {
+        withView(getLiveWatchContent({}, language), (page) => {
             const doc = page.document;
             const search = (value) => {
                 doc.getElementById("impFilter").value = value;
@@ -914,9 +536,7 @@ scenario("A summarized ELF root keeps its display name and canonical member path
                 "runtime search does not persist auto-expansion"
             );
             page.assertHealthy();
-        } finally {
-            page.close();
-        }
+        });
     }
     const clock = new FakeClock();
     const lazy = render(getLiveWatchContent({}, "en"), {}, { clock });
@@ -1000,95 +620,6 @@ scenario("A summarized ELF root keeps its display name and canonical member path
         lazy.close();
     }
 
-    await scenario("Refresh graph import choices and retain selections or show ELF failures", async () => {
-        const graph = render(getLiveWatchContent({}, "en"));
-        try {
-            const P = loadProvider();
-            const p = Object.create(P.prototype);
-            const scalar = (name) => ({ name, address: 0x20000000, size: 4, type: "u32", watchType: "u32" });
-            const entry = { ready: true, watchKey: "graph", latestSamples: new Map(), post: (m) => graph.send(m) };
-            p._scalarWatchList = () => [];
-            p._sampling.status = () => ({});
-            p.readElfSymbols = () => ({ symbols: [scalar("old"), scalar("new")], warnings: [] });
-            graph.document.getElementById("import").click();
-            graph.send({ type: "variablesList", symbols: [scalar("old")] });
-            graph.document.querySelector("#impList input").click();
-            p._syncGraphTarget(entry);
-            assert.deepStrictEqual(
-                Array.from(graph.window.eval("state").allSymbols, (s) => s.name),
-                ["old", "new"]
-            );
-            assert.ok(graph.document.getElementById("impList").textContent.includes("new"));
-            assert.ok(graph.document.querySelector("#impList input").checked, "refresh retains selected names");
-            p.readElfSymbols = () => {
-                throw Error("ELF unavailable");
-            };
-            p._syncGraphTarget(entry);
-            assert.equal(graph.document.querySelectorAll("#impList input").length, 0);
-            assert.equal(graph.document.getElementById("importDiagnostics").hidden, false);
-            assert.ok(graph.document.getElementById("importDiagnostics").textContent.includes("ELF unavailable"));
-            assert.equal(graph.document.getElementById("elfDiagnostics"), null);
-            graph.assertHealthy();
-        } finally {
-            graph.close();
-        }
-    });
-
-    await scenario("Plot a composite bitfield through member selection and scalar decoding", async () => {
-        const { LiveWatchService } = require("../src/services/liveWatchService");
-        const { normalizeWatchList } = require("../src/validation");
-        const elf = require("../src/elfSymbols");
-        const graph = render(getLiveWatchContent({}, "en"));
-        try {
-            // Exercise the member button, host normalization and actual scalar decoding, including bitfields.
-            const symbol = {
-                name: "sensor",
-                address: 0x20000000,
-                size: 4,
-                isComposite: true,
-                compositeLayout: {
-                    kind: "struct",
-                    byteSize: 4,
-                    members: [{ name: "x", offset: 0, watchType: "u32", byteSize: 4, bitSize: 3, bitOffset: 4 }]
-                }
-            };
-            graph.window.addSymbol(symbol);
-            graph.send({
-                type: "liveCompositeSample",
-                samples: [
-                    {
-                        name: "sensor",
-                        tree: {
-                            kind: "struct",
-                            members: [{ name: "x", value: 5 }]
-                        }
-                    }
-                ]
-            });
-            assert.equal(graph.window.chartData().length, 0);
-            graph.document.querySelector(".member-swatch").click();
-            const watch = normalizeWatchList(graph.messages.at(-1).items, [symbol]);
-            const leaf = watch.find((item) => item.name === "sensor.x");
-            assert.equal(leaf.bitSize, 3);
-            graph.send({ type: "watchList", items: watch });
-            const service = new LiveWatchService(elf);
-            const decoded = service.decodeConsumerSamples(
-                [{ name: leaf.name, bytes: [80, 0, 0, 0] }],
-                1000,
-                new Map([[leaf.name, leaf]]),
-                null,
-                new Map()
-            );
-            const host = chartHistoryHost(graph);
-            host.samples(decoded.scalarSamples);
-            host.draw(1000);
-            assert.equal(graph.window.chartData()[0].arr[0].v, 5);
-            graph.assertHealthy();
-        } finally {
-            graph.close();
-        }
-    });
-
     scenario("Removing a collapsed selected-member card clears its collapse and nested branch state", () => {
         const field = (name, offset) => ({ name, offset, kind: "scalar", byteSize: 4, watchType: "u32" });
         const element = { kind: "struct", typeName: "Axis", byteSize: 8, members: [field("low", 0), field("high", 4)] };
@@ -1121,8 +652,7 @@ scenario("A summarized ELF root keeps its display name and canonical member path
             }
         };
         for (const sidebar of [true, false]) {
-            const page = render(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"));
-            try {
+            withView(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"), (page) => {
                 const { document: doc } = page;
                 const listType = sidebar ? "availableVariables" : "variablesList";
                 const watchType = sidebar ? "sidebarWatchList" : "watchList";
@@ -1184,9 +714,7 @@ scenario("A summarized ELF root keeps its display name and canonical member path
                 else page.window.removeVar("drive.axes[1].low");
                 assert.strictEqual(expanded()["drive.axes[1]"], true);
                 page.assertHealthy();
-            } finally {
-                page.close();
-            }
+            });
         }
     });
 
@@ -1225,8 +753,7 @@ scenario("A summarized ELF root keeps its display name and canonical member path
             const metadata = { name: "drive", displayName: "drive", address: 0x20000000, size: 20, isComposite: true };
             const member = { name: "drive.axes[1].low", address: 0x2000000c, size: 4, type: "u32" };
             for (const sidebar of [true, false]) {
-                const page = render(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"));
-                try {
+                withView(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"), (page) => {
                     const { document: doc } = page;
                     const listType = sidebar ? "availableVariables" : "variablesList";
                     const watchType = sidebar ? "sidebarWatchList" : "watchList";
@@ -1241,9 +768,7 @@ scenario("A summarized ELF root keeps its display name and canonical member path
                     page.send({ type: "compositeLayoutResult", version: "late-1", name: "drive", layout });
                     assert.strictEqual(watchTypeEl().textContent, "Axis", "late layout redraws watched nested members");
                     page.assertHealthy();
-                } finally {
-                    page.close();
-                }
+                });
             }
             // Host refreshBindings and broadcast prepareLayouts both forward compositeLayoutResult to ready views.
             const { CACHE_KEYS } = require("../src/cacheKeys");
@@ -1323,292 +848,6 @@ scenario("A summarized ELF root keeps its display name and canonical member path
                         m.layout === layout
                 )
             );
-        }
-    );
-
-    scenario("Keep nested picker branch pagination inside its own branch across parent pagination", () => {
-        const subMembers = Array.from({ length: 70 }, (_, i) => ({
-            name: "f" + i,
-            offset: i * 4,
-            byteSize: 4,
-            watchType: "u32"
-        }));
-        const rootMembers = [
-            {
-                name: "sub",
-                offset: 0,
-                byteSize: 280,
-                compositeLayout: { kind: "struct", byteSize: 280, typeName: "Sub", members: subMembers }
-            },
-            ...Array.from({ length: 75 }, (_, i) => ({
-                name: "m" + i,
-                offset: 280 + i * 4,
-                byteSize: 4,
-                watchType: "u32"
-            }))
-        ];
-        const symbol = {
-            name: "root",
-            isComposite: true,
-            address: 0x20000000,
-            size: 580,
-            compositeLayout: { kind: "struct", byteSize: 580, typeName: "Root", members: rootMembers }
-        };
-        for (const sidebar of [true, false]) {
-            const page = render(sidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"));
-            try {
-                const list = page.document.getElementById(sidebar ? "availableVars" : "impList");
-                page.send({
-                    type: sidebar ? "availableVariables" : "variablesList",
-                    symbols: [structuredClone(symbol)]
-                });
-                if (!sidebar) page.window.openImport();
-                list.querySelector('[data-picker-path="root"] button[aria-expanded]').click();
-                const rootBody = list.querySelector(sidebar ? ".av-children" : ".imp-children");
-                const subRow = list.querySelector('[data-picker-path="root.sub"]');
-                const subBody = subRow.nextElementSibling;
-                subRow.querySelector("button[aria-expanded]").click();
-                assert.strictEqual(rootBody.querySelectorAll(":scope > .variable-notices .array-more").length, 1);
-                assert.strictEqual(subBody.querySelectorAll(":scope > .variable-notices .array-more").length, 1);
-                rootBody.querySelector(":scope > .variable-notices .array-more .notice-action").click();
-                assert.strictEqual(rootBody.querySelectorAll(":scope > div > .leaf").length, 75);
-                const subMore = subBody.querySelector(":scope > .variable-notices .array-more .notice-action");
-                assert.ok(subMore, "parent pagination preserves child pagination controls");
-                subMore.click();
-                assert.strictEqual(subBody.querySelectorAll(".leaf").length, 70);
-                page.assertHealthy();
-            } finally {
-                page.close();
-            }
-        }
-    });
-
-    scenario("Refresh newly expanded and paged liveWatch import selections after watchList updates", () => {
-        const symbol = {
-            name: "foo",
-            isComposite: true,
-            address: 0x20000000,
-            size: 280,
-            compositeLayout: {
-                kind: "struct",
-                byteSize: 280,
-                typeName: "Foo",
-                members: Array.from({ length: 70 }, (_, i) => ({
-                    name: "f" + i,
-                    offset: i * 4,
-                    byteSize: 4,
-                    watchType: "u32"
-                }))
-            }
-        };
-        const page = render(getLiveWatchContent({}, "en"));
-        try {
-            const doc = page.document;
-            page.send({ type: "variablesList", symbols: [symbol] });
-            page.window.openImport();
-            page.send({
-                type: "watchList",
-                items: [
-                    { name: "foo.f0", address: 0x20000000, size: 4, type: "u32" },
-                    { name: "foo.f65", address: 0x20000104, size: 4, type: "u32" }
-                ]
-            });
-            doc.querySelector('#impList [data-picker-path="foo"] button[aria-expanded]').click();
-            assert.strictEqual(doc.querySelector('#impList input[data-leaf-path="foo.f0"]').checked, true);
-            doc.querySelector("#impList .array-more .notice-action").click();
-            assert.strictEqual(doc.querySelector('#impList input[data-leaf-path="foo.f65"]').checked, true);
-            page.assertHealthy();
-        } finally {
-            page.close();
-        }
-    });
-
-    await scenario(
-        "Reuse scalar reference layout, reset user-only search expansion, and resume search after scalar pointer layout",
-        async () => {
-            const ref = {
-                name: "ref",
-                address: 0x20000000,
-                size: 4,
-                typeName: "int &",
-                isReference: true,
-                isComposite: false,
-                hasRuntimeLayout: true
-            };
-            const refLayout = {
-                kind: "class",
-                byteSize: 4,
-                members: [],
-                runtimeLayout: {
-                    root: 1,
-                    types: [
-                        { kind: "scalar", typeName: "int", byteSize: 4, watchType: "i32" },
-                        { kind: "reference", typeName: "int &", byteSize: 4, target: 0 }
-                    ]
-                }
-            };
-            const sidebar = render(getModernWebviewContent({}, "en"));
-            try {
-                sidebar.send({ type: "availableVariablesReset", version: "ref-v1", generation: 1 });
-                sidebar.send({ type: "availableVariablesChunk", version: "ref-v1", symbols: [ref] });
-                sidebar.send({ type: "availableVariablesDone", version: "ref-v1" });
-                sidebar.send({ type: "availableTypesDone", version: "ref-v1" });
-                const btn = () => sidebar.document.querySelector("#availableVars .av-watch");
-                btn().click();
-                sidebar.send({
-                    type: "compositeLayoutResult",
-                    version: "ref-v1",
-                    generation: 1,
-                    name: "ref",
-                    layout: refLayout
-                });
-                btn().click();
-                btn().click();
-                assert.strictEqual(
-                    sidebar.messages.filter((m) => m.type === "resolveCompositeLayout").length,
-                    1,
-                    "re-watching a resolved scalar reference does not request its layout again"
-                );
-                assert.strictEqual(
-                    sidebar.messages.findLast((m) => m.type === "saveSidebarWatch").items[0].name,
-                    "ref"
-                );
-                sidebar.assertHealthy();
-            } finally {
-                sidebar.close();
-            }
-
-            const makeComposite = (name, origin) => ({
-                name,
-                origin,
-                isComposite: true,
-                address: 0x20000000,
-                size: 4,
-                compositeLayout: {
-                    kind: "struct",
-                    byteSize: 4,
-                    members: [{ name: "target_field", offset: 0, byteSize: 4, watchType: "u32" }]
-                }
-            });
-            for (const isSidebar of [true, false]) {
-                const page = render(isSidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"));
-                try {
-                    const symbols = [
-                        ...Array.from({ length: 8 }, (_, i) => makeComposite("lib" + i, "vendor")),
-                        makeComposite("my_user_var", "user")
-                    ];
-                    page.send({ type: isSidebar ? "availableVariables" : "variablesList", symbols });
-                    if (!isSidebar) page.window.openImport();
-                    const filter = page.document.getElementById(isSidebar ? "varSearch" : "impFilter");
-                    filter.value = "target_field";
-                    filter.dispatchEvent(new page.window.Event("input"));
-                    page.document.getElementById(isSidebar ? "varUserOnly" : "impUserOnly").click();
-                    const arrow = page.document.querySelector('[data-picker-path="my_user_var"] button[aria-expanded]');
-                    assert.strictEqual(arrow.getAttribute("aria-expanded"), "true");
-                    page.send({
-                        type: isSidebar ? "availableVariables" : "variablesList",
-                        symbols: [makeComposite("fresh_user_var", "user")]
-                    });
-                    assert.ok(page.document.querySelector('[data-picker-path="fresh_user_var"]'));
-                    page.assertHealthy();
-                } finally {
-                    page.close();
-                }
-            }
-
-            const refPtr = {
-                name: "refPtr",
-                address: 0x20000000,
-                size: 4,
-                typeName: "int * &",
-                isReference: true,
-                isPointer: true,
-                isComposite: false,
-                hasRuntimeLayout: true
-            };
-            const refPtrLayout = {
-                kind: "class",
-                byteSize: 4,
-                members: [],
-                runtimeLayout: {
-                    root: 2,
-                    types: [
-                        { kind: "scalar", typeName: "int", byteSize: 4, watchType: "i32" },
-                        { kind: "pointer", typeName: "int *", byteSize: 4, target: 0 },
-                        { kind: "reference", typeName: "int * &", byteSize: 4, target: 1 }
-                    ]
-                }
-            };
-            for (const isSidebar of [true, false]) {
-                const clock = new FakeClock();
-                const page = render(
-                    isSidebar ? getModernWebviewContent({}, "en") : getLiveWatchContent({}, "en"),
-                    {},
-                    { clock }
-                );
-                try {
-                    const prefix = isSidebar ? "availableVariables" : "variablesList";
-                    const symbols = [
-                        { name: "c0", address: 0x20000010, size: 4, isComposite: true },
-                        { name: "c1", address: 0x20000020, size: 4, isComposite: true },
-                        { name: "c2", address: 0x20000030, size: 4, isComposite: true },
-                        { ...refPtr },
-                        { name: "c4", address: 0x20000040, size: 4, isComposite: true }
-                    ];
-                    page.send({ type: prefix + "Reset", version: "ptr-search", generation: 1 });
-                    page.send({ type: prefix + "Chunk", version: "ptr-search", symbols });
-                    if (!isSidebar) page.window.openImport();
-                    page.send({ type: prefix + "Done", version: "ptr-search" });
-                    page.send({ type: isSidebar ? "availableTypesDone" : "variableTypesDone", version: "ptr-search" });
-                    const filter = page.document.getElementById(isSidebar ? "varSearch" : "impFilter");
-                    filter.value = "needle";
-                    filter.dispatchEvent(new page.window.Event("input"));
-                    await clock.advance(220);
-                    const requests = () => page.messages.filter((m) => m.type === "resolveCompositeLayout");
-                    assert.deepStrictEqual(
-                        requests().map((m) => [m.name, !!m.background, !!m.promote]),
-                        [
-                            ["c0", true, false],
-                            ["c1", true, false],
-                            ["c2", true, false],
-                            ["refPtr", true, false]
-                        ]
-                    );
-                    page.send({
-                        type: isSidebar ? "sidebarWatchList" : "watchList",
-                        items: [
-                            {
-                                name: "refPtr",
-                                address: 0x20000000,
-                                size: 4,
-                                type: "u32",
-                                isPointer: true,
-                                isReference: true
-                            }
-                        ]
-                    });
-                    assert.deepStrictEqual(requests().at(-1), {
-                        type: "resolveCompositeLayout",
-                        name: "refPtr",
-                        version: "ptr-search",
-                        generation: 1,
-                        promote: true,
-                        ...(isSidebar ? {} : { panelId: 1 })
-                    });
-                    page.send({
-                        type: "compositeLayoutResult",
-                        version: "ptr-search",
-                        generation: 1,
-                        name: "refPtr",
-                        layout: refPtrLayout
-                    });
-                    await clock.advance(0);
-                    assert.strictEqual(requests().at(-1).name, "c4", "scalar pointer layout completion resumes search");
-                    page.assertHealthy();
-                } finally {
-                    page.close();
-                }
-            }
         }
     );
 

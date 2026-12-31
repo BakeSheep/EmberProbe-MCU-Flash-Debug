@@ -3,6 +3,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode } = require("./helpers/assertions");
 const {
     DebugSessionBridge,
     SNAPSHOT_INITIAL_DELAY_MS,
@@ -171,8 +172,7 @@ async function testBackgroundStatusBroadcasts(debugType) {
             { name: "c", address: 0x20000100, size: 1 }
         ]);
         assert.strictEqual(groups.length, 2);
-        assert.strictEqual(groups[0].address, 0x20000000);
-        assert.strictEqual(groups[0].size, 4);
+        assertFields(groups[0], { address: 0x20000000, size: 4 });
 
         const requests = [];
         const samples = [];
@@ -253,10 +253,7 @@ async function testBackgroundStatusBroadcasts(debugType) {
         bridge.refreshSnapshot();
         await delay(SNAPSHOT_INITIAL_DELAY_MS + 40);
         assert.strictEqual(samples.length, 2, "changing the watch plan while paused should refresh one snapshot");
-        assert.deepStrictEqual(
-            samples[1].map((item) => item.name),
-            ["x", "y"]
-        );
+        assertColumn(samples[1], "name", ["x", "y"]);
         bridge.snapshotReady = false;
         bridge.onSamples = () => {};
         bridge.onStatus = () => {};
@@ -272,9 +269,9 @@ async function testBackgroundStatusBroadcasts(debugType) {
             false,
             "direct paused reads must be blocked while execution control is in progress"
         );
-        await assert.rejects(
+        await rejectsCode(
             () => bridge.readPausedItems([{ name: "blocked", address: 0x20000000, size: 4 }]),
-            (error) => error.code === "DEBUG_STATE_TRANSITION"
+            "DEBUG_STATE_TRANSITION"
         );
         bridge.handleMessage(session, { type: "event", event: "continued" });
         assert.deepStrictEqual(targetStates.slice(0, 3), ["stopped", "transition", "continued"]);
@@ -317,8 +314,9 @@ async function testBackgroundStatusBroadcasts(debugType) {
             { name: "a", address: 0x20000000, bytes: Uint8Array.from([9, 9, 9, 9]) },
             { name: "b", address: 0x20000004, bytes: Uint8Array.from([8, 8, 8, 8]) }
         ]);
-        assert.deepStrictEqual(
-            requests.map((item) => item.command),
+        assertColumn(
+            requests,
+            "command",
             ["readMemory", "writeMemory", "readMemory"],
             "adjacent aligned writes share one write and retain before/after verification"
         );
@@ -426,9 +424,9 @@ async function testBackgroundStatusBroadcasts(debugType) {
             memoryBridge.polling = true;
             const first = memoryBridge.writeAndVerify([{ name: "a", address: 0x20000000, bytes: [1, 2, 3, 4] }]);
             assert.strictEqual(memoryBridge.writing, true, "the write is reserved before awaiting the poll");
-            await assert.rejects(
+            await rejectsCode(
                 memoryBridge.writeAndVerify([{ name: "b", address: 0x20000000, bytes: [5, 6, 7, 8] }]),
-                { code: "DEBUG_CONTROL_BUSY" }
+                "DEBUG_CONTROL_BUSY"
             );
             memoryBridge.polling = false;
             await first;
@@ -698,10 +696,7 @@ async function testBackgroundStatusBroadcasts(debugType) {
                 }
             ]);
             const tree = samples.find((sample) => sample.name === "g_peerPtr.value").runtimeTree;
-            assert.deepStrictEqual(
-                tree.members.map((member) => member.name),
-                ["magic", "owner", "self", "updates"]
-            );
+            assertColumn(tree.members, "name", ["magic", "owner", "self", "updates"]);
             assert.strictEqual(tree.members[0].value, 40679);
             assert.deepStrictEqual(
                 reads,
@@ -787,10 +782,7 @@ async function testBackgroundStatusBroadcasts(debugType) {
                 bridge.stopEpoch++;
                 return { data: "AQIDBA==" };
             };
-            await assert.rejects(
-                bridge.readPausedMemory(0x20000000, 4),
-                (error) => error.code === "DEBUG_STATE_CHANGED"
-            );
+            await rejectsCode(bridge.readPausedMemory(0x20000000, 4), "DEBUG_STATE_CHANGED");
         } finally {
             bridge.dispose();
         }
@@ -820,15 +812,11 @@ async function testBackgroundStatusBroadcasts(debugType) {
                 success: true,
                 body: { supportsRestartRequest: true }
             });
-            await assert.rejects(bridge.control("continue"), (error) => error.code === "TARGET_NOT_PAUSED");
+            await rejectsCode(bridge.control("continue"), "TARGET_NOT_PAUSED");
             assert.deepStrictEqual(requests, [], "invalid running-state control must not query threads");
             const restarted = await bridge.control("restart");
             assert.strictEqual(restarted.action, "restart");
-            assert.deepStrictEqual(
-                requests.map((entry) => entry.command),
-                ["restart"],
-                "restart does not query threads while running"
-            );
+            assertColumn(requests, "command", ["restart"], "restart does not query threads while running");
         } finally {
             bridge.dispose();
         }

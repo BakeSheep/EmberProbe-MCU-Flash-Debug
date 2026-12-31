@@ -183,10 +183,10 @@ async function testRpcBidirectional() {
 }
 
 async function testThemeDefaults() {
-    const darkCss = buildThemeCss("dark", { "editor.background": "#1e1f22" }, REPO_ROOT);
+    const darkCss = buildThemeCss("dark", { "editor.background": "#1e1f22" });
     assert.ok(darkCss.includes("color-scheme: dark;"));
     assert.ok(darkCss.includes("--vscode-editor-background: #1e1f22;"));
-    const lightCss = buildThemeCss("light", {}, REPO_ROOT);
+    const lightCss = buildThemeCss("light");
     assert.ok(lightCss.includes("color-scheme: light;"));
     assert.ok(lightCss.includes("--vscode-sideBar-background:"));
 }

@@ -7,7 +7,7 @@ const { EventEmitter } = require("events");
 const { PassThrough } = require("stream");
 const { buildElf32 } = require("./helpers/elf-fixture");
 const { loadModule } = require("./helpers/load-module");
-const { createFixture } = require("./helpers/service-fixture");
+const { createFixture, withService } = require("./helpers/service-fixture");
 const { scenario } = require("./helpers/scenario");
 const { prepareProbeConnection } = require("../src/hardware/probePreflight");
 const flashCommon = require("../src/hardware/flashCommon");
@@ -108,8 +108,7 @@ function simulatedOpenOcd(executable) {
     });
 
     await scenario("Keep the Bridge failure when preflight cannot finish", async () => {
-        const fixture = createFixture();
-        try {
+        await withService(async (fixture) => {
             const result = await require("../src/hardware/flashCommon").preflight(
                 { workspace: fixture.temp, elf: "missing.elf", target: "stm32f4x.cfg", probe: "stlink.cfg" },
                 {
@@ -120,14 +119,11 @@ function simulatedOpenOcd(executable) {
             );
             assert.strictEqual(result.ready, false);
             assert.strictEqual(result.diagnostics[0].error.code, "BRIDGE_UNAVAILABLE");
-        } finally {
-            fixture.dispose();
-        }
+        });
     });
 
     await scenario("Use the selected MCU and USB probe for MCP native Flash preflight", async () => {
-        const fixture = createFixture();
-        try {
+        await withService(async (fixture) => {
             fs.writeFileSync(fixture.elf, buildElf32());
             const nativeConfig = {
                 backend: "probe-rs",
@@ -168,9 +164,7 @@ function simulatedOpenOcd(executable) {
             });
             assert.equal(unsupported.ready, false);
             assert.equal(unsupported.diagnostics[0].error.code, "BACKEND_UNSUPPORTED");
-        } finally {
-            fixture.dispose();
-        }
+        });
     });
 
     assert.strictEqual(parseOpenOcdVersion("Open On-Chip Debugger 0.11.0-rc2"), "0.11.0-rc2");

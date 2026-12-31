@@ -11,6 +11,8 @@ const { stagePackage, vsceArgs } = require("../scripts/package-platform-vsix");
 const { scenario } = require("./helpers/scenario");
 
 const identity = { name: "emberprobe", publisher: "BakeSheep", version: "1.2.3" };
+const sourceUrl =
+    "https://github.com/BakeSheep/EmberProbe-MCU-Flash-Debug/releases/download/v1.2.3/emberprobe-openocd-source.tar.gz";
 const files = [
     ["resources/openocd-win32-x64.tar.gz", "win32-x64"],
     ["resources/openocd-linux-x64.tar.gz", "linux-x64"],
@@ -23,11 +25,12 @@ const files = [
     ["dist/sampling-timer/node_modules/@koromix/koffi-win32-x64/win32_x64/koffi.node", "win32-x64"]
 ];
 
-async function writeVsix(file, target, payload) {
+async function writeVsix(file, target, payload, link = sourceUrl) {
     const zip = new yazl.ZipFile();
     const { name, publisher, version } = identity;
     const xml = `<PackageManifest><Metadata><Identity Id="${name}" Publisher="${publisher}" Version="${version}" TargetPlatform="${target}"/></Metadata></PackageManifest>`;
     zip.addBuffer(Buffer.from(xml), "extension.vsixmanifest");
+    zip.addBuffer(Buffer.from(`[OpenOCD source](${link})`), "extension/readme.md");
     for (const name of payload) zip.addBuffer(Buffer.from("fixture"), `extension/${name}`);
     zip.end();
     await pipeline(zip.outputStream, fs.createWriteStream(file));
@@ -63,7 +66,8 @@ async function run() {
             assert.strictEqual(manifest.scripts["vscode:prepublish"], "npm run bundle");
             assert(!vsceArgs("local.vsix").includes("--target"));
             const linux = path.join(directory, "linux");
-            stagePackage(manifest, linux, "linux-x64");
+            stagePackage({ ...manifest, ...identity, files: [...manifest.files, "README.md"] }, linux, "linux-x64");
+            assert.ok(fs.readFileSync(path.join(linux, "README.md"), "utf8").includes(sourceUrl));
             assert.deepStrictEqual(fs.readdirSync(path.join(linux, "resources")), ["openocd-linux-x64.tar.gz"]);
             assert.deepStrictEqual(vsceArgs("linux.vsix", "linux-x64").slice(-4), [
                 "--target",
@@ -82,6 +86,10 @@ async function run() {
             );
             await writeVsix(vsix, "darwin-arm64", []);
             await assert.rejects(verifyPlatformContents(vsix, "linux-x64", identity), /target platform mismatch/);
+        });
+        await scenario("store overview must link to the exact corresponding source", async () => {
+            await writeVsix(vsix, "win32-x64", [], sourceUrl.replace("v1.2.3", "v1.2.2"));
+            await assert.rejects(verifyPlatformContents(vsix, "win32-x64", identity), /source link missing/);
         });
         await scenario("a correctly labeled package rejects foreign native files", async () => {
             await writeVsix(vsix, "linux-x64", ["resources/driver-helper/win32-x64/libwdi.dll"]);

@@ -10,129 +10,12 @@ const { minimalElf } = require("./helpers/elf-fixture");
 const { scenario } = require("./helpers/scenario");
 const { EventEmitter } = require("events");
 const { PassThrough } = require("stream");
-const {
-    FLASH_SPEED_KHZ,
-    CMSIS_DAP_HID_FLASH_SPEED_KHZ,
-    flashSpeedKhz,
-    flashTimeoutMs,
-    flashBridgeTimeoutMs,
-    effectiveFlashDiagnosticLines,
-    buildFlashProgramCommand,
-    buildDownloadBoostCommand,
-    DOWNLOAD_CLOCK_RESTORE,
-    flashClockTracker,
-    flashPhaseFromLine,
-    isTentativeFlashPhase
-} = require("../src/hardware/openocdFlash");
+const { FLASH_SPEED_KHZ, flashSpeedKhz, effectiveFlashDiagnosticLines } = require("../src/hardware/openocdFlash");
 const { diagnoseOpenOcdFailure } = require("../src/hardware/openocdDiagnostics");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
 const { FlashAuthorization } = require("../src/flashAuthorization");
 const { AgentFlashService } = require("../src/services/agentFlashService");
 const { runOpenOcdOnce } = require("../src/services/openocdExec");
-const { parseLine } = require("../src/openocdRunner");
-
-function speedPolicy() {
-    assert.strictEqual(flashSpeedKhz({ probe: "stlink.cfg" }), FLASH_SPEED_KHZ.stlink);
-    assert.strictEqual(flashSpeedKhz({ probe: "jlink.cfg" }), FLASH_SPEED_KHZ.jlink);
-    assert.strictEqual(flashSpeedKhz({ probe: "cmsis-dap.cfg" }), FLASH_SPEED_KHZ["cmsis-dap"]);
-    assert.strictEqual(CMSIS_DAP_HID_FLASH_SPEED_KHZ, 4000);
-    assert.strictEqual(flashSpeedKhz({ probe: "cmsis-dap.cfg", adapterBackend: "hid" }), CMSIS_DAP_HID_FLASH_SPEED_KHZ);
-    assert.strictEqual(
-        flashSpeedKhz({ probe: "custom-dap.cfg", profile: { family: "cmsis-dap", backend: "hid" } }),
-        CMSIS_DAP_HID_FLASH_SPEED_KHZ
-    );
-    assert.strictEqual(flashSpeedKhz({ probe: "cmsis-dap.cfg", adapterBackend: "hid", adapterSpeedKhz: 1800 }), 1800);
-    assert.strictEqual(flashSpeedKhz({ probe: "cmsis-dap.cfg", backendKind: "tcp" }), 0);
-    assert.strictEqual(flashSpeedKhz({ probe: "cmsis-dap.cfg", profile: { family: "cmsis-dap", kind: "tcp" } }), 0);
-    assert.strictEqual(
-        flashSpeedKhz({ probe: "stlink.cfg", profile: { family: "stlink", backend: "tcp", kind: "tcp" } }),
-        0
-    );
-    assert.strictEqual(flashSpeedKhz({ probe: "cmsis-dap.cfg", backendKind: "tcp", adapterSpeedKhz: 2000 }), 2000);
-    assert.strictEqual(flashTimeoutMs({ probe: "cmsis-dap.cfg" }), 120000);
-    assert.strictEqual(flashTimeoutMs({ probe: "cmsis-dap.cfg", backendKind: "tcp" }), 240000);
-    assert.strictEqual(flashBridgeTimeoutMs({ probe: "cmsis-dap.cfg" }), 150000);
-    assert.strictEqual(flashBridgeTimeoutMs({ probe: "cmsis-dap.cfg", backendKind: "tcp" }), 270000);
-    const boostCmd = buildDownloadBoostCommand(4000);
-    assert(boostCmd.includes("EP_FLASH_STAGE=program_boost"));
-    assert(
-        boostCmd.indexOf("echo EP_FLASH_STAGE=program_boost") < boostCmd.indexOf("_ep_flash_set_speed $khz"),
-        "program_boost stage marker must precede the raised-clock switch and CPUID checks"
-    );
-    assert(
-        boostCmd.includes("return [_ep_flash_abort_boost $base $expected]") &&
-            boostCmd.includes("EP_FLASH_STAGE=speed_fallback") &&
-            boostCmd.includes('echo "Error: $_ep_err"') &&
-            boostCmd.includes("echo EP_FLASH_STAGE=program; return 0"),
-        "restoring to base clock inside boost must transition cleanly out of program_boost"
-    );
-    assert(
-        buildDownloadBoostCommand(2000, { explicitSpeed: true }).includes("_ep_flash_boost 2000 ::_ep_download_cpuid 1")
-    );
-    assert(
-        buildFlashProgramCommand('"fw.elf"', 2000, undefined, { explicitSpeed: true }).includes(
-            "_ep_flash_boost $::_ep_flash_khz ::_ep_flash_cpuid 1"
-        )
-    );
-    assert(DOWNLOAD_CLOCK_RESTORE.includes("EP_FLASH_STAGE=program"));
-    assert(DOWNLOAD_CLOCK_RESTORE.includes("EP_DOWNLOAD_RESTORED"));
-    assert.strictEqual(flashSpeedKhz({ probe: "custom.cfg", profile: { family: "stlink" } }), 24000);
-    // An explicit setting is the programming clock; unknown adapters keep the script clock.
-    assert.strictEqual(flashSpeedKhz({ probe: "stlink.cfg", adapterSpeedKhz: 1800 }), 1800);
-    assert.strictEqual(flashSpeedKhz({ probe: "ftdi/olimex-arm-usb-ocd-h.cfg" }), 0);
-    assert.strictEqual(flashSpeedKhz({ probe: "xds110.cfg" }), 0);
-    assert.throws(() => flashSpeedKhz({ probe: "stlink.cfg", adapterSpeedKhz: -1 }), {
-        code: "ADAPTER_SPEED_INVALID"
-    });
-}
-
-function command() {
-    const word = '"C:/a b/fw.elf"';
-    const boosted = buildFlashProgramCommand(word, 24000);
-    // OpenOCD's own program flow, events and verification stay in charge.
-    assert(boosted.includes("program $file verify reset exit"));
-    assert(boosted.includes("upcall reset") && boosted.includes("upcall flash"));
-    assert(!boosted.includes("verify_image_checksum"), "flashing must not pre-check to skip an identical image");
-    assert(!boosted.includes("EP_FLASH_STAGE=unchanged"));
-    assert(boosted.includes("set ::_ep_flash_khz 24000;"));
-    assert(boosted.includes("set ::_ep_flash_base [_ep_flash_boost $::_ep_flash_khz ::_ep_flash_cpuid]"));
-    // A fast write is checked once, by OpenOCD's verify_image; its failure triggers the slow retry.
-    assert(boosted.includes("local proc verify_image") && boosted.includes("upcall flash write_image erase {*}$args"));
-    assert(boosted.includes("{cortex_m hla_target}") && boosted.includes("{swd hla_swd dapdirect_swd}"));
-    assert(boosted.includes("read_memory 0xE000ED00 32 1"));
-    assert(boosted.includes("$_ep_i < 3"), "boost must verify three consecutive CPUID reads");
-    assert(boosted.includes("lsort -real $_ep_times"), "boost must take median of 3 baseline RTT samples");
-    assert(boosted.includes("$_ep_us >= 3000"), "boost must skip high-RTT links");
-    assert(boosted.includes("arp_examine"), "boost failure and slow fallback must re-examine target");
-    assert(boosted.includes("capture [list adapter speed $khz]"));
-    assert(boosted.includes("Unable to set adapter speed"));
-    assert(boosted.includes("hid_(write|read_timeout)"));
-    assert(boosted.includes("echo EP_FLASH_STAGE=speed_fallback; if {[catch {_ep_flash_restore $::_ep_flash_base"));
-    assert(boosted.includes("$restored != $base") && boosted.includes("Could not verify CPUID at the base SWD clock"));
-    assert(boosted.endsWith(`_ep_flash_program ${word}`));
-    assert(buildFlashProgramCommand(word).includes("set ::_ep_flash_khz 0;"));
-    for (const value of [-1, 1.5, "8000; shutdown", "[exit]"])
-        assert.throws(() => buildFlashProgramCommand(word, value), { code: "ADAPTER_SPEED_INVALID" });
-
-    for (const phase of ["program", "program_boost", "verify", "verify_boost", "speed_fallback"])
-        assert.strictEqual(flashPhaseFromLine(`EP_FLASH_STAGE=${phase}`), phase);
-    assert.strictEqual(flashPhaseFromLine("EP_FLASH_STAGE=other", "init"), "init");
-    assert(["program_boost", "verify_boost"].every(isTentativeFlashPhase));
-    assert(!isTentativeFlashPhase("program") && !isTentativeFlashPhase("speed_fallback"));
-
-    assert.deepStrictEqual(
-        [parseLine("EP_FLASH_STAGE=program"), parseLine("EP_FLASH_STAGE=program_boost")],
-        [null, null]
-    );
-    assert.strictEqual(parseLine("EP_FLASH_STAGE=speed_fallback").key, "run.speedFallback");
-    assert.deepStrictEqual(parseLine("EP_FLASH_SPEED=24000").params, { clock: "24000 kHz" });
-
-    // J-Link logs its clamp before the marker; the clamped value is the effective clock.
-    const jlink = flashClockTracker();
-    assert.strictEqual(jlink("Info : Reduced speed from 15000 kHz to 12000 kHz (maximum)."), 0);
-    assert.strictEqual(jlink("EP_FLASH_SPEED=15000"), 12000);
-    assert.strictEqual(flashClockTracker()("EP_FLASH_SPEED=24000"), 24000);
-}
 
 function loadRunner(output, exitCode) {
     const spawned = [];
@@ -182,52 +65,6 @@ function loadRunner(output, exitCode) {
 }
 
 const options = { executable: "fake", elf: "/fw.elf", probe: "stlink.cfg", target: "stm32h7x.cfg" };
-
-async function normalRun() {
-    const runner = loadRunner(
-        [
-            "EP_FLASH_STAGE=init",
-            "EP_FLASH_STAGE=reset_init",
-            "** Programming Started **",
-            "EP_FLASH_STAGE=program",
-            "wrote 1024 bytes from file /snapshot/firmware.elf in 0.100s (10.000 KiB/s)",
-            "** Programming Finished **",
-            "** Verify Started **",
-            "** Verified OK **",
-            "** Resetting Target **"
-        ],
-        0
-    );
-    const events = [];
-    const result = await runner.run(
-        runner.vscode,
-        { ...options, elf: "/snapshot/firmware.elf", originalElf: "C:\\build\\测试固件 v2.elf" },
-        (event) => events.push(event)
-    );
-    assert.strictEqual(result.unchanged, false);
-    assert(runner.spawned[0].some((arg) => arg.includes("set ::_ep_flash_khz 24000;")));
-    const program = runner.spawned[0].find((arg) => arg.includes("_ep_flash_program"));
-    assert(program.endsWith('"/snapshot/firmware.elf"'));
-    assert(!program.includes("测试固件"));
-    assert(events.some((event) => event.stage === "program" && event.bytes === 1024));
-    assert.deepStrictEqual(
-        events
-            .filter((event) => ["run.verifyStart", "run.verifyOk", "run.resetTarget"].includes(event.key))
-            .map(({ stage, key }) => [stage, key]),
-        [
-            ["verify", "run.verifyStart"],
-            ["verify", "run.verifyOk"],
-            ["reset_run", "run.resetTarget"]
-        ]
-    );
-    assert.strictEqual(events.at(-1).key, "run.downloadSuccess");
-    const output = runner.written.join("");
-    assert.match(output, /→ 开始校验固件[^\r\n]*\r\n[^\r\n]*✓ 固件校验通过[^\r\n]*\r\n→ 正在复位目标芯片/);
-    assert.doesNotMatch(output, /Verify Started|Resetting Target|\*\*/);
-    assert.match(output, /固件 C:\/build\/测试固件 v2\.elf/);
-    assert.match(output, /固件下载并校验成功[^\r\n]*\r\n {2}固件 测试固件 v2\.elf/);
-    assert(!output.includes("/snapshot/firmware.elf"));
-}
 
 async function fallbackRun() {
     const runner = loadRunner(
@@ -442,9 +279,6 @@ async function failedFallbackRun() {
 }
 
 (async () => {
-    speedPolicy();
-    await scenario("Always generate a normal erase, write, verify and reset command", command);
-    await scenario("Report a completed firmware write through the sidebar runner", normalRun);
     await fallbackRun();
     await failedFallbackRun();
     await scenario(

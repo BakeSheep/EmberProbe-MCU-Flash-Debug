@@ -3,6 +3,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { rejectsCode } = require("./helpers/assertions");
 const { AgentService } = require("../src/services/agentService");
 const { createFixture } = require("./helpers/service-fixture");
 (async () => {
@@ -45,11 +46,8 @@ const { createFixture } = require("./helpers/service-fixture");
         assert.deepStrictEqual(await agent.call("chip.read", { sections: ["runtime"] }), { pc: "0x1" });
         const capabilities = await agent.call("capabilities");
         assert.deepStrictEqual(capabilities.methods, ["config.get", "chip.read"]);
-        await assert.rejects(
-            () => agent.call("missing"),
-            (error) => error.code === "METHOD_NOT_FOUND"
-        );
-        await assert.rejects(agent.call("config.get", {}, { channel: "skill" }), { code: "AGENT_SKILLS_RETIRED" });
+        await rejectsCode(() => agent.call("missing"), "METHOD_NOT_FOUND");
+        await rejectsCode(agent.call("config.get", {}, { channel: "skill" }), "AGENT_SKILLS_RETIRED");
         assert.strictEqual(audit.at(-1).code, "AGENT_SKILLS_RETIRED");
         assert.deepStrictEqual(await agent.start(), { workspace: temp });
         assert.strictEqual(agent.isStarted(), true);
@@ -71,8 +69,8 @@ const { createFixture } = require("./helpers/service-fixture");
                 }
             }
         });
-        await assert.rejects(untrusted.call("write"), { code: "WORKSPACE_UNTRUSTED" });
-        await assert.rejects(untrusted.start(), { code: "WORKSPACE_UNTRUSTED" });
+        await rejectsCode(untrusted.call("write"), "WORKSPACE_UNTRUSTED");
+        await rejectsCode(untrusted.start(), "WORKSPACE_UNTRUSTED");
         assert.strictEqual(attemptedWrites, 0);
     });
 
@@ -82,8 +80,8 @@ const { createFixture } = require("./helpers/service-fixture");
             handlers: { "variables.read": () => reads++ }
         });
         closing.close();
-        await assert.rejects(closing.call("variables.read"), { code: "EXTENSION_SHUTTING_DOWN" });
-        await assert.rejects(closing.start(), { code: "EXTENSION_SHUTTING_DOWN" });
+        await rejectsCode(closing.call("variables.read"), "EXTENSION_SHUTTING_DOWN");
+        await rejectsCode(closing.start(), "EXTENSION_SHUTTING_DOWN");
         assert.strictEqual(reads, 0, "no handler runs after shutdown begins");
         assert.strictEqual(closing.isStarted(), false);
     });

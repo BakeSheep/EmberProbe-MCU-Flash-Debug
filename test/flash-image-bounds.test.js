@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -126,8 +127,7 @@ try {
         const error = diagnoseOpenOcdFailure([
             "EP_FLASH_BOUNDS_ERROR Image address 0x08010000 is outside the configured Flash banks"
         ]);
-        assert.strictEqual(error.code, "FLASH_IMAGE_OUT_OF_RANGE");
-        assert.strictEqual(error.retryable, false);
+        assertFields(error, { code: "FLASH_IMAGE_OUT_OF_RANGE", retryable: false });
         assert.strictEqual(
             parseLine("EP_FLASH_BOUNDS_ERROR Image address 0x08010000 is outside the configured Flash banks")?.stage,
             "error"
@@ -166,8 +166,7 @@ try {
         const names = readSectionNames(synthBuf, sections, header.shstrndx);
         const loadSec = sections[names.indexOf(".ep_load_0")];
         assert(loadSec, "materialized ELF contains .ep_load_0");
-        assert.strictEqual(loadSec.addr, flash);
-        assert.strictEqual(loadSec.size, 12);
+        assertFields(loadSec, { addr: flash, size: 12 });
         assert.deepStrictEqual(synthBuf.subarray(loadSec.offset, loadSec.offset + loadSec.size), payload);
         assert.strictEqual(elfLoadPlan(materialized).needsSegmentElf, false);
 
@@ -395,9 +394,7 @@ try {
             })
         );
         const rvPlan = elfLoadPlan(rvElf);
-        assert.strictEqual(rvPlan.needsSegmentElf, true);
-        assert.strictEqual(rvPlan.machine, EM_RISCV);
-        assert.strictEqual(rvPlan.flags, 0x11);
+        assertFields(rvPlan, { needsSegmentElf: true, machine: EM_RISCV, flags: 0x11 });
         assert.deepStrictEqual(imageRanges({ file: rvElf }, true), [[0x00000000, 0x00000008]]);
         const rvOut = path.join(directory, "ch32v-load.elf");
         writeSegmentElf(rvElf, rvOut, rvPlan);
