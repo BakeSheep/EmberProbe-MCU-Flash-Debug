@@ -126,6 +126,7 @@ class XrDapSamplingSession {
 
         this.samplingEnabled = false;
         this.stopped = false;
+        this._discardPending = false;
         this.connectionFailed = false;
         this.clockFallback = null;
         this.server = null;
@@ -337,6 +338,7 @@ class XrDapSamplingSession {
                     (info.features & CAP_WRITE) !== 0 && typeof this.native.writeStatic === "function";
                 this._compileSamplingPlan();
                 if (this.samplingEnabled && this._compiled) await this._startSamplingLocked();
+                if (this.stopped) return false;
                 this.handlers.onConnectionConfirmed?.();
                 return true;
             } catch (error) {
@@ -543,6 +545,7 @@ class XrDapSamplingSession {
         } catch (error) {
             const fallbackClockHz = this._subStartFallbackClock(error);
             if (!fallbackClockHz) throw error;
+            if (!this._canRestartSubscription(compiled)) return;
             const fromKhz = Math.round(this.clockHz / 1000);
             this.invalidateTarget();
             this._reconnecting = true;
@@ -550,6 +553,7 @@ class XrDapSamplingSession {
                 await this.native.connectSwd(this._handle, fallbackClockHz);
                 this.clockHz = fallbackClockHz;
                 await this._checkTargetIdentity(this._handle);
+                if (!this._canRestartSubscription(compiled)) return;
                 await startSampling();
             } finally {
                 this._reconnecting = false;
@@ -589,6 +593,7 @@ class XrDapSamplingSession {
         const subscription = this._subscription;
         if (this.stopped || !this.samplingEnabled || !subscription || !this._handle) return;
         const meta = await this.native.subPoll(this._handle, this._pollBuffer);
+        if (this._discardPending) return;
         const { hasData, persistentFailure } = this._emitPollResult(meta, subscription);
         const stoppedOnProbe = !meta.samplingOnProbe && meta.pendingFrames === 0 && meta.remainingBytes === 0;
         if (stoppedOnProbe) this._subscription = null;
@@ -693,10 +698,12 @@ class XrDapSamplingSession {
                 if (epoch === this.targetEpoch) outFrames.push({ t: this._sampleTime(hostTimestampUs(us)), samples });
             }
         };
-        const hasSequenceGap = frames.some((frame, index) => {
-            const previous = index > 0 ? frames[index - 1].tick : subscription.lastTick;
-            return previous !== null && hasMissingTick(plan.reads, previous, frame.tick);
-        });
+        const hasSequenceGap =
+            drops &&
+            frames.some((frame, index) => {
+                const previous = index > 0 ? frames[index - 1].tick : subscription.lastTick;
+                return previous !== null && hasMissingTick(plan.reads, previous, frame.tick);
+            });
         if (drops && !hasSequenceGap) {
             const t = frameTimestamps.length ? Number(frameTimestamps[0]) / 1000 : this.clock.now();
             this.handlers.onSampleGap?.(
@@ -860,12 +867,13 @@ class XrDapSamplingSession {
         }
     }
 
-    async _stopAndDrainLocked(discardPending = false) {
+    async _stopAndDrainLocked() {
         const subscription = this._subscription;
         if (!this._handle || !subscription) return;
         await this.native.subStop(this._handle);
-        for (let i = 0; !discardPending && i < MAX_DRAIN_ITERATIONS; i++) {
+        for (let i = 0; !this._discardPending && i < MAX_DRAIN_ITERATIONS; i++) {
             const meta = await this.native.subPoll(this._handle, this._pollBuffer);
+            if (this._discardPending) break;
             this._emitPollResult(meta, subscription);
             if (meta.pendingFrames === 0 && meta.remainingBytes === 0 && !meta.samplingOnProbe) break;
         }
@@ -1289,6 +1297,7 @@ class XrDapSamplingSession {
 
     async stop({ discardPending = false } = {}) {
         this.stopped = true;
+        this._discardPending ||= discardPending;
         this.samplingEnabled = false;
         if (this.recoveringReads) this._readRecovery = { ...this._readRecovery, state: "cancelled" };
         this._cancelPollTimer();
@@ -1296,7 +1305,7 @@ class XrDapSamplingSession {
         return this._enqueue(async () => {
             try {
                 if (this._subscription) {
-                    await this._stopAndDrainLocked(discardPending);
+                    await this._stopAndDrainLocked();
                 }
             } finally {
                 await this._closeHandle();
