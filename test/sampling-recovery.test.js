@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, rejectsCode } = require("./helpers/assertions");
 const { EventEmitter } = require("events");
 const { ManagedOpenOcdSession } = require("../src/liveWatch");
 const { run } = require("../src/samplingWorker");
@@ -87,9 +88,7 @@ async function main() {
             };
             const tick = session._sampleTick(true);
             assert.strictEqual(session.tcl.queue.length, 1);
-            const queuedRead = assert.rejects(session._acquireExclusive(clock.now() + 2500), {
-                code: "OPENOCD_RPC_TIMEOUT"
-            });
+            const queuedRead = rejectsCode(session._acquireExclusive(clock.now() + 2500), "OPENOCD_RPC_TIMEOUT");
             await clock.advance(2000);
             await tick;
             await queuedRead;
@@ -99,7 +98,7 @@ async function main() {
             assert.strictEqual(socket.destroyed, true);
             assert.strictEqual(session.tcl.queue.length, 0);
             assert.strictEqual(session.samplingEnabled, false);
-            await assert.rejects(session._acquireExclusive(), { code: "OPENOCD_RPC_TIMEOUT" });
+            await rejectsCode(session._acquireExclusive(), "OPENOCD_RPC_TIMEOUT");
             await clock.advance(300);
             exit.resolve(true);
             await clock.advance(0);
@@ -129,7 +128,7 @@ async function main() {
                 recovery.confirm(failure === "missing target" ? null : observed);
             };
             session._readingSamplingFrame = true;
-            const read = assert.rejects(session.tcl.send("read", "memory-read"), { code: "OPENOCD_RPC_TIMEOUT" });
+            const read = rejectsCode(session.tcl.send("read", "memory-read"), "OPENOCD_RPC_TIMEOUT");
             exit.resolve(failure !== "exit");
             await clock.advance(2000);
             await read;
@@ -168,7 +167,7 @@ async function main() {
                     session._startCompleted = true;
                 };
                 session._readingSamplingFrame = true;
-                const read = assert.rejects(session.tcl.send("read", "memory-read"), { code: "OPENOCD_RPC_TIMEOUT" });
+                const read = rejectsCode(session.tcl.send("read", "memory-read"), "OPENOCD_RPC_TIMEOUT");
                 exit.resolve(true);
                 await clock.advance(2000);
                 await read;
@@ -218,7 +217,7 @@ async function main() {
             session.tcl.detectNoEcho = async () => true;
             session._detectScatter = async () => {};
             session._readingSamplingFrame = true;
-            const read = assert.rejects(session.tcl.send("read", "memory-read"), { code: "OPENOCD_RPC_TIMEOUT" });
+            const read = rejectsCode(session.tcl.send("read", "memory-read"), "OPENOCD_RPC_TIMEOUT");
             exit.resolve(true);
             await clock.advance(2000);
             await read;
@@ -241,10 +240,7 @@ async function main() {
                 await clock.advance(20);
                 assert.strictEqual(children.length, 2);
                 assert.strictEqual(session.stopped, true);
-                assert.deepStrictEqual(
-                    disconnects.map((error) => error.code),
-                    ["OPENOCD_START_FAILED"]
-                );
+                assertColumn(disconnects, "code", ["OPENOCD_START_FAILED"]);
                 assert.deepStrictEqual(gaps, []);
                 continue;
             }
@@ -265,7 +261,7 @@ async function main() {
 
     await scenario("a foreground read timeout stops the session", async () => {
         const { session, clock, disconnects } = setup();
-        const read = assert.rejects(session.tcl.send("read", "memory-read"), { code: "OPENOCD_RPC_TIMEOUT" });
+        const read = rejectsCode(session.tcl.send("read", "memory-read"), "OPENOCD_RPC_TIMEOUT");
         await clock.advance(2000);
         await read;
         assert.strictEqual(session.stopped, true);
@@ -285,7 +281,7 @@ async function main() {
                 session.tcl.attach(fakeSocket());
             };
             session._readingSamplingFrame = true;
-            const read = assert.rejects(session.tcl.send("read", "memory-read"), { code: "OPENOCD_RPC_TIMEOUT" });
+            const read = rejectsCode(session.tcl.send("read", "memory-read"), "OPENOCD_RPC_TIMEOUT");
             exit.resolve(true);
             await clock.advance(2000);
             await read;
@@ -309,7 +305,7 @@ async function main() {
             if (Object.keys(options).length) assert.strictEqual(recovery.launchOptions(), session.options);
             else recovery.confirm({ uid: "000000000000000000000000" });
             session._readingSamplingFrame = true;
-            const read = assert.rejects(session.tcl.send("read", "memory-read"), { code: "OPENOCD_RPC_TIMEOUT" });
+            const read = rejectsCode(session.tcl.send("read", "memory-read"), "OPENOCD_RPC_TIMEOUT");
             await clock.advance(session.tcl.rpcTimeoutMs);
             await read;
             assert.strictEqual(session.stopped, true);
@@ -321,7 +317,7 @@ async function main() {
         const { session, clock, exit, gaps, disconnects } = setup();
         session.start = async () => assert.fail("an explicit stop cancels the restart");
         session._readingSamplingFrame = true;
-        const read = assert.rejects(session.tcl.send("read", "memory-read"), { code: "OPENOCD_RPC_TIMEOUT" });
+        const read = rejectsCode(session.tcl.send("read", "memory-read"), "OPENOCD_RPC_TIMEOUT");
         await clock.advance(2000);
         await read;
         const stopped = session.stop();

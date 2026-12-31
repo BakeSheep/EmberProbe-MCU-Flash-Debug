@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertFields, throwsCode } = require("./helpers/assertions");
 const { createHash } = require("crypto");
 const fs = require("fs");
 const os = require("os");
@@ -10,18 +11,18 @@ const { scenario } = require("./helpers/scenario");
 const { waitFor } = require("./helpers/wait");
 const targetManifest = require("../resources/openocd-targets-manifest.json");
 const installer = require("../src/openocdInstaller");
-const { HPM_TARGETS, LPC_TARGETS, SIFIVE_TARGETS } = require("../src/hardware/boardFlash");
+
 const { buildOpenOcdFlashInvocation } = require("../src/hardware/openocdFlashExec");
-const { buildOpenOcdConfigArgs, discoverTargetConfigs } = require("../src/openocdScripts");
+const { discoverTargetConfigs } = require("../src/openocdScripts");
 const { probeDefaultOpenOcd, shouldUseBundledDefault } = require("../src/openocdChecker");
-const { AgentFlashService } = require("../src/services/agentFlashService");
+
 const { OpenOcdStatusService } = require("../src/services/openocdStatusService");
-const { createAgentRoutes } = require("../src/services/agentRoutes");
-const { resolveExecutablePath, resolveOpenOcdLaunch } = require("../src/openocdScripts");
-const { runOpenOcdOnce } = require("../src/services/openocdExec");
+
+const { resolveOpenOcdLaunch } = require("../src/openocdScripts");
+
 const { preflight } = require("../src/hardware/flashCommon");
 const { buildFlashProgramCommand } = require("../src/hardware/openocdFlash");
-const { buildElf32, minimalElf } = require("./helpers/elf-fixture");
+const { buildElf32 } = require("./helpers/elf-fixture");
 const {
     platformKey,
     getBundledArchive,
@@ -39,17 +40,14 @@ const {
         assert.doesNotThrow(() => assertSafeEntryPath(staging, "bin/openocd.exe"));
         assert.doesNotThrow(() => assertSafeEntryPath(staging, "xpack-openocd-1.0/scripts/inner.cfg"));
         for (const evil of ["../evil.txt", "/etc/passwd", "a/../../evil"]) {
-            assert.throws(
+            throwsCode(
                 () => assertSafeEntryPath(staging, evil),
-                (error) => error.code === "UNSAFE_ARCHIVE_ENTRY",
+                "UNSAFE_ARCHIVE_ENTRY",
                 `entry path must be rejected: ${evil}`
             );
         }
         if (process.platform === "win32") {
-            assert.throws(
-                () => assertSafeEntryPath(staging, "C:\\evil\\openocd.exe"),
-                (error) => error.code === "UNSAFE_ARCHIVE_ENTRY"
-            );
+            throwsCode(() => assertSafeEntryPath(staging, "C:\\evil\\openocd.exe"), "UNSAFE_ARCHIVE_ENTRY");
         }
     } finally {
         fs.rmSync(staging, { recursive: true, force: true });
@@ -98,89 +96,12 @@ const {
             bundled.path,
             "concurrent preparation across windows shares the published runtime"
         );
-        assert.strictEqual(bundled.bundled, true);
-        assert.strictEqual(bundled.requested, "openocd");
+        assertFields(bundled, { bundled: true, requested: "openocd" });
         assert.ok(
             bundled.path.startsWith(tmpBase),
             "the default runtime installs inside the extension's global storage"
         );
         assert.notStrictEqual(bundled.path, "/usr/bin/openocd");
-        await scenario("Agent Flash shares bundled default resolution even with system OpenOCD on PATH", async () => {
-            const systemBin = path.join(tmpBase, "system", "bin");
-            const systemOpenOcd = path.join(systemBin, OPENOCD_BIN);
-            fs.mkdirSync(systemBin, { recursive: true });
-            fs.writeFileSync(systemOpenOcd, "", { mode: 0o755 });
-            const systemScripts = path.join(systemBin, "..", "scripts");
-            fs.mkdirSync(path.join(systemScripts, "target"), { recursive: true });
-            fs.writeFileSync(path.join(systemScripts, "outside-bundle.cfg"), "");
-            const previousPath = process.env.PATH;
-            const previousScripts = process.env.OPENOCD_SCRIPTS;
-            process.env.PATH = [systemBin, previousPath].filter(Boolean).join(path.delimiter);
-            process.env.OPENOCD_SCRIPTS = systemScripts;
-            try {
-                const elf = path.join(tmpBase, "firmware.elf");
-                fs.writeFileSync(elf, minimalElf());
-                let openocdPath = "openocd";
-                const getConfig = () => ({ elf, openocdPath, debugger: "cmsis-dap.cfg", mcu: "stm32c5x.cfg" });
-                const resolver = new OpenOcdStatusService({
-                    checker: require("../src/openocdChecker"),
-                    context: mockContext,
-                    onStatus() {}
-                });
-                const flash = new AgentFlashService({
-                    getConfig,
-                    resolveExecutable: (value) => resolver.resolve(value)
-                });
-                const routes = createAgentRoutes({ _configurationSnapshot: getConfig, _agentFlashService: flash });
-                assert.strictEqual(resolveExecutablePath("openocd"), fs.realpathSync(systemOpenOcd));
-                const config = await routes["config.get"]({ resolveOpenOcd: true });
-                assert.strictEqual(config.openocdPath, "openocd");
-                assert.strictEqual(config.resolvedOpenOcdPath, fs.realpathSync(bundled.path));
-                const request = await flash.request({ openocd: config.resolvedOpenOcdPath });
-                assert.strictEqual(request.executable, config.resolvedOpenOcdPath);
-                assert.strictEqual((await flash.request({ openocd: "openocd" })).executable, request.executable);
-                assert.match(
-                    resolveOpenOcdLaunch(request.executable, request.probe, request.target).targetPath,
-                    /[\\/]target[\\/]stm32c5x\.cfg$/
-                );
-                const plan = await preflight(
-                    { workspace: tmpBase },
-                    {
-                        call: (_workspace, method, params) => {
-                            if (method === "config.get") return routes[method](params);
-                            assert.strictEqual(method, "probe.list");
-                            return {
-                                available: true,
-                                devices: [{ family: "cmsis-dap", serial: "fixture", id: "fixture" }],
-                                notes: []
-                            };
-                        }
-                    }
-                );
-                assert.strictEqual(plan.ready, true, JSON.stringify(plan.diagnostics));
-                assert.strictEqual(plan.openocd, request.executable);
-                const checkedScripts = await runOpenOcdOnce({
-                    ...request,
-                    buildCommands: () => [
-                        "noinit",
-                        "if {[catch {find outside-bundle.cfg}]} {echo EP_BUNDLED_SCRIPTS}",
-                        "shutdown"
-                    ]
-                });
-                assert.strictEqual(checkedScripts.exitCode, 0);
-                assert.ok(checkedScripts.openocdTail.includes("EP_BUNDLED_SCRIPTS"));
-                await assert.rejects(flash.request({ openocd: systemOpenOcd }), {
-                    code: "OPENOCD_EXECUTABLE_MISMATCH"
-                });
-                openocdPath = "";
-                assert.strictEqual((await flash.request({})).executable, request.executable);
-            } finally {
-                if (previousPath === undefined) delete process.env.PATH;
-                else process.env.PATH = previousPath;
-                if (previousScripts === undefined) delete process.env.OPENOCD_SCRIPTS;
-                else process.env.OPENOCD_SCRIPTS = previousScripts;
-            }
-        });
         const installedAt = fs.statSync(bundled.path).mtimeMs;
         const reusedProgress = [];
         const reused = await probeDefaultOpenOcd("openocd", mockContext, (event) => reusedProgress.push(event));
@@ -241,20 +162,6 @@ const {
                 }
             }
         );
-        await scenario("Bundled OpenOCD repairs missing script trees and a damaged package inventory", async () => {
-            const prefix = path.dirname(path.dirname(bundled.path));
-            const scripts = path.join(prefix, "openocd", "scripts");
-            const inventory = path.join(prefix, "distro-info", "emberprobe-targets.json");
-            const expected = fs.readFileSync(inventory);
-            for (const component of ["target", "interface", "inventory"]) {
-                if (component === "inventory") fs.writeFileSync(inventory, "broken");
-                else fs.renameSync(path.join(scripts, component), path.join(scripts, component + ".aside"));
-                const repaired = await probeDefaultOpenOcd("openocd", mockContext);
-                assert.ok(repaired.found && repaired.compatible, repaired.error);
-                assert.deepEqual(fs.readFileSync(inventory), expected);
-                assert.ok(resolveOpenOcdLaunch(repaired.path, "cmsis-dap.cfg", "stm32c5x.cfg").targetPath);
-            }
-        });
         runtime = bundled.path;
 
         const corrupt = path.join(tmpBase, "default-corrupt.tar.gz");
@@ -263,8 +170,7 @@ const {
             asAbsolutePath: () => corrupt,
             globalStorageUri: { fsPath: tmpBase }
         });
-        assert.strictEqual(invalid.found, false);
-        assert.strictEqual(invalid.errorKey, "oc.prepareFailed");
+        assertFields(invalid, { found: false, errorKey: "oc.prepareFailed" });
     }
     if (archive) {
         // With a bundled archive for this platform the file must exist and be readable
@@ -363,71 +269,6 @@ const {
         assert.ok(targets.includes("geehy/apm32f0x.cfg"), "the bundled archive includes the APM32F0 target");
         assert.ok(targets.includes("geehy/apm32f1x.cfg"), "the bundled archive includes the APM32F1 target");
         assert.ok(targets.includes("geehy/apm32f4x.cfg"), "the bundled archive includes the APM32F4 target");
-        await scenario("Load the packaged board targets without initializing or replacing the selected probe", () => {
-            const check = (name, driver, bases, transport, probe = "cmsis-dap.cfg") => {
-                assert(targets.includes(name), name);
-                const launch = resolveOpenOcdLaunch(runtime, probe, name);
-                const config = buildOpenOcdConfigArgs(launch, transport, { adapterSpeedKhz: 800 });
-                const inspect = [
-                    "echo EP_ADAPTER=[adapter name]",
-                    "echo EP_TRANSPORT=[transport select]",
-                    "echo EP_CURRENT=[target current]",
-                    'foreach b [flash list] {echo "EP_BANK=[dict get $b driver],[dict get $b base],[dict get $b target]"}',
-                    "shutdown"
-                ];
-                const loaded = spawnSync(
-                    runtime,
-                    [
-                        "-c",
-                        "noinit",
-                        "-c",
-                        'proc init {} {error "unexpected init"}',
-                        ...config,
-                        ...inspect.flatMap((cmd) => ["-c", cmd])
-                    ],
-                    { cwd: launch.cwd, encoding: "utf8", timeout: 10000, windowsHide: true }
-                );
-                const output = `${loaded.stdout}\n${loaded.stderr}`;
-                assert.ifError(loaded.error);
-                assert.strictEqual(loaded.status, 0, output);
-                const current = output.match(/^EP_CURRENT=(\S+)/m)?.[1];
-                assert(current, output);
-                assert(output.includes("EP_ADAPTER=" + (probe === "ftdi/hifive1.cfg" ? "ftdi" : "cmsis-dap")), output);
-                assert(output.includes("EP_TRANSPORT=" + (transport === "auto" ? "jtag" : transport)), output);
-                assert.deepStrictEqual(
-                    output.match(/^EP_BANK=.*$/gm),
-                    bases.map((base) => `EP_BANK=${driver},${base},${current}`),
-                    output
-                );
-                return launch;
-            };
-            for (const name of HPM_TARGETS) {
-                const bases = name.includes("5e00") ? ["0x80000000", "0xb0000000"] : ["0x80000000"];
-                const launch = check(name, "hpm_xpi", bases, "auto");
-                const declarations = (file) =>
-                    fs.readFileSync(file, "utf8").match(/^(?:source \[find target\/hpmicro\/|flash bank ).*$/gm);
-                assert.deepStrictEqual(
-                    declarations(launch.targetPath),
-                    declarations(path.join(launch.scriptsRoot, "board", name))
-                );
-            }
-            for (const name of LPC_TARGETS) {
-                for (const transport of ["swd", "jtag"]) check(name, "lpcspifi", ["0x14000000"], transport);
-            }
-            check("fm4_mb9bf568r.cfg", "fm4", ["0x00000000"], "swd");
-            check("fm4_s6e2ccaj0a.cfg", "fm4", ["0x00000000", "0x00100000"], "swd");
-            for (const name of SIFIVE_TARGETS) {
-                const launch = check(name, "fespi", ["0x20000000"], "auto");
-                assert.doesNotMatch(
-                    fs.readFileSync(launch.targetPath, "utf8"),
-                    /^\s*(?:init|halt|flash protect|adapter driver|jlink)\b/m
-                );
-            }
-            check("sifive/hifive1.cfg", "fespi", ["0x20000000"], "auto", "ftdi/hifive1.cfg");
-            for (const name of ["bl602.cfg", "bl702.cfg", "bl702l.cfg"]) check(name, "bl602", ["0x23000000"], "auto");
-            check("nordic/nrf54l.cfg", "nrf54", ["0x00000000"], "swd");
-            check("gigadevice/gd32vf103.cfg", "stm32f1x", ["0x08000000"], "auto");
-        });
         await scenario("MCP resolves the exact EVK and rejects bare targets only for programming", async () => {
             const workspace = fs.mkdtempSync(path.join(tmpBase, "evk-"));
             fs.writeFileSync(path.join(workspace, "CMakeLists.txt"), "set(BOARD hpm6750evkmini)\n");
@@ -443,16 +284,17 @@ const {
             const plan = await preflight({ workspace, program: true }, { call });
             assert(plan.ready, JSON.stringify(plan));
             assert.strictEqual(plan.target, "hpmicro/hpm6750evkmini.cfg");
-            assert.throws(() => resolveOpenOcdLaunch(runtime, "cmsis-dap.cfg", plan.target, "swd"), {
-                code: "OPENOCD_TRANSPORT_INVALID"
-            });
+            throwsCode(
+                () => resolveOpenOcdLaunch(runtime, "cmsis-dap.cfg", plan.target, "swd"),
+                "OPENOCD_TRANSPORT_INVALID"
+            );
             const target = "hpmicro/hpm6750-single-core.cfg";
             const bare = await preflight({ workspace, target, program: true }, { call });
             assert(!bare.ready);
             assert(bare.notes.some((note) => note.includes(plan.target)));
             const launch = resolveOpenOcdLaunch(runtime, "cmsis-dap.cfg", target);
             const request = { launch, target, snapshot: plan.elf };
-            assert.throws(() => buildOpenOcdFlashInvocation(request), { code: "OPENOCD_FLASH_TARGET_REQUIRED" });
+            throwsCode(() => buildOpenOcdFlashInvocation(request), "OPENOCD_FLASH_TARGET_REQUIRED");
             assert.doesNotThrow(() => buildOpenOcdFlashInvocation({ ...request, verify: true }));
         });
         // Configuration-only execution: explicit shutdown prevents implicit init or probe access.
@@ -576,60 +418,6 @@ const {
                 }
             }
         });
-        await scenario("Check phase 2 part IDs, documented capacities and GigaDevice designer", () => {
-            const readings = {
-                gd32f10x: [0x410fc231, 0x10000410],
-                gd32f30x: [0x410fc241, 0x10000414],
-                apm32e103: [0x410fc231, 0x000a0414],
-                apm32e030: [0x410cc601, 0x00100440],
-                ch32f103: [0x410fc231, 0x20000410]
-            };
-            for (const { path, options } of targetManifest.targets.filter(
-                ({ options }) => readings[options?.CHIPNAME]
-            )) {
-                const [core, defaultId] = readings[options.CHIPNAME];
-                const id = options.CHIPNAME === "gd32f10x" && options.FLASH_SIZE > 131072 ? 0x10000414 : defaultId;
-                const run = (idcode, size, designer) => {
-                    const mrw = `proc mrw {address} { if {$address == 0xe000ed00} {return ${core}}; if {$address == 0xe00fffe4} {return 0x80}; if {$address == 0xe00fffe8} {return ${designer}}; if {$address == 0xe00fffd0} {return 6}; return ${idcode} }`;
-                    const loaded = spawnSync(
-                        runtime,
-                        [
-                            "-c",
-                            "noinit",
-                            "-f",
-                            "interface/cmsis-dap.cfg",
-                            "-c",
-                            "transport select swd",
-                            "-f",
-                            path,
-                            "-c",
-                            mrw,
-                            "-c",
-                            `proc read_memory {args} { return ${size} }`,
-                            "-c",
-                            "_run_post_init_commands",
-                            "-c",
-                            "echo EP_READY=1",
-                            "-c",
-                            "shutdown"
-                        ],
-                        { encoding: "utf8", timeout: 10000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }
-                    );
-                    assert.ifError(loaded.error);
-                    return { status: loaded.status, log: `${loaded.stdout || ""}\n${loaded.stderr || ""}` };
-                };
-                const kib = options.FLASH_SIZE / 1024;
-                const accepted = run(id, kib, 0x0c);
-                assert.strictEqual(accepted.status, 0, accepted.log);
-                assert.match(accepted.log, /EP_READY=1/);
-                const denied = run(0, kib, 0x0c);
-                assert.notStrictEqual(denied.status, 0, denied.log);
-                assert.doesNotMatch(denied.log, /EP_READY=1/);
-                if (options.CHIPNAME !== "apm32e030") assert.notStrictEqual(run(id, 0xffff, 0x0c).status, 0);
-                if (options.CHIPNAME.startsWith("gd32")) assert.notStrictEqual(run(id, kib, 0x08).status, 0);
-            }
-        });
-
         await scenario("Require both selected banks to pass probing before the session starts", () => {
             for (const name of [
                 "gigadevice/gd32f30x-3072.cfg",

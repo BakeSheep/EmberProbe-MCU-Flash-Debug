@@ -565,6 +565,8 @@ class XrDapSamplingSession {
             plan: compiled,
             delivery,
             lastTick: null,
+            lastRateProbeUs: null,
+            lastRateDeliveryMs: this._nowMs(),
             lastT: null,
             lastProbeUs: null,
             fallbackOffsetUs: null,
@@ -709,15 +711,29 @@ class XrDapSamplingSession {
             const samples = decodeSubscriptionValues(frame, plan.reads);
             let reads = 0;
             let failed = 0;
+            let bytes = 10;
             for (const [index, read] of frame.values.entries()) {
                 if (read) {
                     reads++;
                     frameBytes += plan.items[index].size;
+                    bytes += plan.items[index].size;
                     if (read.failed) failed++;
                 }
             }
-            graphFrames += Number(samples.some((sample) => sample.graph && !sample.failed));
-            sidebarFrames += Number(samples.some((sample) => sample.sidebar && !sample.failed));
+            const graphFrame = Number(samples.some((sample) => sample.graph && !sample.failed));
+            const sidebarFrame = Number(samples.some((sample) => sample.sidebar && !sample.failed));
+            graphFrames += graphFrame;
+            sidebarFrames += sidebarFrame;
+            if (!plan.hostItems.length) {
+                // Measure acquired frames on the probe clock, not on bursty USB delivery.
+                // A clock reset starts a fresh window rather than mixing unrelated epochs.
+                const now = Number(frame.probeUs) / 1000;
+                if (subscription.lastRateProbeUs === null || frame.probeUs < subscription.lastRateProbeUs) {
+                    this._rateWindow = { startedAt: now, frames: 0, graphFrames: 0, sidebarFrames: 0, bytes: 0 };
+                    this._frameHz = this._graphHz = this._sidebarHz = this._bytesPerSecond = 0;
+                } else this._updateThroughput(bytes, 1, graphFrame, sidebarFrame, now);
+                subscription.lastRateProbeUs = frame.probeUs;
+            }
             this._failedReads += failed;
             persistentFailure = this._trackReadFailures(Number(frame.probeUs) / 1000, failed > 0 && failed === reads);
 
@@ -742,7 +758,16 @@ class XrDapSamplingSession {
             if (samples.length) outFrames.push({ t, samples });
         }
         if (!meta.pendingFrames && !meta.remainingBytes) mergeHostFrames();
-        this._updateThroughput(frameBytes, frames.length, graphFrames, sidebarFrames);
+        if (plan.hostItems.length) this._updateThroughput(frameBytes, frames.length, graphFrames, sidebarFrames);
+        else if (frames.length) subscription.lastRateDeliveryMs = this._nowMs();
+        else if (
+            this._nowMs() - subscription.lastRateDeliveryMs >=
+            Math.max(1000, plan.graphPeriodMs * 2, (plan.periodUs / 1000) * 2)
+        ) {
+            // A stalled stream must not report the last healthy acquisition rate forever.
+            subscription.lastRateProbeUs = null;
+            this._frameHz = this._graphHz = this._sidebarHz = this._bytesPerSecond = 0;
+        }
         this._deliverFrames(outFrames, plan, delivery);
         return { hasData: graphFrames > 0 || sidebarFrames > 0, persistentFailure };
     }
@@ -817,8 +842,7 @@ class XrDapSamplingSession {
         return probeMs - this._allReadsFailedSinceMs >= READ_FAILURE_WINDOW_MS;
     }
 
-    _updateThroughput(frameBytes, frames, graphFrames, sidebarFrames) {
-        const now = this._nowMs();
+    _updateThroughput(frameBytes, frames, graphFrames, sidebarFrames, now = this._nowMs()) {
         const window = this._rateWindow;
         window.frames += frames;
         window.bytes += frameBytes;

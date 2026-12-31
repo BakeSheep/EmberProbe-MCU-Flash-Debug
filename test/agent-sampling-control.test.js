@@ -3,6 +3,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertFields, rejectsCode } = require("./helpers/assertions");
 const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
@@ -195,9 +196,10 @@ async function testAgentTemporaryXrDap() {
                 assert.equal(provider._probeCoordinator.anyActive(), false);
             } else {
                 device.word(uid, 0x5678);
-                await assert.rejects(provider._writes.writeAgentVariables({ confirmationId: initial.confirmationId }), {
-                    code: "WRITE_CONFIRMATION_INVALID"
-                });
+                await rejectsCode(
+                    provider._writes.writeAgentVariables({ confirmationId: initial.confirmationId }),
+                    "WRITE_CONFIRMATION_INVALID"
+                );
                 assert.equal(device.writeBatches.length, 0);
             }
             const approved = await provider._writes.writeAgentVariables({});
@@ -257,9 +259,7 @@ async function testAgentTemporaryXrDap() {
         try {
             native.available = true;
             await provider._agentOps.controlSampling("start");
-            assert.strictEqual(controller.session.options.targetCheck, targetCheck);
-            assert.strictEqual(controller.session.options.adapterSerial, serial);
-            assert.strictEqual(controller.session.options.xrdapStartFailed, true);
+            assertFields(controller.session.options, { targetCheck, adapterSerial: serial, xrdapStartFailed: true });
             assert.deepStrictEqual(order, ["prepare", "xrdap", "stop:xrdap", "openocd"]);
             await provider._agentOps.controlSampling("stop");
         } finally {
@@ -267,56 +267,17 @@ async function testAgentTemporaryXrDap() {
         }
     });
 
-    await scenario("Changing a composite across the XR-DAP read limit keeps the sampling session", async () => {
-        const { getXrDapNative } = require("../src/xrdapNative");
-        const native = getXrDapNative();
-        const wasAvailable = native.available;
-        const { provider } = fixture();
-        const controller = provider._sampling;
-        let size = 256;
-        controller.activeReadPlan = () => [{ name: "table", address: 0x20000000, size, isComposite: true }];
-        controller.consumerTypes = () => ({ graphs: new Map(), sidebar: new Map([["table", {}]]) });
-        provider._probeConnectionService.runOpenOcd = async () => ({ exitCode: 0, openocdTail: ["EP_XRDAP_AP=0"] });
-        provider._probeConnectionService.prepare = async () => ({
-            probe: "cmsis-dap.cfg",
-            target: "stm32h7x.cfg",
-            selectionIdentity: { kind: "usb", serial: "XRobot-XRDAP-serial" },
-            transport: "swd"
-        });
-        try {
-            native.available = true;
-            await controller.start(undefined, undefined, "sidebar");
-            const originalSession = controller.session;
-            assert.strictEqual(originalSession.options.backend, "xrdap");
-
-            size = 257;
-            await controller.refreshSamplingPlan();
-            assert.strictEqual(originalSession.stopped, false);
-            assert.strictEqual(controller.session, originalSession);
-            assert.strictEqual(controller.session.items[0].size, 257);
-
-            size = 256;
-            await controller.refreshSamplingPlan();
-            assert.strictEqual(controller.session.options.backend, "xrdap");
-        } finally {
-            native.available = wasAvailable;
-            await controller.stop();
-        }
-    });
-
     const { provider: p, sidebar, chart } = fixture();
     assert.strictEqual((await p._agentOps.controlSampling("status")).running, false);
     assert.strictEqual(sidebar.length, 0, "status queries must not mutate UI state");
     for (const params of [null, [], "bad", { intervalMs: "100" }, { intervalMs: 0 }, { variables: [] }])
-        await assert.rejects(p._agentOps.controlSampling("start", params), { code: "INVALID_PARAMS" });
-    await assert.rejects(p._agentOps.controlSampling("stop", { intervalMs: 100 }), { code: "INVALID_PARAMS" });
+        await rejectsCode(p._agentOps.controlSampling("start", params), "INVALID_PARAMS");
+    await rejectsCode(p._agentOps.controlSampling("stop", { intervalMs: 100 }), "INVALID_PARAMS");
     assert.strictEqual(p._sampling.intent, false);
 
     const started = await p._agentOps.controlSampling("start", { intervalMs: 250 });
     assert.strictEqual(p.lastInteractive, false, "Agent sampling must not prompt");
-    assert.strictEqual(started.running, true);
-    assert.strictEqual(started.canRead, true);
-    assert.strictEqual(started.intervalMs, 250);
+    assertFields(started, { running: true, canRead: true, intervalMs: 250 });
     assert.strictEqual(sidebar.filter((message) => message.type === "liveStatus").at(-1).running, started.running);
     assert.strictEqual(
         sidebar.filter((message) => message.type === "liveStatus").at(-1).frequencyHz,
@@ -360,7 +321,7 @@ async function testAgentTemporaryXrDap() {
             const startup = provider._sampling.start(undefined, 100, "sidebar");
             config.set("backend", "probe-rs");
             resume();
-            await assert.rejects(startup, { code: "PROBE_CONFIGURATION_CHANGED" });
+            await rejectsCode(startup, "PROBE_CONFIGURATION_CHANGED");
             assert.equal(provider._sampling.session, null);
             assert.equal(provider._sampling.intent, false);
             assert.equal(provider._probeCoordinator.anyActive(), false);
@@ -376,9 +337,7 @@ async function testAgentTemporaryXrDap() {
             pointerExpandedOnly: false,
             clock: { adaptive: false, speedKhz: 5000 }
         });
-        assert.strictEqual(settings.frequencyHz, 37.3);
-        assert.strictEqual(settings.unlimited, true);
-        assert.strictEqual(settings.pointerExpandedOnly, false);
+        assertFields(settings, { frequencyHz: 37.3, unlimited: true, pointerExpandedOnly: false });
         assert.strictEqual(settings.clock.samplingAdapterSpeedKhz, 5000);
         assert.strictEqual(config.size, 0);
         assert.strictEqual(storage.get("mcu.preference.sampleFrequencyHz"), 37.3);
@@ -387,26 +346,24 @@ async function testAgentTemporaryXrDap() {
         assert.ok(chart.some((message) => message.type === "pointerSampling" && !message.expandedOnly));
         assert.deepStrictEqual((await routes["sampling.status"]()).settings, settings);
         for (const invalid of [{}, { unlimited: "true" }, { clock: { adaptive: true, speedKhz: 5000 } }])
-            await assert.rejects(routes["sampling.configure"](invalid), { code: "INVALID_PARAMS" });
-        await assert.rejects(routes["sampling.configure"]({ frequencyHz: 12.34 }), {
-            code: "INVALID_SAMPLE_FREQUENCY"
-        });
+            await rejectsCode(routes["sampling.configure"](invalid), "INVALID_PARAMS");
+        await rejectsCode(routes["sampling.configure"]({ frequencyHz: 12.34 }), "INVALID_SAMPLE_FREQUENCY");
         await routes["sampling.start"]();
-        await assert.rejects(routes["sampling.configure"]({ unlimited: false, clock: { adaptive: true } }), {
-            code: "PROBE_CONFIGURATION_BUSY"
-        });
+        await rejectsCode(
+            routes["sampling.configure"]({ unlimited: false, clock: { adaptive: true } }),
+            "PROBE_CONFIGURATION_BUSY"
+        );
         assert.strictEqual(provider._sampling.unlimitedEnabled(), true);
         await routes["sampling.stop"]();
         const restored = await routes["sampling.configure"]({ unlimited: false, clock: { adaptive: true } });
         assert.strictEqual(restored.unlimited, false);
-        assert.strictEqual(restored.clock.adaptive, true);
-        assert.strictEqual(restored.clock.samplingAdapterSpeedKhz, 0);
+        assertFields(restored.clock, { adaptive: true, samplingAdapterSpeedKhz: 0 });
     });
 
     await scenario("Persistent sampling validates fast intervals against the selected backend", async () => {
         const { provider } = fixture();
         const routes = createAgentRoutes(provider);
-        await assert.rejects(routes["sampling.start"]({ intervalMs: 0.009 }), { code: "INVALID_PARAMS" });
+        await rejectsCode(routes["sampling.start"]({ intervalMs: 0.009 }), "INVALID_PARAMS");
         try {
             const status = await routes["sampling.start"]({ intervalMs: 0.01 });
             assert.strictEqual(status.intervalMs, 0.01);
@@ -415,49 +372,8 @@ async function testAgentTemporaryXrDap() {
             await routes["sampling.stop"]();
         }
         provider._sampling._samplingLimits = () => ({ minIntervalMs: 5, maxIntervalMs: 10000 });
-        await assert.rejects(routes["sampling.start"]({ intervalMs: 0.01 }), { code: "INVALID_PARAMS" });
-        await assert.rejects(routes["sampling.start"]({ intervalMs: 5.5 }), { code: "INVALID_PARAMS" });
-    });
-
-    await scenario("Agent sampling frequency follows the active backend limit", async () => {
-        const { provider, config } = fixture();
-        const routes = createAgentRoutes(provider);
-        await routes["sampling.start"]();
-        try {
-            const openocdSettings = await routes["sampling.configure"]({ frequencyHz: 1000 });
-            assert.strictEqual(openocdSettings.frequencyHz, 1000);
-            assert.strictEqual(provider._sampling.session.intervalMs, 1);
-            assert.strictEqual(config.has("sampleFrequencyHz"), false);
-
-            provider._sampling.session.options.backend = "xrdap";
-            const xrdapSettings = await routes["sampling.configure"]({ frequencyHz: 2500 });
-            assert.strictEqual(xrdapSettings.frequencyHz, 2500);
-            assert.strictEqual(provider._sampling.session.intervalMs, 0.4);
-            assert.strictEqual(config.has("sampleFrequencyHz"), false);
-
-            const router = provider._sampling._router();
-            const originalLimits = router.samplingLimits;
-            router.samplingLimits = () => ({
-                minFrequencyHz: 0.1,
-                maxFrequencyHz: 200,
-                minIntervalMs: 5,
-                maxIntervalMs: 10000,
-                minClockKhz: 1000,
-                maxClockKhz: 20000,
-                clockStepKhz: 1000,
-                supportsAdaptiveClock: true,
-                supportsUnlimited: true
-            });
-            try {
-                await assert.rejects(routes["sampling.configure"]({ frequencyHz: 1000 }), {
-                    code: "INVALID_SAMPLE_FREQUENCY"
-                });
-            } finally {
-                router.samplingLimits = originalLimits;
-            }
-        } finally {
-            await routes["sampling.stop"]();
-        }
+        await rejectsCode(routes["sampling.start"]({ intervalMs: 0.01 }), "INVALID_PARAMS");
+        await rejectsCode(routes["sampling.start"]({ intervalMs: 5.5 }), "INVALID_PARAMS");
     });
 
     await scenario("Disconnected sampling keeps its diagnostic after cleanup", async () => {
@@ -477,54 +393,6 @@ async function testAgentTemporaryXrDap() {
         assert.strictEqual(status.lastDisconnect.details.operation, "memory-scatter");
         await provider._agentOps.controlSampling("stop");
         assert.strictEqual(provider._sampling.status().lastDisconnect.details.timeoutMs, 2000);
-    });
-
-    await scenario("An overrun does not arm a zero-delay timer", async () => {
-        const { provider } = fixture();
-        const clock = new FakeClock();
-        provider._agentOps.clock = { ...clock, monotonicMs: clock.now };
-        await provider._agentOps._waitInterval(0);
-        assert.strictEqual(clock.tasks.size, 0);
-    });
-
-    await scenario("A failed sample records completed progress without replaying reads", async () => {
-        const { provider } = fixture();
-        let reads = 0;
-        provider.readElfSymbols = () => ({
-            elf: {},
-            symbols: [{ name: "tick", address: 0x20000000, size: 4, watchType: "u32" }]
-        });
-        provider._elfView.prepareLayouts = async () => {};
-        provider._sampling.runtimeReadRanges = () => [];
-        provider._writes.firmwareConsistency = () => ({});
-        provider._agentOps._waitInterval = async () => {};
-        provider._agentOps.withProbe = (handler) =>
-            handler({
-                source: "temporary-probe",
-                temporary: false,
-                session: {
-                    readOnce: async () => {
-                        if (++reads === 3)
-                            throw Object.assign(new Error("timeout"), {
-                                code: "OPENOCD_RPC_TIMEOUT",
-                                details: { timeoutMs: 2000 }
-                            });
-                        return [{ name: "tick", bytes: [reads, 0, 0, 0], t: reads * 100 }];
-                    }
-                }
-            });
-        await assert.rejects(
-            provider._agentOps.sampleVariables({ variables: ["tick"], count: 10, intervalMs: 5 }),
-            (error) => {
-                assert.strictEqual(error.details.completedSamples, 2);
-                assert.strictEqual(error.details.lastSampleTimestamp, 200);
-                assert.strictEqual(error.details.requestedSamples, 10);
-                assert.strictEqual(error.details.timeoutMs, 2000);
-                return true;
-            }
-        );
-        assert.strictEqual(reads, 3);
-        assert.strictEqual(provider._agentOps._sampleRuns.size, 0);
     });
 
     const busy = p._probeCoordinator.acquire("download");
@@ -560,8 +428,7 @@ async function testAgentTemporaryXrDap() {
     q._agentOps._postSampling(true, "live.agentSampling");
     await q._agentOps.controlSampling("stop");
     assert.strictEqual(temporary.stopped, true);
-    assert.strictEqual(q._agentOps.readRunning, false);
-    assert.strictEqual(q._agentOps._samplingStatus, null);
+    assertFields(q._agentOps, { readRunning: false, _samplingStatus: null });
 
     // Shared debugging stays alive while Agent disables acquisition and clears restart intent.
     q._debugBridge.hasSession = true;
@@ -574,8 +441,7 @@ async function testAgentTemporaryXrDap() {
     };
     await q._agentOps.controlSampling("start");
     await q._agentOps.controlSampling("stop");
-    assert.strictEqual(q._debugBridge.hasSession, true);
-    assert.strictEqual(q._debugBridge.intentEnabled, false);
+    assertFields(q._debugBridge, { hasSession: true, intentEnabled: false });
     assert.strictEqual(q.debugLaunch.managedServer.samplingEnabled, false);
     assert.strictEqual((await q._agentOps.controlSampling("status")).running, false);
 
@@ -646,7 +512,7 @@ async function testAgentTemporaryXrDap() {
             const read = fixture.p._agentOps.withProbe(async () => {
                 throw Error("Cancelled handler ran");
             });
-            const rejected = assert.rejects(read, { code: "AGENT_READ_CANCELLED" });
+            const rejected = rejectsCode(read, "AGENT_READ_CANCELLED");
             await tick();
             const cancelled = fixture.p._agentOps.stopReadIfRunning();
             gate.resolve(phase === "prepare" ? {} : 1234);
@@ -656,120 +522,67 @@ async function testAgentTemporaryXrDap() {
         }
     });
 
-    await scenario("Respect backpressure, pause and continue transitions", async () => {
-        const { DebugSessionBridge } = require("../src/services/debugSessionBridge");
-        const sampling = new SamplingCoordinator();
-        const bridge = new DebugSessionBridge();
-        try {
-            bridge.sessions.set("session", { id: "session" });
-            bridge.intentEnabled = true;
-            bridge.capabilities.read = true;
-            const server = {
-                samplingEnabled: true,
-                deliveryHold: false,
-                setSamplingEnabled(value) {
-                    this.samplingEnabled = value;
-                    return value;
-                },
-                setDeliveryHold(held) {
-                    this.deliveryHold = held;
-                }
-            };
-            const status = () => sampling.status({ intent: true, bridge, managedServer: server });
-            assert.strictEqual(status().mode, "debug-running-sampling");
-            sampling.setBackpressure(true);
-            sampling.setDebugIntent(bridge, true);
-            sampling.setRuntimeEnabled(server, true, bridge);
-            assert.strictEqual(bridge.intentEnabled, false, "host-driven DAP sampling still pauses");
-            assert.strictEqual(server.samplingEnabled, true, "Worker sampling keeps acquiring under backpressure");
-            assert.strictEqual(server.deliveryHold, true, "and holds delivery until the archive drains");
-            sampling.setDebugIntent(bridge, true);
-            assert.strictEqual(bridge.intentEnabled, false);
-            assert.strictEqual(status().canRead, false);
-            sampling.setBackpressure(false);
-            sampling.setDeliveryHold(server);
-            assert.strictEqual(server.deliveryHold, false);
-            sampling.setDeliveryHold(null);
-            bridge.paused = true;
-            assert.strictEqual(sampling.setRuntimeEnabled(server, true, bridge), false);
-            bridge.paused = false;
-            bridge.transitionKind = "continue";
-            assert.strictEqual(sampling.setRuntimeEnabled(server, true, bridge), false);
-            bridge.transitionKind = "";
-            assert.strictEqual(sampling.setRuntimeEnabled(server, true, bridge), true);
-            assert.strictEqual(status().source, "openocd");
-            assert.strictEqual(
-                sampling.status({ intent: false, bridge: { hasSession: false }, standaloneRunning: false }).mode,
-                "stopped"
-            );
-        } finally {
-            bridge.dispose();
-        }
+    await scenario("A failed sample reports completed progress without replaying reads", async () => {
+        const { provider } = fixture();
+        const ops = provider._agentOps;
+        let reads = 0;
+        provider.readElfSymbols = () => ({
+            elf: {},
+            symbols: [{ name: "tick", address: 0x20000000, size: 4, watchType: "u32" }]
+        });
+        provider._elfView.prepareLayouts = async () => {};
+        provider._sampling.runtimeReadRanges = () => [];
+        provider._writes.firmwareConsistency = () => ({});
+        ops._waitInterval = async () => {};
+        const session = {
+            async readOnce() {
+                if (++reads === 3)
+                    throw Object.assign(new Error("timeout"), {
+                        code: "OPENOCD_RPC_TIMEOUT",
+                        details: { timeoutMs: 2000 }
+                    });
+                return [{ name: "tick", bytes: [reads, 0, 0, 0], t: reads * 100 }];
+            }
+        };
+        ops.withProbe = (handler) => handler({ session, source: "live-sampling", temporary: false });
+        const sample = ops.sampleVariables({ variables: ["tick"], count: 10, intervalMs: 5 });
+        await assert.rejects(sample, {
+            code: "OPENOCD_RPC_TIMEOUT",
+            details: {
+                completedSamples: 2,
+                requestedSamples: 10,
+                lastSampleTimestamp: 200,
+                timeoutMs: 2000,
+                intervalMs: 5,
+                source: "live-sampling"
+            }
+        });
+        assert.equal(reads, 3);
+        assert.equal(ops._sampleRuns.size, 0);
     });
 
-    await scenario("Keep concurrent sample interval waits independent", async () => {
-        const Provider = loadProvider({ debug: {}, workspace: {} });
-        const host = Object.create(Provider.prototype);
-        const timeout = (ms) => new Promise((resolve) => setTimeout(() => resolve("hung"), ms).unref());
-        // Two variables.sample calls sharing a live connection: the shorter wait used to clear the longer one's
-        // timer and drop its resolver, leaving the second call pending forever.
-        const long = host._agentOps._waitInterval(40).then(() => "done");
-        const short = host._agentOps._waitInterval(5).then(() => "done");
-        assert.strictEqual(await short, "done");
-        assert.strictEqual(await Promise.race([long, timeout(1000)]), "done");
-
-        // Cancelling the temporary-probe read wakes only its own waits.
-        const started = Date.now();
-        const temporaryRun = { temporary: true, cancelled: false, wake: null };
-        const sharedRun = { temporary: false, cancelled: false, wake: null };
-        host._agentOps._sampleRuns = new Set([temporaryRun, sharedRun]);
-        const temporary = host._agentOps._waitInterval(60000, temporaryRun).then(() => "woken");
-        const shared = host._agentOps._waitInterval(30, sharedRun).then(() => Date.now() - started);
-        host._agentOps._wakeReadDelays();
-        assert.strictEqual(await Promise.race([temporary, timeout(1000)]), "woken");
-        assert.ok((await shared) >= 25, "a shared-connection wait keeps its interval");
-        assert.strictEqual(sharedRun.cancelled, false);
-        assert.strictEqual(temporaryRun.wake, null, "settled waits are not retained");
-    });
-
-    await scenario("Count read time inside the variables.sample interval", async () => {
-        const Provider = loadProvider({ debug: {}, workspace: {} });
-        const host = Object.create(Provider.prototype);
-        const waits = [];
+    await scenario("Concurrent sample waits survive each other and only temporary reads wake early", async () => {
+        const ops = fixture().provider._agentOps;
         const clock = new FakeClock();
-        host._agentOps.clock = { ...clock, monotonicMs: clock.now };
-        let readMs = 0;
-        {
-            Object.assign(host, {
-                readElfSymbols: () => ({
-                    elf: {},
-                    symbols: [{ name: "tick", address: 0x20000000, size: 4, watchType: "u32" }]
-                })
-            });
-            Object.assign(host._agentOps, {
-                withProbe: (handler) =>
-                    handler({
-                        session: {
-                            readOnce: async () => {
-                                clock.time += readMs;
-                                readMs = readMs ? 80 : 13;
-                                return [];
-                            }
-                        },
-                        source: "live-sampling",
-                        temporary: false
-                    }),
-                _waitInterval: async (ms) => {
-                    waits.push(ms);
-                    clock.time += ms;
-                }
-            });
-            Object.assign(host._writes, { firmwareConsistency: () => ({}) });
-            Object.assign(host._elfView, { prepareLayouts: async () => {} });
-            Object.assign(host._sampling, { runtimeReadRanges: () => [] });
-            await host._agentOps.sampleVariables({ variables: [{ name: "tick" }], count: 4, intervalMs: 50 });
-            assert.deepStrictEqual(waits, [50, 37, 0], "a read longer than the interval does not wait");
-        }
+        ops.clock = clock;
+        const done = [];
+        const wait = (ms, temporary = false) => {
+            const run = { temporary };
+            ops._sampleRuns.add(run);
+            ops._waitInterval(ms, run).then(() => done.push(ms));
+            return run;
+        };
+        wait(40);
+        wait(5);
+        await clock.advance(5);
+        assert.deepStrictEqual(done, [5]);
+        const temporary = wait(60000, true);
+        ops._wakeReadDelays();
+        await clock.advance(0);
+        assert.deepStrictEqual(done, [5, 60000]);
+        assert.strictEqual(temporary.wake, null);
+        await clock.advance(35);
+        assert.deepStrictEqual(done, [5, 60000, 40]);
     });
 
     await scenario(

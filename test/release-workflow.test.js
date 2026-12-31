@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -79,10 +80,7 @@ scenario("CLion and installed VSIX checks consume verified native artifacts inde
     const pack = steps.findIndex((step) => step.run === "npm run package");
     assert(download >= 0 && download < verify && verify < mode && mode < pack);
     const smoke = steps.slice(pack + 1).filter((step) => step.run?.includes("test/e2e/runPackaged.js"));
-    assert.deepStrictEqual(
-        smoke.map((step) => step.if),
-        ["runner.os == 'Linux'", "runner.os != 'Linux'"]
-    );
+    assertColumn(smoke, "if", ["runner.os == 'Linux'", "runner.os != 'Linux'"]);
     assert(
         clion.steps.some((step) => step.run?.includes("test buildPluginVariants verifyPluginStructure verifyPlugin "))
     );
@@ -162,8 +160,7 @@ assert.ok(
 assert.strictEqual(release.permissions.contents, "read");
 assert.strictEqual(release.jobs.publish.permissions.contents, "write");
 assert.ok(!release.jobs.publish.permissions["id-token"]);
-assert.strictEqual(release.on.workflow_dispatch.inputs.rebuild.type, "boolean");
-assert.strictEqual(release.on.workflow_dispatch.inputs.rebuild.default, false);
+assertFields(release.on.workflow_dispatch.inputs.rebuild, { type: "boolean", default: false });
 const releaseSource = "${{ inputs.rebuild && github.sha || inputs.tag || github.ref }}";
 assert.strictEqual(release.jobs.gates.with.ref, releaseSource);
 for (const name of [
@@ -395,14 +392,8 @@ for (const [tag, prerelease] of [
         assert.strictEqual(prepare.includes("--prerelease"), prerelease, `${tag} ${state}`);
     }
 }
-assert.throws(
-    () => publishRelease("main"),
-    (error) => error.code === "INVALID_RELEASE_TAG"
-);
-assert.throws(
-    () => publishRelease("v1.2.3-nightly.1"),
-    (error) => error.code === "INVALID_RELEASE_TAG"
-);
+throwsCode(() => publishRelease("main"), "INVALID_RELEASE_TAG");
+throwsCode(() => publishRelease("v1.2.3-nightly.1"), "INVALID_RELEASE_TAG");
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-store-"));
 try {
@@ -498,7 +489,7 @@ try {
 
         for (const badPath of [missingVsix, emptyVsix]) {
             let missingCalled = false;
-            assert.throws(
+            throwsCode(
                 () =>
                     publishStore(
                         target,
@@ -508,7 +499,7 @@ try {
                         },
                         { vsixPath: badPath }
                     ),
-                (error) => error.code === "MISSING_VSIX"
+                "MISSING_VSIX"
             );
             assert.strictEqual(missingCalled, false);
         }
@@ -529,22 +520,10 @@ try {
 
     const sanitized = buildChildEnv({ KEEP: "1", VSCE_PAT: "x", OVSX_PAT: "y" });
     assert.deepStrictEqual(sanitized, { KEEP: "1" });
-    assert.throws(
-        () => publishStore("unknown", "v1.2.3", () => {}),
-        (error) => error.code === "INVALID_STORE_TARGET"
-    );
-    assert.throws(
-        () => buildStoreCommand("unknown"),
-        (error) => error.code === "INVALID_STORE_TARGET"
-    );
-    assert.throws(
-        () => publishStore("marketplace", "main", () => {}),
-        (error) => error.code === "INVALID_RELEASE_TAG"
-    );
-    assert.throws(
-        () => publishStore("openvsx", "v1.2.3-nightly.1", () => {}),
-        (error) => error.code === "INVALID_RELEASE_TAG"
-    );
+    throwsCode(() => publishStore("unknown", "v1.2.3", () => {}), "INVALID_STORE_TARGET");
+    throwsCode(() => buildStoreCommand("unknown"), "INVALID_STORE_TARGET");
+    throwsCode(() => publishStore("marketplace", "main", () => {}), "INVALID_RELEASE_TAG");
+    throwsCode(() => publishStore("openvsx", "v1.2.3-nightly.1", () => {}), "INVALID_RELEASE_TAG");
 } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
 }
@@ -683,30 +662,27 @@ async function testJetBrainsPublishing() {
             assert.strictEqual(called, false);
         }
 
-        await assert.rejects(
+        await rejectsCode(
             () =>
                 publishJetBrains("v1.2.3", () => assert.fail("Unexpected JetBrains publish"), {
                     root: tempDir,
                     env: {}
                 }),
-            (error) => error.code === "MISSING_JETBRAINS_TOKEN"
+            "MISSING_JETBRAINS_TOKEN"
         );
         const last = path.join(tempDir, clionPaths.at(-1));
         for (const invalid of [() => fs.truncateSync(last), () => fs.unlinkSync(last)]) {
             invalid();
-            await assert.rejects(
+            await rejectsCode(
                 publishJetBrains("v1.2.3", () => assert.fail("Unexpected upload"), {
                     root: tempDir,
                     fetch: () => assert.fail("Archive preflight must precede lookup"),
                     env: { JETBRAINS_MARKETPLACE_TOKEN: "tok" }
                 }),
-                { code: "MISSING_CLION_ARCHIVE" }
+                "MISSING_CLION_ARCHIVE"
             );
         }
-        await assert.rejects(
-            () => publishJetBrains("main", () => {}),
-            (error) => error.code === "INVALID_RELEASE_TAG"
-        );
+        await rejectsCode(() => publishJetBrains("main", () => {}), "INVALID_RELEASE_TAG");
     } finally {
         fs.rmSync(tempDir, { recursive: true, force: true });
     }
@@ -742,9 +718,10 @@ async function testJetBrainsRetry() {
     });
     assert.deepStrictEqual(retried, [`-PpublishArchiveFile=${path.resolve(clionPaths[1])}`]);
     for (const response of [new Response(null, { status: 403 }), Response.json({}), Response.json([{}])]) {
-        await assert.rejects(publishJetBrains("v1.2.3", skip, { ...options, fetch: async () => response }), {
-            code: "JETBRAINS_LOOKUP_FAILED"
-        });
+        await rejectsCode(
+            publishJetBrains("v1.2.3", skip, { ...options, fetch: async () => response }),
+            "JETBRAINS_LOOKUP_FAILED"
+        );
     }
     await assert.rejects(
         publishJetBrains(
@@ -848,12 +825,14 @@ async function testClionArchive() {
             if (!overrides.omitJar) {
                 const jar = `emberprobe-clion/lib/emberprobe-clion-${version}.jar`;
                 const file = path.join(workDir, "plugin.jar");
+                const untilBuild = overrides.untilBuild ? ` until-build="${overrides.untilBuild}"` : "";
                 await buildZip(file, [
                     [
                         "META-INF/plugin.xml",
                         `<idea-plugin>
                     <id>com.bakesheep.emberprobe</id>
                     <version>${version}-${overrides.suffix || suffix}</version>
+                    <idea-version since-build="${overrides.sinceBuild || "261"}"${untilBuild}/>
                     <depends>com.intellij.modules.os.${os}</depends>
                     <depends>com.intellij.modules.arch.${overrides.arch || arch}</depends>
                     <change-notes><![CDATA[<a href="${overrides.url || openOcdSourceUrl(version)}">Source</a>]]></change-notes>
@@ -930,6 +909,8 @@ async function testClionArchive() {
         for (const [overrides, failure] of [
             [{ arch: "arm64" }, /platform dependencies mismatch/],
             [{ suffix: "mac-arm64" }, /variant version mismatch/],
+            [{ sinceBuild: "263" }, /minimum build mismatch/],
+            [{ untilBuild: "262.*" }, /upper build limit/],
             [{ url: openOcdSourceUrl("1.2.2") }, /Missing OpenOCD source link/],
             [{ extra: source.file }, /separate Release asset/],
             ...[

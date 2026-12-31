@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertFields } = require("./helpers/assertions");
 const path = require("path");
 const fs = require("fs");
 const os = require("os");
@@ -48,14 +49,12 @@ const {
 
     // An empty path is not found, without spawning
     const empty = await probeOpenOcd("");
-    assert.strictEqual(empty.found, false);
-    assert.strictEqual(empty.path, "");
+    assertFields(empty, { found: false, path: "" });
     assert.ok(empty.error, "an empty path gives a reason");
 
     // A missing executable is not found (ENOENT) and gets a readable error
     const missing = await probeOpenOcd("this-binary-does-not-exist-xyz-98765");
-    assert.strictEqual(missing.found, false);
-    assert.strictEqual(missing.path, "this-binary-does-not-exist-xyz-98765");
+    assertFields(missing, { found: false, path: "this-binary-does-not-exist-xyz-98765" });
     assert.ok(missing.error, "a missing executable gives a readable error");
 
     // Probing a command that certainly exists (node itself): it is not OpenOCD, so found=false
@@ -119,9 +118,7 @@ const {
         error: ""
     });
     const cached = getCachedResult();
-    assert.strictEqual(cached.found, true);
-    assert.strictEqual(cached.version, "0.12.0");
-    assert.strictEqual(cached.compatible, true);
+    assertFields(cached, { found: true, version: "0.12.0", compatible: true });
     resetCache();
     assert.strictEqual(getCachedResult(), null);
 

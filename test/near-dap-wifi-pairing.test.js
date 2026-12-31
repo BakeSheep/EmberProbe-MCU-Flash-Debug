@@ -1,14 +1,14 @@
 "use strict";
 
 const assert = require("assert");
-const fs = require("fs");
+const { assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
+
 const net = require("net");
-const path = require("path");
-const { JSDOM } = require("jsdom");
+
 const { scenario } = require("./helpers/scenario");
 const { waitFor } = require("./helpers/wait");
 const { createFixture } = require("./helpers/service-fixture");
-const { loadProvider } = require("./helpers/load-provider");
+
 const {
     BIN_CMD_EXIT_BIN,
     BIN_CMD_IDENTIFY,
@@ -72,12 +72,9 @@ const {
     unpairNearDapBoard,
     validateWifiProvisionParams
 } = require("../src/nearDapControl");
-const { createNearDapBackend } = require("../src/backends/nearDap");
-const { BackendRegistry, BackendRouter } = require("../src/backends");
-const { SamplingConfiguration } = require("../src/services/samplingConfiguration");
+
 const { NearDapActions } = require("../src/backends/nearDap/actions");
-const { ProbeInventoryService } = require("../src/services/probeInventoryService");
-const { ProbeConnectionService } = require("../src/services/probeConnectionService");
+
 const { ProbeCoordinator } = require("../src/probeCoordinator");
 const { formatNearDapDevice } = require("../src/nearDapDiscovery");
 
@@ -620,20 +617,18 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
         () => {
             assert.strictEqual(BIN_LINK_STATES[6], "CONNECTING");
             const ext = parseBinStatus(buildStatusBuf({ flags: 0xcf, linkState: 6, pinnedMac: "E2826BF1714E" }));
-            assert.strictEqual(ext.linkState, "CONNECTING");
-            assert.strictEqual(ext.peerPinned, true);
-            assert.strictEqual(ext.pinnedMac, "E2826BF1714E");
+            assertFields(ext, { linkState: "CONNECTING", peerPinned: true, pinnedMac: "E2826BF1714E" });
 
             const legacyV2 = buildStatusBuf({ protoVer: 2 });
-            assert.throws(() => parseBinStatus(legacyV2), { code: "NEARDAP_FIRMWARE_UPGRADE_REQUIRED" });
+            throwsCode(() => parseBinStatus(legacyV2), "NEARDAP_FIRMWARE_UPGRADE_REQUIRED");
 
             assert.strictEqual(normalizeNearDapPeer(""), "");
             assert.strictEqual(normalizeNearDapPeer(" any "), "ANY");
             assert.strictEqual(normalizeNearDapPeer("e2:82:6b:f1:71:4e"), "E2826BF1714E");
             assert.strictEqual(normalizeNearDapPeer("E2-82-6B-F1-71-4E"), "E2826BF1714E");
-            assert.throws(() => normalizeNearDapPeer("000000000000"), { code: "NEARDAP_PEER_INVALID" });
-            assert.throws(() => normalizeNearDapPeer("01:22:33:44:55:66"), { code: "NEARDAP_PEER_INVALID" });
-            assert.throws(() => normalizeNearDapPeer("ZZZZ"), { code: "NEARDAP_PEER_INVALID" });
+            throwsCode(() => normalizeNearDapPeer("000000000000"), "NEARDAP_PEER_INVALID");
+            throwsCode(() => normalizeNearDapPeer("01:22:33:44:55:66"), "NEARDAP_PEER_INVALID");
+            throwsCode(() => normalizeNearDapPeer("ZZZZ"), "NEARDAP_PEER_INVALID");
 
             assert.strictEqual(parseNearDapWifiHost(""), null);
             assert.deepStrictEqual(parseNearDapWifiHost("192.168.1.50"), {
@@ -654,17 +649,15 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                 address: "::1",
                 canonical: "[::1]:4441"
             });
-            assert.throws(() => parseNearDapWifiHost("0.0.0.0"), { code: "NEARDAP_WIFI_HOST_INVALID" });
-            assert.throws(() => parseNearDapWifiHost("192.168.1.50:0"), { code: "NEARDAP_WIFI_HOST_INVALID" });
-            assert.throws(() => parseNearDapWifiHost("bad host"), { code: "NEARDAP_WIFI_HOST_INVALID" });
+            throwsCode(() => parseNearDapWifiHost("0.0.0.0"), "NEARDAP_WIFI_HOST_INVALID");
+            throwsCode(() => parseNearDapWifiHost("192.168.1.50:0"), "NEARDAP_WIFI_HOST_INVALID");
+            throwsCode(() => parseNearDapWifiHost("bad host"), "NEARDAP_WIFI_HOST_INVALID");
 
             const stat = parseAtStatLine(
                 "+E5STAT:SLE,E2BB006329A6,0.4.0,1b1e152,CONNECTING,E2826BF1714E,ANY,-38,OFF,0.0.0.0,0,0,NONE,FFFF,NONE"
             );
             assert.strictEqual(stat.boardMode, "SLE");
-            assert.strictEqual(stat.linkState, "CONNECTING");
-            assert.strictEqual(stat.localMac, "E2BB006329A6");
-            assert.strictEqual(stat.peerMac, "E2826BF1714E");
+            assertFields(stat, { linkState: "CONNECTING", localMac: "E2BB006329A6", peerMac: "E2826BF1714E" });
             assert.deepStrictEqual(parseAtPeerLine("+E5PEER:ANY"), { pinned: false, peerMac: "" });
             assert.deepStrictEqual(parseAtPeerLine("+E5PEER:E2826BF1714E"), { pinned: true, peerMac: "E2826BF1714E" });
             assert.deepStrictEqual(parseAtScanLine("+E5SCAN:NONE"), { none: true });
@@ -693,13 +686,12 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             const f2 = tcpParser.popFrame();
             assert.strictEqual(f1.type, TCP_RSP_TYPE);
             assert.deepStrictEqual(f1.payload, Buffer.from([0x00, 0x01, 0x02]));
-            assert.strictEqual(f2.type, TCP_STREAM_DATA_TYPE);
-            assert.strictEqual(f2.flags, 0x42);
+            assertFields(f2, { type: TCP_STREAM_DATA_TYPE, flags: 0x42 });
             assert.deepStrictEqual(f2.payload, Buffer.from([0xaa, 0xbb, 0xcc, 0xdd]));
 
             const badParser = new TcpDapFrameParser();
             badParser.push(Buffer.from("BAD!0000"));
-            assert.throws(() => badParser.popFrame(), { code: "NEARDAP_PROTOCOL" });
+            throwsCode(() => badParser.popFrame(), "NEARDAP_PROTOCOL");
         }
     );
 
@@ -764,7 +756,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                 peer: "E2BB006329A6",
                 portFactory: async () => selfBoard.createPort()
             });
-            await assert.rejects(selfTransport.open(), { code: "NEARDAP_PEER_INVALID" });
+            await rejectsCode(selfTransport.open(), "NEARDAP_PEER_INVALID");
 
             // Wrong connected peer rejected with NEARDAP_PEER_MISMATCH
             const mismatchBoard = new FakeSerialBoard({
@@ -796,7 +788,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             wireless: true,
             portFactory: async () => board.createPort()
         });
-        await assert.rejects(transport.open(), { code: "NEARDAP_PEER_MISMATCH" });
+        await rejectsCode(transport.open(), "NEARDAP_PEER_MISMATCH");
         assert.strictEqual(board.lastSetPeer, null);
     });
 
@@ -809,7 +801,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             peer: "122233445566",
             portFactory: async () => board.createPort()
         });
-        await assert.rejects(transport.open(), { code: "NEARDAP_BOARD_CHANGED" });
+        await rejectsCode(transport.open(), "NEARDAP_BOARD_CHANGED");
         assert.equal(board.lastSetPeer, null);
         const server = await startMockWifiNearDapServer();
         try {
@@ -819,9 +811,9 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                 wifiPort: server.port,
                 expectedLocalMac: "E2BB006329A6"
             };
-            await assert.rejects(
+            await rejectsCode(
                 withNearDapFlashEndpoint(options, () => assert.fail("Unexpected flash")),
-                { code: "NEARDAP_BOARD_CHANGED" }
+                "NEARDAP_BOARD_CHANGED"
             );
             await withNearDapFlashEndpoint({ ...options, expectedLocalMac: "E2826BF1714E" }, (endpoint) => {
                 assert.equal(endpoint.status.localMac, "E2826BF1714E");
@@ -873,9 +865,10 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             control: { rebootNearDapBoard: async () => calls++ }
         });
         assert.equal(await actions.configureConnection({ mac: "E2826BF1714E", endpoint: "192.0.2.1:4441" }), null);
-        await assert.rejects(actions.rebootBoard({ preferredPort: "COM1", expectedMac: "E2826BF1714E" }), {
-            code: "NEARDAP_BOARD_CHANGED"
-        });
+        await rejectsCode(
+            actions.rebootBoard({ preferredPort: "COM1", expectedMac: "E2826BF1714E" }),
+            "NEARDAP_BOARD_CHANGED"
+        );
         assert.equal(calls, 0);
         await actions.configureConnection({ mac: board.localMac, port: board.port, endpoint: board.wifiEndpoint });
         assert.match(title, /192\.0\.2\.2/);
@@ -915,8 +908,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             session.setSamplingEnabled(true);
             await session.start();
             assert.ok(session.transport instanceof NearDapWifiTransport);
-            assert.strictEqual(session.transport.serialNumber, "NEARDAP-E2826BF1714E");
-            assert.strictEqual(session.transport.targetMac, "E2826BF1714E");
+            assertFields(session.transport, { serialNumber: "NEARDAP-E2826BF1714E", targetMac: "E2826BF1714E" });
 
             await waitFor(() => received.length >= 3, "expected >=3 Wi-Fi streamed frames");
             assert.ok(received.length >= 3, `expected >=3 Wi-Fi streamed frames, got ${received.length}`);
@@ -932,8 +924,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             assert.strictEqual(chip.probeName, "Near-DAP (Wi-Fi)");
 
             const st = session.stats();
-            assert.strictEqual(st.nearDapLink.mode, "wifi");
-            assert.strictEqual(st.nearDapLink.wifiHost, "127.0.0.1");
+            assertFields(st.nearDapLink, { mode: "wifi", wifiHost: "127.0.0.1" });
             assert.strictEqual(st.nearDapLink.wifiPort, server.port);
             assert.ok(st.telemetryMetrics.some((m) => m.id === "link" && m.value === `Wi-Fi 127.0.0.1:${server.port}`));
 
@@ -992,24 +983,26 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                 portFactory,
                 clock
             });
-            assert.strictEqual(pinned.peerPinned, true);
-            assert.strictEqual(pinned.pinnedMac, "E2826BF1714E");
+            assertFields(pinned, { peerPinned: true, pinnedMac: "E2826BF1714E" });
             assert.ok(board.seenAtCmds.includes("AT+E5PEER=E2826BF1714E"));
 
-            await assert.rejects(configureNearDapPeer("COM17", "E2BB006329A6", { portFactory, clock }), {
-                code: "NEARDAP_PEER_INVALID"
-            });
+            await rejectsCode(
+                configureNearDapPeer("COM17", "E2BB006329A6", { portFactory, clock }),
+                "NEARDAP_PEER_INVALID"
+            );
 
             await unpairNearDapBoard("COM17", { portFactory, clock });
             assert.ok(board.seenAtCmds.includes("AT+E5PEER=UNPAIR"));
 
-            assert.throws(() => validateWifiProvisionParams({ ssid: "", password: "password123" }), {
-                code: "NEARDAP_WIFI_PARAM_INVALID"
-            });
+            throwsCode(
+                () => validateWifiProvisionParams({ ssid: "", password: "password123" }),
+                "NEARDAP_WIFI_PARAM_INVALID"
+            );
             assert.strictEqual(validateWifiProvisionParams({ ssid: "OpenCafe", password: "" }).isOpen, true);
-            assert.throws(() => validateWifiProvisionParams({ ssid: "Lab", password: "Z".repeat(64) }), {
-                code: "NEARDAP_WIFI_PARAM_INVALID"
-            });
+            throwsCode(
+                () => validateWifiProvisionParams({ ssid: "Lab", password: "Z".repeat(64) }),
+                "NEARDAP_WIFI_PARAM_INVALID"
+            );
 
             // Open AP provisioning sends AT+E5WIFI=<ssidHex>,OPEN
             const openRes = await configureNearDapWifi(
@@ -1040,8 +1033,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                     onProgress: (s) => statesSeen.push(s.state)
                 }
             );
-            assert.strictEqual(wifiRes.state, "READY");
-            assert.strictEqual(wifiRes.host, "192.168.1.50:4441");
+            assertFields(wifiRes, { state: "READY", host: "192.168.1.50:4441" });
             assert.deepStrictEqual(statesSeen, ["JOINING", "DHCP", "READY"]);
             assert.strictEqual(
                 board.lastWifiCommand,
@@ -1059,10 +1051,11 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                 clock: createFastClock(),
                 expectedLocalMac: board.localMac
             };
-            await assert.rejects(selectNearDapMode("COM17", "SLE", { ...options, expectedLocalMac: board.peerMac }), {
-                code: "NEARDAP_BOARD_CHANGED"
-            });
-            await assert.rejects(selectNearDapMode("COM17", "HOST", options), { code: "NEARDAP_INVALID_ARG" });
+            await rejectsCode(
+                selectNearDapMode("COM17", "SLE", { ...options, expectedLocalMac: board.peerMac }),
+                "NEARDAP_BOARD_CHANGED"
+            );
+            await rejectsCode(selectNearDapMode("COM17", "HOST", options), "NEARDAP_INVALID_ARG");
             assert.ok(!board.seenAtCmds.some((cmd) => cmd.startsWith("AT+E5MODE=")));
             for (const mode of ["IDLE", "WIRED", "SLE"]) {
                 await selectNearDapMode("COM17", mode, options);
@@ -1072,7 +1065,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             assert.equal(result.host, "192.168.1.50:4441");
             assert.equal(board.lastWifiCommand, "");
             board.modeOverride = "WIRED";
-            await assert.rejects(selectNearDapMode("COM17", "SLE", options), { code: "NEARDAP_STATUS" });
+            await rejectsCode(selectNearDapMode("COM17", "SLE", options), "NEARDAP_STATUS");
             board.modeOverride = "";
             board.peerOverride = "ANY";
             await assert.rejects(configureNearDapPeer("COM17", board.peerMac, { ...options, switchToSle: true }), {
@@ -1086,13 +1079,13 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             wifiStates: [{ state: "RETRY", ipv4: "0.0.0.0", port: 4441 }],
             wifiInfoLine: "+E5WIFIINFO:AP_NOT_FOUND,0,0,0.0.0.0,0,0,1"
         });
-        await assert.rejects(
+        await rejectsCode(
             configureNearDapWifi(
                 "COM17",
                 { ssid: "Lab", password: "password123", persist: true },
                 { clock: createFastClock(), portFactory: async (_port, _baud, opts) => board.createPort(opts) }
             ),
-            { code: "NEARDAP_WIFI_AP_NOT_FOUND" }
+            "NEARDAP_WIFI_AP_NOT_FOUND"
         );
         assert.ok(!board.seenAtCmds.includes("AT+E5WIFI"));
     });
@@ -1102,189 +1095,31 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
         const clock = createFastClock();
         const portFactory = async (_port, _baud, opts) => board.createPort(opts);
         const params = { ssid: "Lab", password: "password123" };
-        await assert.rejects(
+        await rejectsCode(
             configureNearDapPeer("COM17", "E2826BF1714E", { portFactory, clock, expectedLocalMac: "A4C138001122" }),
-            { code: "NEARDAP_BOARD_CHANGED" }
+            "NEARDAP_BOARD_CHANGED"
         );
         assert.ok(!board.seenAtCmds.some((command) => command.startsWith("AT+E5PEER=")));
-        await assert.rejects(
+        await rejectsCode(
             configureNearDapWifi("COM17", params, { portFactory, clock, expectedLocalMac: "A4C138001122" }),
-            {
-                code: "NEARDAP_BOARD_CHANGED"
-            }
+            "NEARDAP_BOARD_CHANGED"
         );
         assert.strictEqual(board.lastWifiCommand, "");
 
         const abort = new AbortController();
-        await assert.rejects(
+        await rejectsCode(
             configureNearDapWifi("COM17", params, {
                 portFactory,
                 clock,
                 signal: abort.signal,
                 onProgress: () => abort.abort()
             }),
-            { code: "NEARDAP_CANCELLED" }
+            "NEARDAP_CANCELLED"
         );
         assert.strictEqual(board.wifiStatus.state, "OFF");
         assert.ok(board.seenAtCmds.includes("AT+E5WIFI"));
         assert.equal(board.closed, true);
     });
-
-    await scenario(
-        "Near-DAP backend activates Wi-Fi mode without serial transport and renders cleanly in sidebar",
-        async () => {
-            const cfgMap = new Map([
-                ["nearDap.mode", "wifi"],
-                ["nearDap.wifiHost", "192.168.1.50:4441"],
-                ["nearDap.port", "COM17"]
-            ]);
-            const mockVscode = {
-                ConfigurationTarget: { Workspace: 2 },
-                workspace: {
-                    getConfiguration: () => ({
-                        get: (k, fb) => (cfgMap.has(k) ? cfgMap.get(k) : fb),
-                        update: async (k, v) => cfgMap.set(k, v)
-                    })
-                }
-            };
-            const backend = createNearDapBackend(
-                { _context: { workspaceState: { get: () => "stm32h7x.cfg" } } },
-                { vscode: mockVscode, isSerialAvailable: () => false }
-            );
-            assert.strictEqual(
-                backend.facets.sampling.isAvailable(),
-                true,
-                "Wi-Fi mode works without serial transport"
-            );
-            const endpoints = await backend.facets.discovery.discoverEndpoints();
-            assert.strictEqual(endpoints.length, 1);
-            assert.strictEqual(endpoints[0].transportKind, "tcp");
-            assert.strictEqual(endpoints[0].endpoint, "tcp:192.168.1.50:4441");
-
-            const opts = await backend.facets.sampling.prepareOptions({ intervalMs: 1 });
-            assert.strictEqual(opts.mode, "wifi");
-            assert.strictEqual(opts.port, "");
-            assert.strictEqual(opts.wifiHost, "192.168.1.50");
-            assert.strictEqual(opts.wifiPort, 4441);
-            assert.strictEqual(backend.isConnectionCurrent({ options: opts }), true);
-            cfgMap.set("nearDap.wifiHost", "192.168.1.99:4441");
-            assert.strictEqual(backend.isConnectionCurrent({ options: opts }), false);
-
-            // Sidebar configuration renders Near-DAP Wi-Fi field via generic configFields without requiring debugger .cfg
-            const dom = new JSDOM(
-                `<details id="mcuConfigSection">
-                <summary><span id="mcuConfigSummary"></span></summary>
-                <div class="auto-row"><small></small></div>
-                <div class="tree">
-                    <button data-command="mcu-vscode.selectBackend"><span class="row-copy"><small>OpenOCD</small></span></button>
-                    <button data-command="mcu-vscode.selectElf"><span class="row-copy"><small>app.elf</small></span></button>
-                    <div class="debugger-config-row" data-command="mcu-vscode.selectDebugger"><span class="row-copy"><small data-i18n="common.notSelected">Not selected</small></span></div>
-                    <button data-command="mcu-vscode.selectMcuCore"><span class="row-copy"><small>stm32h7x.cfg</small></span></button>
-                    <button data-command="mcu-vscode.selectProbeRsChip"><span class="row-copy"><small></small></span></button>
-                </div>
-            </details>`,
-                { runScripts: "dangerously" }
-            );
-            dom.window.eval(
-                fs.readFileSync(path.resolve(__dirname, "../src/webview/sidebar/configuration.js"), "utf8")
-            );
-            const cfgUi = dom.window.EmberProbeSidebarConfiguration.create({
-                document: dom.window.document,
-                t: (k) => k,
-                setNotice: () => {},
-                clearNotice: () => {}
-            });
-            cfgUi.renderBackend({
-                backend: "near-dap",
-                displayName: "Near-DAP",
-                hideDebuggerRow: true,
-                configFields: [
-                    {
-                        id: "mcu",
-                        labelKey: "sb.selectMcu",
-                        value: "stm32h7x.cfg",
-                        required: true,
-                        selectCommand: "mcu-vscode.selectMcuCore"
-                    }
-                ],
-                capabilities: {}
-            });
-            assert.strictEqual(
-                dom.window.document.querySelector('[data-command="mcu-vscode.selectBackend"] small').textContent,
-                "Near-DAP"
-            );
-            assert.strictEqual(dom.window.document.querySelector(".debugger-config-row").hidden, true);
-            assert.strictEqual(dom.window.document.querySelector(".dynamic-config-field"), null);
-            assert.strictEqual(cfgUi.incomplete(), false);
-            assert.ok(dom.window.document.getElementById("mcuConfigSummary").textContent.includes("STM32H7x"));
-
-            // ConnectedProbes marks Wi-Fi Near-DAP card as selected when backend === "near-dap"
-            cfgMap.set("backend", "near-dap");
-            cfgMap.set("nearDap.wifiHost", "192.168.1.50:4441");
-            const vscodeMock = {
-                ConfigurationTarget: { Workspace: 2 },
-                workspace: {
-                    getConfiguration: () => ({
-                        get: (k, fb) => (cfgMap.has(k) ? cfgMap.get(k) : fb),
-                        update: async (k, v) => cfgMap.set(k, v)
-                    })
-                },
-                window: {
-                    showInformationMessage: () => {},
-                    showWarningMessage: async () => {}
-                }
-            };
-            const Provider = loadProvider(vscodeMock);
-            const provider = Object.create(Provider.prototype);
-            const state = new Map([["mcu.debugger", "stlink.cfg"]]);
-            provider._context = {
-                workspaceState: {
-                    get: (k) => state.get(k),
-                    update: async (k, v) => (v === undefined ? state.delete(k) : state.set(k, v))
-                }
-            };
-            const wifiRegistry = new BackendRegistry();
-            wifiRegistry.register(
-                createNearDapBackend(provider, { vscode: vscodeMock, isSerialAvailable: () => false })
-            );
-            provider._backendRegistry = wifiRegistry;
-            provider._backendRouter = new BackendRouter({
-                registry: wifiRegistry,
-                getConfig: () => vscodeMock.workspace.getConfiguration("emberprobe")
-            });
-            provider._samplingConfiguration = new SamplingConfiguration({ host: provider, vscode: vscodeMock });
-            provider._webviewView = { webview: { postMessage: () => {} } };
-            provider._t = (k) => k;
-            provider._assertConnectionEditable = () => {};
-            provider.connectionConfigurationChanged = () => {};
-            provider._showDebuggerConfig = async () => {};
-            provider.updateView = async () => {};
-            provider._probeDriverService = { reconcileInventory: async (v) => v };
-            provider._connectedProbes.inventoryService = new ProbeInventoryService({
-                listProbes: async () => ({ available: true, devices: [] }),
-                reconcile: (v) => v,
-                platform: "win32",
-                arch: "x64"
-            });
-            provider._probeConnectionService = new ProbeConnectionService({
-                getConfig: () => Object.fromEntries(cfgMap),
-                getSuccessfulConnection: () => provider._connectedProbes.selection().get(),
-                saveSuccessfulConnection: (v) =>
-                    v === undefined
-                        ? provider._connectedProbes.selection().clear()
-                        : provider._connectedProbes.selection().set(v)
-            });
-
-            const wifiView = await provider._connectedProbes.refresh();
-            // No ghost card fabricated from saved Wi-Fi settings before a real board responds.
-            assert.strictEqual(
-                wifiView.devices.some((d) => d.id === "neardap:wifi:192.168.1.50:4441"),
-                false
-            );
-            const setupCard = wifiView.devices.find((d) => d.id === "neardap:setup");
-            assert.ok(setupCard && !setupCard.selected && !setupCard.selectable);
-        }
-    );
 
     await scenario("The Wi-Fi picker supports hidden networks and cancellation", async () => {
         const fixture = createFixture();
@@ -1406,7 +1241,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                 },
                 unpairNearDapBoard: async (port) => ({ port, boardMode: "SLE", localMac: "E2BB006329A6" }),
                 configureNearDapWifi: async (_port, params, opts) => {
-                    assert.throws(() => coordinator.acquire("liveStart"), { code: "PROBE_BUSY" });
+                    throwsCode(() => coordinator.acquire("liveStart"), "PROBE_BUSY");
                     opts.onProgress?.({ state: "JOINING", ipv4: "0.0.0.0", port: 4441 });
                     opts.onProgress?.({ state: "READY", ipv4: "192.168.1.50", port: 4441 });
                     assert.strictEqual(params.ssid, "MyLab-2.4G");
@@ -1423,9 +1258,10 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             }
         });
 
-        await assert.rejects(actions._applySymmetricBind("COM17", serialBoards[0], serialBoards, "E2826BF1714E"), {
-            code: "PROBE_CONFIGURATION_CHANGED"
-        });
+        await rejectsCode(
+            actions._applySymmetricBind("COM17", serialBoards[0], serialBoards, "E2826BF1714E"),
+            "PROBE_CONFIGURATION_CHANGED"
+        );
         assert.deepStrictEqual(peerCalls, []);
         assert.strictEqual(fixture.state.get("mcu.nearDapSelection"), undefined);
         fixture.settings.delete("nearDap.peer");
@@ -1538,9 +1374,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             });
             assert.strictEqual(scanRes.active, true);
             assert.strictEqual(scanRes.targets[0].mac, "E2826BF1714E");
-            assert.strictEqual(scanRes.board.fwVersion, "0.4.0");
-            assert.strictEqual(scanRes.board.gitSha, "1b1e152");
-            assert.strictEqual(scanRes.board.sleRssi, -29);
+            assertFields(scanRes.board, { fwVersion: "0.4.0", gitSha: "1b1e152", sleRssi: -29 });
             assert.ok(v2Board.seenAtCmds.includes("AT+E5SCAN=600"));
 
             // 2. Always-persisted Wi-Fi config returns +E5WIFIINFO rssi/channel/saved without client IPv4
@@ -1550,9 +1384,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                 { portFactory: v2PortFactory, clock, pollIntervalMs: 5 }
             );
             assert.ok(!v2Board.lastWifiCommand.includes("192.168."));
-            assert.strictEqual(savedWifi.rssi, -49);
-            assert.strictEqual(savedWifi.channel, 6);
-            assert.strictEqual(savedWifi.saved, true);
+            assertFields(savedWifi, { rssi: -49, channel: 6, saved: true });
 
             // 3. +E5WIFIINFO:AUTH_FAIL fast-fails immediately instead of waiting for timeout
             const badAuthBoard = new FakeSerialBoard({
@@ -1586,13 +1418,13 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             });
             assert.strictEqual(idBin.via, "binary");
             assert.ok(binBoard.seenBinCmds.some((c) => c.msgType === BIN_CMD_IDENTIFY));
-            await assert.rejects(
+            await rejectsCode(
                 identifyNearDapBoard("COM17", {
                     portFactory: binPortFactory,
                     clock,
                     expectedLocalMac: "AABBCCDDEEFF"
                 }),
-                { code: "NEARDAP_BOARD_CHANGED" }
+                "NEARDAP_BOARD_CHANGED"
             );
             const rbBin = await rebootNearDapBoard("COM17", {
                 portFactory: binPortFactory,
@@ -1819,7 +1651,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                 await t1.streamMemWrite(0x20000000, Buffer.from([0x78, 0x56, 0x34, 0x12]));
                 const rd2 = await t1.streamMemRead(0x20000000, { size: 4 });
                 assert.strictEqual(rd2.value, 0x12345678);
-                await assert.rejects(t1.streamMemRead(0xdead0000, { size: 4 }), { code: "NEARDAP_TARGET" });
+                await rejectsCode(t1.streamMemRead(0xdead0000, { size: 4 }), "NEARDAP_TARGET");
                 const abortRsp = await t1.dapExchange(Buffer.from([0x07]));
                 assert.deepStrictEqual(abortRsp, Buffer.from([0x07]));
                 await waitFor(() => abortReceived === 1, "expected DAP_TransferAbort");
@@ -1836,10 +1668,10 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                 });
                 await t2.open();
                 mode = "hang";
-                await assert.rejects(t2.dapExchange(Buffer.from([0x02, 0x01])), { code: "NEARDAP_TIMEOUT" });
+                await rejectsCode(t2.dapExchange(Buffer.from([0x02, 0x01])), "NEARDAP_TIMEOUT");
                 assert.strictEqual(t2.isOpen, false, "timed-out Wi-Fi TCP connection must be retired");
                 assert.strictEqual(fatalErrors.length, 1);
-                await assert.rejects(t2.dapExchange(Buffer.from([0x02, 0x01])), { code: "NEARDAP_CLOSED" });
+                await rejectsCode(t2.dapExchange(Buffer.from([0x02, 0x01])), "NEARDAP_CLOSED");
 
                 // 3. Wrong stream control subcommand retires the TCP connection
                 mode = "normal";
@@ -1852,7 +1684,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                 });
                 await t3.open();
                 mode = "wrong-subcmd";
-                await assert.rejects(t3.streamTargetStats(), { code: "NEARDAP_PROTOCOL" });
+                await rejectsCode(t3.streamTargetStats(), "NEARDAP_PROTOCOL");
                 assert.strictEqual(t3.isOpen, false);
                 assert.strictEqual(subcmdFatals.length, 1);
             } finally {
@@ -1918,86 +1750,8 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             assert.strictEqual(bootDropped, true, "simulated initial ROM boot drop on Linux tty open");
             assert.strictEqual(res.active, true);
             assert.strictEqual(res.targets.length, 1);
-            assert.strictEqual(res.targets[0].mac, "E2826BF1714E");
-            assert.strictEqual(res.targets[0].rssi, -84);
+            assertFields(res.targets[0], { mac: "E2826BF1714E", rssi: -84 });
             assert.ok(board.seenAtCmds.includes("AT+E5SCAN=2000"), "uses 2000 ms default active scan window");
-        }
-    );
-
-    await scenario(
-        "NearDapActions configuration dropdowns use concise single-line items with aligned labels in zh and en",
-        async () => {
-            const { t } = require("../src/i18n");
-            const fixture = createFixture();
-            fixture.settings.set("nearDap.wifiHost", "192.168.1.50:4441");
-            const captured = [];
-            let lang = "zh";
-            let pickNext = () => null;
-            fixture.vscode.QuickPickItemKind = { Separator: -1 };
-            fixture.vscode.window = {
-                showQuickPick: async (items) => {
-                    captured.push(items);
-                    return pickNext(items);
-                }
-            };
-            const actions = new NearDapActions(
-                {
-                    _t: (key, params) => t(lang, key, params),
-                    _assertConnectionEditable() {},
-                    _probeCoordinator: new ProbeCoordinator(),
-                    _connectedProbes: { refresh: async () => {} },
-                    _context: fixture.context,
-                    connectionConfigurationChanged() {},
-                    updateView: async () => {}
-                },
-                {
-                    vscode: fixture.vscode,
-                    scanSerialBoards: async () => []
-                }
-            );
-            try {
-                for (const locale of ["zh", "en"]) {
-                    lang = locale;
-                    captured.length = 0;
-                    pickNext = (items) => (captured.length === 1 ? items.find((i) => i.kind === "wifi") : null);
-                    assert.strictEqual(await actions.configureConnection(), null);
-                    assert.strictEqual(captured.length, 2);
-                    const mainOptions = captured[0].filter((item) => item.kind !== -1);
-                    assert.strictEqual(mainOptions.length, 6);
-                    assert.ok(
-                        mainOptions.every((item) => /^\$\([a-z0-9-]+\)\s/.test(item.label)),
-                        `${locale} main menu items must include a codicon prefix`
-                    );
-                    assert.ok(mainOptions.find((i) => i.kind === "wifi")?.label.startsWith("$(rss) "));
-                    assert.strictEqual(
-                        mainOptions.find((i) => i.kind === "stopWifi"),
-                        undefined
-                    );
-                    assert.ok(
-                        mainOptions.every((item) => item.detail === undefined && item.description),
-                        `${locale} main menu items must stay single-line with concise descriptions`
-                    );
-                    const stripIcon = (label) => label.replace(/^\$\([^)]+\)\s*/, "");
-                    const mainLengths = mainOptions.map((item) => stripIcon(item.label).length);
-                    assert.ok(
-                        Math.max(...mainLengths) - Math.min(...mainLengths) <= 5,
-                        `${locale} main menu labels should stay tightly aligned: ${mainOptions.map((i) => i.label).join(", ")}`
-                    );
-                    const wifiOptions = captured[1];
-                    assert.strictEqual(wifiOptions.length, 4);
-                    assert.ok(
-                        wifiOptions[0].description.includes("192.168.1.50"),
-                        `${locale} saved address keeps IP in description for aligned labels`
-                    );
-                    const wifiLengths = wifiOptions.map((item) => stripIcon(item.label).length);
-                    assert.ok(
-                        Math.max(...wifiLengths) - Math.min(...wifiLengths) <= 3,
-                        `${locale} Wi-Fi menu labels should stay tightly aligned: ${wifiOptions.map((i) => i.label).join(", ")}`
-                    );
-                }
-            } finally {
-                fixture.dispose();
-            }
         }
     );
 

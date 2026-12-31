@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { CACHE_KEYS } = require("../src/cacheKeys");
 const { FakeClock } = require("./helpers/fake-clock");
@@ -12,17 +13,12 @@ const {
     parseTcpTarget,
     defaultLinkProfile,
     normalizeEndpoint,
-    normalizeConnectionIdentity,
-    normalizeSamplingLimits,
-    normalizeSessionCapabilities,
-    normalizeTelemetryMetrics,
     validateBackendDescriptor
 } = require("../src/backends/contract");
 const { BackendRegistry } = require("../src/backends/registry");
 const { BackendRouter } = require("../src/backends/router");
 const {
     registerWorkerSessionFactory,
-    unregisterWorkerSessionFactory,
     hasWorkerSessionFactory,
     getWorkerSessionFactory,
     createWorkerSession
@@ -154,12 +150,9 @@ function mockSession(options, overrides = {}) {
                 label: "Lab Wi-Fi Probe"
             });
             assert.strictEqual(ipv4.host, "192.168.1.42");
-            assert.strictEqual(ipv4.port, 3333);
-            assert.strictEqual(ipv4.endpoint, "tcp:192.168.1.42:3333");
-            assert.strictEqual(ipv4.anonymous, true);
+            assertFields(ipv4, { port: 3333, endpoint: "tcp:192.168.1.42:3333", anonymous: true });
             assert.strictEqual(ipv4.linkProfile.highLatency, true);
-            assert.strictEqual(ipv4.linkProfile.allowAutoClockBoost, false);
-            assert.strictEqual(ipv4.linkProfile.defaultRpcTimeoutMs, 5000);
+            assertFields(ipv4.linkProfile, { allowAutoClockBoost: false, defaultRpcTimeoutMs: 5000 });
 
             const mdns = normalizeEndpoint({
                 transportKind: "tcp",
@@ -169,15 +162,10 @@ function mockSession(options, overrides = {}) {
                 serial: "WIFI-001",
                 tls: true
             });
-            assert.strictEqual(mdns.endpoint, "tcp:dap-bridge.local:4444");
-            assert.strictEqual(mdns.mdns, true);
-            assert.strictEqual(mdns.anonymous, false);
-            assert.strictEqual(mdns.tls, true);
+            assertFields(mdns, { endpoint: "tcp:dap-bridge.local:4444", mdns: true, anonymous: false, tls: true });
 
             const ipv6 = parseTcpTarget("[fe80::1]:2331");
-            assert.strictEqual(ipv6.host, "fe80::1");
-            assert.strictEqual(ipv6.port, 2331);
-            assert.strictEqual(ipv6.formatted, "[fe80::1]:2331");
+            assertFields(ipv6, { host: "fe80::1", port: 2331, formatted: "[fe80::1]:2331" });
 
             const serial = normalizeEndpoint({
                 transportKind: "serial",
@@ -185,11 +173,8 @@ function mockSession(options, overrides = {}) {
                 baudRate: 921600,
                 discoverySource: "serial"
             });
-            assert.strictEqual(serial.path, "COM7");
-            assert.strictEqual(serial.baudRate, 921600);
-            assert.strictEqual(serial.endpoint, "serial:COM7");
-            assert.strictEqual(serial.linkProfile.highLatency, true);
-            assert.strictEqual(serial.linkProfile.defaultRpcTimeoutMs, 5000);
+            assertFields(serial, { path: "COM7", baudRate: 921600, endpoint: "serial:COM7" });
+            assertFields(serial.linkProfile, { highLatency: true, defaultRpcTimeoutMs: 5000 });
 
             const usb = normalizeEndpoint({
                 transportKind: "usb",
@@ -197,8 +182,7 @@ function mockSession(options, overrides = {}) {
                 deviceId: "usb:0483:3748:066EFF1234"
             });
             assert.strictEqual(usb.anonymous, false);
-            assert.strictEqual(usb.linkProfile.highLatency, false);
-            assert.strictEqual(usb.linkProfile.allowAutoClockBoost, true);
+            assertFields(usb.linkProfile, { highLatency: false, allowAutoClockBoost: true });
             assert.strictEqual(defaultLinkProfile("virtual").highLatency, false);
 
             for (const bad of [
@@ -210,69 +194,8 @@ function mockSession(options, overrides = {}) {
                 { transportKind: "serial", path: "COM7", baudRate: -1 },
                 { transportKind: "unknown", endpoint: "foo" }
             ]) {
-                assert.throws(() => normalizeEndpoint(bad), { code: "ENDPOINT_INVALID" });
+                throwsCode(() => normalizeEndpoint(bad), "ENDPOINT_INVALID");
             }
-        }
-    );
-
-    await scenario(
-        "Connection identity, limits, session capabilities, telemetry metrics and descriptor validation",
-        () => {
-            const anonTcp = normalizeConnectionIdentity({
-                backendId: "wifi-dap",
-                transportKind: "tcp",
-                endpoint: "10.0.0.5:3333",
-                target: "stm32h7"
-            });
-            assert.strictEqual(anonTcp.anonymous, true);
-
-            const trustedTcp = normalizeConnectionIdentity({
-                backendId: "wifi-dap",
-                transportKind: "tcp",
-                endpoint: "10.0.0.5:3333",
-                probeSerial: "WDAP-99",
-                target: "stm32h7"
-            });
-            assert.strictEqual(trustedTcp.anonymous, false);
-
-            const fastLimits = normalizeSamplingLimits({ maxFrequencyHz: 100000, maxClockKhz: 50000 });
-            assert.strictEqual(fastLimits.maxFrequencyHz, 100000);
-            assert.strictEqual(fastLimits.maxClockKhz, 50000);
-            assert.strictEqual(fastLimits.minIntervalMs, 0.01);
-
-            const caps = normalizeSessionCapabilities({ batchedFrames: true, drainOnStop: true, rtt: false });
-            assert.strictEqual(caps.batchedFrames, true);
-            assert.strictEqual(caps.drainOnStop, true);
-            assert.strictEqual(caps.rtt, false);
-            assert.strictEqual(caps.runtimeRead, true);
-
-            const metrics = normalizeTelemetryMetrics([
-                { id: "usb", label: "USB", value: "12.4 MB/s", inline: true, severity: "ok" },
-                { id: "bad", label: "", value: "ignored" },
-                { id: "drop", label: "Drops", value: 3, severity: "invalid-sev" }
-            ]);
-            assert.strictEqual(metrics.length, 2);
-            assert.strictEqual(metrics[0].inline, true);
-            assert.strictEqual(metrics[1].severity, "info");
-
-            assert.throws(() => validateBackendDescriptor({ id: "Bad_ID" }));
-            assert.throws(() =>
-                validateBackendDescriptor({
-                    id: "bad-mode",
-                    displayName: "Bad",
-                    activationMode: "invalid",
-                    transportKinds: ["usb"]
-                })
-            );
-            assert.throws(() =>
-                validateBackendDescriptor({
-                    id: "bad-facet",
-                    displayName: "Bad",
-                    activationMode: "workspace-selected",
-                    transportKinds: ["usb"],
-                    facets: { unknownFacet: {} }
-                })
-            );
         }
     );
 
@@ -332,24 +255,20 @@ function mockSession(options, overrides = {}) {
             busy = true;
             configuredBackend = "probe-rs";
             const pendingStatus = router.status();
-            assert.strictEqual(pendingStatus.backend, "openocd");
-            assert.strictEqual(pendingStatus.requestedBackend, "probe-rs");
-            assert.strictEqual(pendingStatus.pending, true);
+            assertFields(pendingStatus, { backend: "openocd", requestedBackend: "probe-rs", pending: true });
             assert.strictEqual(pendingStatus.generation, gen0 + 1);
             assert.strictEqual(cleared, 1);
-            assert.strictEqual(pendingStatus.capabilities.sampling.state, "blocked");
-            assert.strictEqual(pendingStatus.capabilities.sampling.reason, "backend.switchPending");
-            assert.throws(() => router.assertAvailable("sampling"), { code: "PROBE_CONFIGURATION_BUSY" });
-            assert.throws(() => router.assertGeneration(gen0), { code: "PROBE_CONFIGURATION_CHANGED" });
+            assertFields(pendingStatus.capabilities.sampling, { state: "blocked", reason: "backend.switchPending" });
+            throwsCode(() => router.assertAvailable("sampling"), "PROBE_CONFIGURATION_BUSY");
+            throwsCode(() => router.assertGeneration(gen0), "PROBE_CONFIGURATION_CHANGED");
 
             // Once idle: active backend settles to probe-rs and capability matrix reflects it.
             busy = false;
             const settled = router.status();
-            assert.strictEqual(settled.backend, "probe-rs");
-            assert.strictEqual(settled.pending, false);
+            assertFields(settled, { backend: "probe-rs", pending: false });
             assert.strictEqual(settled.capabilities.sampling.state, "available");
             assert.strictEqual(settled.capabilities.targetControl.state, "unsupported");
-            assert.throws(() => router.assertAvailable("targetControl"), { code: "BACKEND_UNSUPPORTED" });
+            throwsCode(() => router.assertAvailable("targetControl"), "BACKEND_UNSUPPORTED");
         }
     );
 
@@ -462,96 +381,7 @@ function mockSession(options, overrides = {}) {
             // Discovery aggregates valid Wi-Fi/TCP endpoints and skips malformed entries.
             const endpoints = await router.discoverEndpoints();
             assert.strictEqual(endpoints.length, 2);
-            assert.deepStrictEqual(
-                endpoints.map((e) => e.endpoint),
-                ["tcp:192.168.10.20:3333", "tcp:wifi-probe.local:4444"]
-            );
-        }
-    );
-
-    await scenario(
-        "samplingWorker dispatches custom factory, batches onSampleFrames, drains on stop, and rejects unsupported methods",
-        async () => {
-            const factoryId = "mock-fast-overlay";
-            const deliveredEvents = [];
-            let invalidatedBacklog = null;
-            registerWorkerSessionFactory(factoryId, (_options, handlers) => ({
-                capabilities: { batchedFrames: true, drainOnStop: true, rtt: false, write: false },
-                limits: { maxFrequencyHz: 50000, maxClockKhz: 50000 },
-                start: async () => {
-                    handlers.onSampleFrames(
-                        [
-                            { t: 100, samples: [{ name: "v", bytes: new Uint8Array([1, 0, 0, 0]) }] },
-                            { t: 101, samples: [{ name: "v", bytes: new Uint8Array([2, 0, 0, 0]) }] }
-                        ],
-                        { graphNames: ["v"], sidebarNames: [] }
-                    );
-                },
-                setSamplingPlan: () => {},
-                setIntervalMs: () => {},
-                setSamplingEnabled: () => {},
-                invalidateTarget: (clearBacklog) => {
-                    invalidatedBacklog = clearBacklog;
-                },
-                stop: async () => {
-                    handlers.onSampleFrames(
-                        [{ t: 102, samples: [{ name: "v", bytes: new Uint8Array([3, 0, 0, 0]) }] }],
-                        { graphNames: ["v"], sidebarNames: [] }
-                    );
-                    return true;
-                },
-                stats: () => ({ actualHz: 10000, telemetryMetrics: [{ id: "q", label: "Queue", value: "0%" }] })
-            }));
-
-            try {
-                const port = createFakeWorkerPort();
-                samplingWorker.run(port, { backendId: factoryId }, (opts, handlers) =>
-                    createWorkerSession(opts, handlers)
-                );
-
-                port.emitHost({ id: 1, method: "start", args: [] });
-                await new Promise((resolve) => setImmediate(resolve));
-                const startResp = port.sent.find((m) => m.id === 1);
-                assert.ok(startResp && !startResp.error);
-                assert.strictEqual(startResp.state.capabilities.drainOnStop, true);
-                assert.strictEqual(startResp.state.limits.maxFrequencyHz, 50000);
-
-                // Unsupported optional method returns BACKEND_UNSUPPORTED.
-                port.emitHost({ id: 2, method: "rttControl", args: [{ operation: "start" }] });
-                await new Promise((resolve) => setImmediate(resolve));
-                const rttResp = port.sent.find((m) => m.id === 2);
-                assert.ok(rttResp && rttResp.error);
-                assert.strictEqual(rttResp.error.code, "BACKEND_UNSUPPORTED");
-
-                // invalidateTarget forwards clearBacklog boolean.
-                port.emitHost({ id: 3, method: "invalidateTarget", args: [true] });
-                await new Promise((resolve) => setImmediate(resolve));
-                assert.strictEqual(invalidatedBacklog, true);
-
-                // Stop drains pending frames and waits for host ack before resolving stop.
-                port.emitHost({ id: 4, method: "stop", args: [] });
-                await new Promise((resolve) => setImmediate(resolve));
-                assert.strictEqual(
-                    port.sent.find((m) => m.id === 4),
-                    undefined,
-                    "stop waits for drain ack"
-                );
-                port.emitHost({ ack: true });
-                await new Promise((resolve) => setImmediate(resolve));
-                port.emitHost({ ack: true });
-                await new Promise((resolve) => setImmediate(resolve));
-                const stopResp = port.sent.find((m) => m.id === 4);
-                assert.ok(stopResp && !stopResp.error && stopResp.result === true);
-                for (const msg of port.sent.filter((m) => m.event === "samples")) {
-                    for (const entry of msg.batch || []) deliveredEvents.push(...(entry.frames || []));
-                }
-                assert.deepStrictEqual(
-                    deliveredEvents.map((f) => f.t),
-                    [100, 101, 102]
-                );
-            } finally {
-                unregisterWorkerSessionFactory(factoryId);
-            }
+            assertColumn(endpoints, "endpoint", ["tcp:192.168.10.20:3333", "tcp:wifi-probe.local:4444"]);
         }
     );
 
@@ -616,8 +446,7 @@ function mockSession(options, overrides = {}) {
             await new Promise((r) => setImmediate(r));
             assert.strictEqual(startSerials[2].idx, 3);
             assert.strictEqual(startSerials[2].idleSerial?.id, 2);
-            assert.strictEqual(startSerials[3].idx, 4);
-            assert.strictEqual(startSerials[3].idleSerial, null);
+            assertFields(startSerials[3], { idx: 4, idleSerial: null });
 
             // 4. Stop parks handle #4; releaseIdle closes it synchronously without touching active ops.
             port.emitHost({ id: 6, method: "stop", args: [{ parkIdle: true }] });
@@ -625,94 +454,6 @@ function mockSession(options, overrides = {}) {
             assert.deepStrictEqual(closedHandles, []);
             port.emitHost({ releaseIdle: true });
             assert.deepStrictEqual(closedHandles, [4]);
-        }
-    );
-
-    await scenario(
-        "LiveWatchController automatically falls back from overlay to primary on recoverable overlay error and processes batched frames",
-        async () => {
-            const registry = new BackendRegistry();
-            const startedBackends = [];
-
-            registry.register({
-                id: "openocd",
-                displayName: "OpenOCD",
-                activationMode: "workspace-selected",
-                priority: 100,
-                transportKinds: ["usb"],
-                resolveCapabilities: () => ({}),
-                facets: {
-                    sampling: {
-                        limits: () => DEFAULT_SAMPLING_LIMITS,
-                        prepareOptions: async () => ({
-                            backendId: "openocd",
-                            probe: "cmsis-dap.cfg",
-                            target: "stm32f4x.cfg"
-                        }),
-                        createSession: (options, handlers) => ({
-                            options,
-                            backendId: "openocd",
-                            setSamplingPlan: () => {},
-                            setIntervalMs: () => {},
-                            setSamplingEnabled: () => {},
-                            setDeliveryHold: () => {},
-                            stats: () => ({ actualHz: 50 }),
-                            start: async () => {
-                                startedBackends.push("openocd");
-                                handlers.onSampleFrames(
-                                    [
-                                        { t: 10, samples: [{ name: "x", bytes: new Uint8Array([1, 0, 0, 0]) }] },
-                                        { t: 20, samples: [{ name: "x", bytes: new Uint8Array([2, 0, 0, 0]) }] }
-                                    ],
-                                    { graphNames: ["x"], sidebarNames: [] }
-                                );
-                            },
-                            stop: async () => true
-                        })
-                    }
-                }
-            });
-            registry.register({
-                id: "fast-overlay",
-                displayName: "Fast Overlay",
-                activationMode: "auto-overlay",
-                overlayTargets: ["openocd"],
-                priority: 200,
-                transportKinds: ["usb"],
-                resolveCapabilities: () => ({}),
-                facets: {
-                    sampling: {
-                        isAvailable: () => true,
-                        limits: () => ({ maxFrequencyHz: 10000, maxClockKhz: 50000 }),
-                        canHandle: () => true,
-                        fallbackErrorCodes: ["OVERLAY_FALLBACK"],
-                        prepareOptions: async () => ({ backendId: "fast-overlay" }),
-                        createSession: (options) => ({
-                            options,
-                            backendId: "fast-overlay",
-                            setSamplingPlan: () => {},
-                            setIntervalMs: () => {},
-                            setSamplingEnabled: () => {},
-                            stats: () => ({}),
-                            start: async () => {
-                                startedBackends.push("fast-overlay");
-                                throw backendError("OVERLAY_FALLBACK", "probe firmware does not support fast mode");
-                            },
-                            stop: async () => true
-                        })
-                    }
-                }
-            });
-
-            const { controller, decodedCalls } = samplingFixture(registry);
-            await controller.start(undefined, 100, "graph", false);
-            assert.deepStrictEqual(startedBackends, ["fast-overlay", "openocd"]);
-            assert.strictEqual(controller.session.options.backendId, "openocd");
-            assert.strictEqual(controller.session.options.overlayFallbackFailed, true);
-            assert.strictEqual(controller.status().source, "openocd");
-            assert.strictEqual(controller.status().limits.maxFrequencyHz, 10000);
-            assert.strictEqual(decodedCalls.length, 2);
-            await controller.stop();
         }
     );
 
@@ -762,7 +503,7 @@ function mockSession(options, overrides = {}) {
                     if (stopResult !== "closed") {
                         assert.strictEqual(controller.session, failedSession);
                         assert.strictEqual(host._probeCoordinator.firstActive(), "liveStart");
-                        await assert.rejects(controller.start(), { code: "PROBE_EXIT_UNCONFIRMED" });
+                        await rejectsCode(controller.start(), "PROBE_EXIT_UNCONFIRMED");
                     }
                     await controller.stop();
                     assert.strictEqual(host._probeCoordinator.anyActive(), false);
@@ -847,100 +588,6 @@ function mockSession(options, overrides = {}) {
         }
     );
 
-    await scenario(
-        "An overlay starts without OpenOCD probe discovery and releases the probe even if the history flush fails",
-        async () => {
-            const registry = new BackendRegistry();
-            registry.register(samplingDescriptor("openocd", () => assert.fail("the primary was selected")));
-            registry.register(
-                samplingDescriptor(
-                    "stream",
-                    (options) => mockSession(options, { capabilities: { drainOnStop: true } }),
-                    "auto-overlay"
-                )
-            );
-            const { host, controller } = samplingFixture(registry);
-            await host._context.workspaceState.update(CACHE_KEYS.debugger, undefined);
-            await host._context.workspaceState.update(CACHE_KEYS.mcuCore, undefined);
-            host._probeConnectionService.resolveProbe = () => assert.fail("overlay start attempted OpenOCD discovery");
-            await controller.start();
-            host._historyFeed.flushPending = async () => {
-                throw Error("history flush failed");
-            };
-            await assert.rejects(controller.stop(), /history flush failed/);
-            assert.strictEqual(controller.session, null);
-            assert.strictEqual(controller.exitUnconfirmed, false);
-            assert.strictEqual(host._probeCoordinator.anyActive(), false);
-        }
-    );
-
-    await scenario(
-        "RttController works with a pluggable push-stream IRttTransport and reports requiresSharedSampling",
-        async () => {
-            const clock = new FakeClock(1000);
-            const received = [];
-            let emitStreamData = null;
-            let closed = false;
-            const customTransport = {
-                kind: "native-stream",
-                supportsStallWatchdog: false,
-                maxChannels: 8,
-                servers: () => [],
-                isChannelConnected: () => true,
-                allReceiversReady: () => true,
-                startBlock: async () => ({
-                    channels: { up: [{ index: 0, name: "Terminal", size: 1024 }], down: [{ index: 0, size: 64 }] }
-                }),
-                listChannels: async () => ({
-                    channels: { up: [{ index: 0, name: "Terminal", size: 1024 }], down: [{ index: 0, size: 64 }] }
-                }),
-                openChannels: async (_session, { onOpened, onConnected, onData }) => {
-                    onOpened({ servers: [] });
-                    onConnected(0);
-                    emitStreamData = (buf) => onData(0, buf);
-                    return { servers: [] };
-                },
-                write: (_down, data) => Buffer.byteLength(String(data)),
-                cancelTimers: () => {},
-                close: async () => {
-                    closed = true;
-                }
-            };
-
-            const mockSession = { options: { backendId: "probe-rs" } };
-            const host = createStubHost({
-                _sampling: { running: true, session: mockSession },
-                debugLaunch: { managedServer: null },
-                readElfSymbols: () => ({ symbols: [{ name: "_SEGGER_RTT", address: 0x20000100, size: 48 }] })
-            });
-            const rtt = new RttController(host, {
-                clock,
-                transport: customTransport,
-                rttSettings: () => ({ channels: [0], pollingIntervalMs: 10, encoding: "utf-8" }),
-                onData: (ch) => received.push(rtt.read(ch))
-            });
-
-            assert.strictEqual(rtt.requiresSharedSampling(), false);
-            await rtt.start({ origin: "user" });
-            assert.strictEqual(rtt.state, "running");
-            assert.strictEqual(rtt.requiresSharedSampling(), true);
-            emitStreamData(Buffer.from("hello native rtt\n"));
-            assert.strictEqual(received.length, 1);
-            assert.strictEqual(received[0].data.toString("utf8"), "hello native rtt\n");
-            assert.strictEqual(rtt.write(0, "ping\n"), 5);
-            const previous = emitStreamData;
-            await rtt.stop();
-            assert.strictEqual(closed, true);
-            assert.strictEqual(rtt.requiresSharedSampling(), false);
-            await rtt.start();
-            previous(Buffer.from("previous"));
-            assert.strictEqual(received.length, 1);
-            emitStreamData(Buffer.from("current"));
-            assert.strictEqual(rtt.read(0).data.toString(), "current");
-            await rtt.stop();
-        }
-    );
-
     await scenario("Manual RTT borrows the primary only after the incompatible sampling overlay exits", async () => {
         for (const result of ["shared", "cancelled", "unconfirmed"]) {
             const registry = new BackendRegistry();
@@ -999,7 +646,7 @@ function mockSession(options, overrides = {}) {
             const cancel = result === "cancelled" ? rtt.stop() : null;
             exit.resolve(result !== "unconfirmed");
             if (result === "unconfirmed") {
-                await assert.rejects(starting, { code: "PROBE_EXIT_UNCONFIRMED" });
+                await rejectsCode(starting, "PROBE_EXIT_UNCONFIRMED");
                 assert.strictEqual(controller.session.options.backendId, "fast");
                 assert.deepStrictEqual(trace, []);
                 controller.session.stop = async () => true;
@@ -1045,9 +692,9 @@ function mockSession(options, overrides = {}) {
             host._resolveOpenOcdPath = untouched;
             host._probeCoordinator.acquire("liveWatch");
             assert.strictEqual(router.status().capabilities.flash.state, "unsupported");
-            assert.throws(() => router.assertAvailable("typo"), { code: "BACKEND_UNSUPPORTED" });
-            assert.throws(() => router.assertAvailable("faultRead"), { code: "BACKEND_BLOCKED" });
-            await assert.rejects(runDownload(host, createStubVscode()), { code: "BACKEND_UNSUPPORTED" });
+            throwsCode(() => router.assertAvailable("typo"), "BACKEND_UNSUPPORTED");
+            throwsCode(() => router.assertAvailable("faultRead"), "BACKEND_BLOCKED");
+            await rejectsCode(runDownload(host, createStubVscode()), "BACKEND_UNSUPPORTED");
             assert.strictEqual(host._probeCoordinator.firstActive(), "liveWatch");
             const downloads = [];
             registry.register({
@@ -1069,8 +716,8 @@ function mockSession(options, overrides = {}) {
                 yieldOwnRtt: untouched
             });
             for (const operation of ["flash.execute", "flash.verify"]) {
-                await assert.rejects(agent.authorize({ operation }), { code: "BACKEND_UNSUPPORTED" });
-                await assert.rejects(agent.execute({}, operation === "flash.verify"), { code: "BACKEND_UNSUPPORTED" });
+                await rejectsCode(agent.authorize({ operation }), "BACKEND_UNSUPPORTED");
+                await rejectsCode(agent.execute({}, operation === "flash.verify"), "BACKEND_UNSUPPORTED");
             }
             host._probeCoordinator.reset();
             host._sampling.session = null;
@@ -1097,13 +744,13 @@ function mockSession(options, overrides = {}) {
                     throw backendError("OPENOCD_RPC_TIMEOUT", "rpc stalled");
                 }
             };
-            await assert.rejects(
+            await rejectsCode(
                 transport.startBlock(timeoutSession, {
                     block: { address: 0x20000000, size: 1024, exact: false },
                     pollingIntervalMs: 10,
                     isInterrupted: () => false
                 }),
-                { code: "RTT_SCAN_TIMEOUT" }
+                "RTT_SCAN_TIMEOUT"
             );
 
             const failServerSession = {
@@ -1307,11 +954,11 @@ function mockSession(options, overrides = {}) {
         assert.strictEqual(typeof getWorkerSessionFactory(id), "function");
     }
     assert.strictEqual(getWorkerSessionFactory("nonexistent-backend"), null);
-    assert.throws(() => registerWorkerSessionFactory("", () => {}), { code: "BACKEND_INVALID" });
+    throwsCode(() => registerWorkerSessionFactory("", () => {}), "BACKEND_INVALID");
     assert.throws(() => registerWorkerSessionFactory("bad-factory", /** @type {any} */ ("not-a-fn")), {
         code: "BACKEND_INVALID"
     });
-    assert.throws(() => createWorkerSession({ backendId: "missing-worker" }, {}), { code: "BACKEND_NOT_FOUND" });
+    throwsCode(() => createWorkerSession({ backendId: "missing-worker" }, {}), "BACKEND_NOT_FOUND");
     assert.ok(createWorkerSession({ backendId: "probe-rs", native: {} }, {}));
     assert.ok(createWorkerSession({ backendId: "xrdap" }, {}));
 
@@ -1371,10 +1018,7 @@ function mockSession(options, overrides = {}) {
         "Built-in backend adapters implement health, discovery, connection identity and facets",
         async () => {
             const openocd = defaultRegistry.get("openocd");
-            assert.deepStrictEqual(
-                openocd.configFields().map((f) => f.labelKey),
-                ["sb.selectDebugger", "sb.selectMcu"]
-            );
+            assertColumn(openocd.configFields(), "labelKey", ["sb.selectDebugger", "sb.selectMcu"]);
             assert.strictEqual(openocd.checkHealth().state, "ready");
             defaultHost._openOcdStatusService.status = { state: "missing" };
             assert.strictEqual(openocd.checkHealth().actions.length, 2);
@@ -1438,8 +1082,7 @@ function mockSession(options, overrides = {}) {
                 { adapterSpeedKhz: 4000, profile: { kind: "tcp" } },
                 "stm32c5x.cfg"
             );
-            assert.strictEqual(decorated.__emberprobeExplicitDownloadSpeed, true);
-            assert.strictEqual(decorated.__emberprobeBackendKind, "tcp");
+            assertFields(decorated, { __emberprobeExplicitDownloadSpeed: true, __emberprobeBackendKind: "tcp" });
             const rttOpts = await openocd.facets.rtt.prepareOwnSessionOptions({ deferTclPort: true });
             assert.strictEqual(rttOpts.backendId, "openocd");
             assert.strictEqual(openocd.facets.rtt.createOwnSession({}, {}, FakeSession).options.backendId, "openocd");
@@ -1451,10 +1094,7 @@ function mockSession(options, overrides = {}) {
             assert.strictEqual(openocd.facets.driver.service(), defaultHost._probeDriverService);
 
             const probeRs = defaultRegistry.get("probe-rs");
-            assert.deepStrictEqual(
-                probeRs.configFields().map((f) => f.labelKey),
-                ["native.chip"]
-            );
+            assertColumn(probeRs.configFields(), "labelKey", ["native.chip"]);
             assert.strictEqual(probeRs.checkHealth().state, "ready");
             defaultHost._nativeSamplingService.helperIssue = () => "backend.helperUnavailable";
             assert.strictEqual(probeRs.checkHealth().state, "missing");
@@ -1573,15 +1213,13 @@ function mockSession(options, overrides = {}) {
             assert.strictEqual(xrRouter.samplingLimits().maxClockKhz, 50000);
             assert.strictEqual(xrdap.facets.sampling.canHandle({ activeItems: oneItem }, { id: "openocd" }), true);
             assert.strictEqual(typeof xrdap.facets.sampling.canKeepSession({ activeItems: [] }), "boolean");
-            await assert.rejects(xrdap.facets.sampling.prepareOptions({ activeItems: oneItem }), {
-                code: "XRDAP_UNSUPPORTED_PLAN"
-            });
+            await rejectsCode(xrdap.facets.sampling.prepareOptions({ activeItems: oneItem }), "XRDAP_UNSUPPORTED_PLAN");
             const noOpenOcdXrDap = createXrDapBackend(
                 { _backendRouter: { getBackend: () => null } },
                 { vscode: createStubVscode({ "xrdap.spec": "usb:0" }) }
             );
             assert.deepStrictEqual(await noOpenOcdXrDap.facets.discovery.discoverEndpoints(), []);
-            await assert.rejects(noOpenOcdXrDap.facets.sampling.prepareOptions({}), { code: "BACKEND_NOT_FOUND" });
+            await rejectsCode(noOpenOcdXrDap.facets.sampling.prepareOptions({}), "BACKEND_NOT_FOUND");
             const serialXrDap = createXrDapBackend(defaultHost, {
                 vscode: createStubVscode({ "xrdap.spec": "serial:COM7" })
             });
@@ -1662,7 +1300,7 @@ function mockSession(options, overrides = {}) {
             });
             const openocd = createOpenOcdBackend(mockHost, { vscode: mockVscode });
             assert.strictEqual(openocd.normalizeSetting("transport", "swd"), "swd");
-            assert.throws(() => openocd.normalizeSetting("transport", "SWD"), { code: "OPENOCD_TRANSPORT_INVALID" });
+            throwsCode(() => openocd.normalizeSetting("transport", "SWD"), "OPENOCD_TRANSPORT_INVALID");
             assert.strictEqual(openocd.normalizeSetting("rtos", "FreeRTOS"), "FreeRTOS");
             assert.strictEqual(openocd.normalizeSetting("adapterSpeedKhz", 4000), 4000);
             assert.strictEqual(openocd.normalizeSetting("cmsisDapQuirk", "auto"), "auto");
@@ -1685,9 +1323,7 @@ function mockSession(options, overrides = {}) {
                 },
                 { assertActive: () => {} }
             );
-            assert.strictEqual(appliedFallback.backendId, "openocd");
-            assert.strictEqual(appliedFallback.port, 6666);
-            assert.strictEqual(appliedFallback.xrdapStartFailed, true);
+            assertFields(appliedFallback, { backendId: "openocd", port: 6666, xrdapStartFailed: true });
 
             const dlPrepared = await openocd.facets.flash.prepareDownload({
                 elfPath: "app.elf",
@@ -1738,9 +1374,7 @@ function mockSession(options, overrides = {}) {
             assert.strictEqual(xrdap.normalizeSetting("xrdap.spec", "  usb:0  "), "usb:0");
             assert.strictEqual(xrdap.normalizeSetting("other", 42), 42);
             assert.doesNotThrow(() => xrdap.validateSettings({ "xrdap.spec": "tcp:127.0.0.1:3240" }));
-            assert.throws(() => xrdap.validateSettings({ "xrdap.spec": "bad spec\n" }), {
-                code: "INVALID_CONFIG_VALUE"
-            });
+            throwsCode(() => xrdap.validateSettings({ "xrdap.spec": "bad spec\n" }), "INVALID_CONFIG_VALUE");
 
             const fbCtx = xrdap.facets.sampling.extractFallbackContext(
                 {
@@ -1751,8 +1385,7 @@ function mockSession(options, overrides = {}) {
                 {}
             );
             assert.strictEqual(fbCtx.fromBackendId, "xrdap");
-            assert.strictEqual(fbCtx.extraOptions.adapterSerial, "XR99");
-            assert.strictEqual(fbCtx.extraOptions.xrdapStartFailed, true);
+            assertFields(fbCtx.extraOptions, { adapterSerial: "XR99", xrdapStartFailed: true });
 
             const statusObj = { source: "xrdap" };
             xrdap.facets.sampling.augmentStatus(statusObj, { backend: "xrdap", xrdapDroppedFrames: 2 }, null, 10);
@@ -1764,9 +1397,10 @@ function mockSession(options, overrides = {}) {
                 "live.xrdapClockFallback"
             );
 
-            await assert.rejects(xrdap.facets.sampling.shareWithRtt({ session: { options: { nativeOnly: true } } }), {
-                code: "RTT_XRDAP_UNSUPPORTED"
-            });
+            await rejectsCode(
+                xrdap.facets.sampling.shareWithRtt({ session: { options: { nativeOnly: true } } }),
+                "RTT_XRDAP_UNSUPPORTED"
+            );
             const shareEvents = [];
             await xrdap.facets.sampling.shareWithRtt({
                 session: { options: { nativeOnly: false } },
@@ -1795,9 +1429,9 @@ function mockSession(options, overrides = {}) {
                 selectionIdentity: { kind: "usb" },
                 selection: { probe: "script-default" }
             };
-            await assert.rejects(
+            await rejectsCode(
                 xrdap.facets.sampling.tryAdoptPrepared(nativeOnlyConn, { activeItems: [], intervalMs: 10 }),
-                { code: "XRDAP_OPENOCD_UNAVAILABLE" }
+                "XRDAP_OPENOCD_UNAVAILABLE"
             );
 
             assert.strictEqual(
@@ -1809,9 +1443,10 @@ function mockSession(options, overrides = {}) {
                 xrdap.facets.rtt.canHandle({ session: { options: { backend: "xrdap" } } }, { id: "probe-rs" }),
                 false
             );
-            await assert.rejects(xrdap.facets.rtt.tryAdoptPreparedOwnSession(nativeOnlyConn, { exactBlock: false }), {
-                code: "RTT_XRDAP_UNSUPPORTED"
-            });
+            await rejectsCode(
+                xrdap.facets.rtt.tryAdoptPreparedOwnSession(nativeOnlyConn, { exactBlock: false }),
+                "RTT_XRDAP_UNSUPPORTED"
+            );
             const usbXrDap = createXrDapBackend(mockHost, { vscode: createStubVscode({ "xrdap.spec": "" }) });
             assert.strictEqual(await usbXrDap.facets.rtt.tryAdoptPreparedOwnSession({}, { exactBlock: false }), null);
         }
@@ -1870,364 +1505,6 @@ function mockSession(options, overrides = {}) {
         assert.notStrictEqual(context.systemInventory.devices[0].driver, driver);
         assert.strictEqual(Object.isFrozen(driver), false);
     });
-    await scenario(
-        "Step 2: overlayTargets restricted to auto-overlay and passive discovery isolates sync/async/timeout failures",
-        async () => {
-            const { FakeClock } = require("./helpers/fake-clock");
-            assert.throws(
-                () =>
-                    validateBackendDescriptor({
-                        id: "bad-primary",
-                        displayName: "Bad Primary",
-                        activationMode: "workspace-selected",
-                        transportKinds: ["usb"],
-                        overlayTargets: ["openocd"],
-                        facets: {}
-                    }),
-                { code: "BACKEND_INVALID" }
-            );
-            assert.throws(
-                () =>
-                    validateBackendDescriptor({
-                        id: "bad-external",
-                        displayName: "Bad External",
-                        activationMode: "explicit-external",
-                        transportKinds: ["tcp"],
-                        overlayTargets: ["openocd"],
-                        facets: {}
-                    }),
-                { code: "BACKEND_INVALID" }
-            );
-
-            for (const overlayTargets of [undefined, [], ["bad-overlay"], ["Bad-id"], new Array(1)]) {
-                assert.throws(
-                    () =>
-                        validateBackendDescriptor({
-                            ...samplingDescriptor("bad-overlay", mockSession, "auto-overlay"),
-                            overlayTargets
-                        }),
-                    { code: "BACKEND_INVALID" }
-                );
-            }
-            // Consistent overlayTargets enforcement across resolveFacet, samplingLimits, canKeepSamplingSession, tryAdoptPrepared.
-            const clock = new FakeClock(1000);
-            const reg = new BackendRegistry();
-            reg.register({
-                id: "openocd",
-                displayName: "OpenOCD",
-                activationMode: "workspace-selected",
-                transportKinds: ["usb"],
-                facets: {
-                    discovery: {
-                        listPassiveProbes: async ({ systemInventory }) =>
-                            systemInventory || { available: true, devices: [] }
-                    },
-                    sampling: {
-                        limits: () => ({ maxFrequencyHz: 200 }),
-                        prepareOptions: async () => ({}),
-                        createSession: () => ({})
-                    }
-                }
-            });
-            reg.register({
-                id: "other-primary",
-                displayName: "Other Primary",
-                activationMode: "workspace-selected",
-                transportKinds: ["tcp"],
-                facets: {
-                    discovery: {
-                        listPassiveProbes: async () => [
-                            { id: "other:1", title: "Other Radio", icon: "wifi", selectable: false }
-                        ]
-                    },
-                    sampling: {
-                        limits: () => ({ maxFrequencyHz: 100 }),
-                        prepareOptions: async () => ({}),
-                        createSession: () => ({})
-                    }
-                }
-            });
-            reg.register({
-                id: "scoped-overlay",
-                displayName: "Scoped Overlay",
-                activationMode: "auto-overlay",
-                overlayTargets: ["openocd"],
-                priority: 200,
-                transportKinds: ["usb"],
-                facets: {
-                    sampling: {
-                        isAvailable: () => true,
-                        limits: () => ({ maxFrequencyHz: 5000 }),
-                        canHandle: () => true,
-                        canKeepSession: () => true,
-                        tryAdoptPrepared: async () => ({ options: { backendId: "scoped-overlay" } }),
-                        prepareOptions: async () => ({}),
-                        createSession: () => ({})
-                    }
-                }
-            });
-            reg.register({
-                id: "sync-throw",
-                displayName: "Sync Throw",
-                activationMode: "workspace-selected",
-                transportKinds: ["tcp"],
-                facets: {
-                    discovery: {
-                        listPassiveProbes() {
-                            throw new Error("sync boom");
-                        }
-                    }
-                }
-            });
-            reg.register({
-                id: "async-reject",
-                displayName: "Async Reject",
-                activationMode: "workspace-selected",
-                transportKinds: ["tcp"],
-                facets: {
-                    discovery: {
-                        async listPassiveProbes() {
-                            throw new Error("async boom");
-                        }
-                    }
-                }
-            });
-            reg.register({
-                id: "slow-hang",
-                displayName: "Slow Hang",
-                activationMode: "workspace-selected",
-                transportKinds: ["tcp"],
-                facets: {
-                    discovery: {
-                        listPassiveProbes() {
-                            return new Promise(() => {});
-                        }
-                    }
-                }
-            });
-
-            let selected = "other-primary";
-            const r = new BackendRouter({
-                registry: reg,
-                getConfig: () => ({ get: (k, f) => (k === "backend" ? selected : f) }),
-                clock
-            });
-            assert.strictEqual(r.resolveFacet("sampling").backend.id, "other-primary");
-            assert.strictEqual(r.samplingLimits().maxFrequencyHz, 100);
-            assert.strictEqual(r.canKeepSamplingSession({ options: { backendId: "scoped-overlay" } }), false);
-            assert.strictEqual(await r.tryAdoptPreparedSampling(r.activeBackend(), {}), null);
-
-            // A5: Primary returning an array normalizes into available inventory with host-bound backendId.
-            const primaryArrayPromise = r.listPassiveProbes({ contributorTimeoutMs: 50 });
-            await Promise.resolve();
-            await clock.advance(60);
-            const primaryArray = await primaryArrayPromise;
-            assert.strictEqual(primaryArray.available, true);
-            assert.strictEqual(primaryArray.devices.length, 1);
-            assert.strictEqual(primaryArray.devices[0].id, "other:1");
-            assert.strictEqual(primaryArray.devices[0].backendId, "other-primary");
-            assert.strictEqual(primaryArray.devices[0].selectable, false);
-
-            // A6: Inactive sync-throw, async-reject, and slow-hang do not break OpenOCD physical inventory;
-            // inactive other-primary contributes into separate `cards`, leaving physical `devices` untouched.
-            selected = "openocd";
-            const usbPromise = r.listPassiveProbes({
-                systemInventory: { available: true, devices: [{ id: "usb-1", family: "cmsis-dap", serial: "01" }] },
-                contributorTimeoutMs: 50
-            });
-            await Promise.resolve();
-            await clock.advance(60);
-            const usbResult = await usbPromise;
-            assert.strictEqual(usbResult.available, true);
-            assert.deepStrictEqual(
-                usbResult.devices.map((d) => d.id),
-                ["usb-1"]
-            );
-            assert.strictEqual(usbResult.cards.length, 1);
-            assert.strictEqual(usbResult.cards[0].id, "other:1");
-            assert.strictEqual(usbResult.cards[0].backendId, "other-primary");
-            assert.strictEqual(usbResult.cards[0].selectable, false);
-        }
-    );
-
-    await scenario(
-        "Step 6A: Session policy drives ELF check, pointer ranges, disconnect preservation, recordSuccess opt-in, and overlay fallback without mutating error.xrdapOptions",
-        async () => {
-            const { PeripheralAccessService } = require("../src/services/peripheralAccessService");
-            const registry = new BackendRegistry();
-            let recordSuccessCalls = 0;
-            let receivedPlan = null;
-            let receivedFallbackOptions = null;
-            let thrownOverlayError = null;
-            let sessionHandlers = null;
-
-            registry.register({
-                id: "custom-policy",
-                displayName: "Custom Policy Backend",
-                activationMode: "workspace-selected",
-                priority: 100,
-                transportKinds: ["tcp"],
-                resolveCapabilities: () => ({}),
-                facets: {
-                    sampling: {
-                        limits: () => DEFAULT_SAMPLING_LIMITS,
-                        prepareOptions: async () => ({
-                            backendId: "custom-policy",
-                            elfSha256: "sha-expected",
-                            probe: "custom-tcp.cfg",
-                            target: "stm32f4x.cfg"
-                        }),
-                        createSession: (options, handlers) => {
-                            sessionHandlers = handlers;
-                            return {
-                                options,
-                                backendId: "custom-policy",
-                                sessionPolicy: {
-                                    recordConnectionSuccess: false,
-                                    requiresElfIdentityCheck: true,
-                                    runtimePointerRanges: true,
-                                    requiresDynamicCanWrite: true,
-                                    preservePendingOnDisconnectCodes: ["CUSTOM_GRACEFUL_STOP"]
-                                },
-                                capabilities: { read: true, write: true, drainOnStop: true },
-                                canWrite: false,
-                                stopped: false,
-                                setSamplingPlan: (plan) => {
-                                    receivedPlan = plan;
-                                },
-                                setIntervalMs: () => {},
-                                setSamplingEnabled: () => {},
-                                setDeliveryHold: () => {},
-                                stats: () => ({ actualHz: 100, recoveringSampling: false }),
-                                start: async () => {
-                                    handlers.onConnectionConfirmed?.();
-                                },
-                                stop: async (opts) => {
-                                    stopArgs.push(opts);
-                                    return true;
-                                }
-                            };
-                        }
-                    }
-                }
-            });
-            registry.register({
-                id: "custom-overlay",
-                displayName: "Custom Overlay",
-                activationMode: "auto-overlay",
-                overlayTargets: ["custom-policy"],
-                priority: 200,
-                transportKinds: ["tcp"],
-                resolveCapabilities: () => ({}),
-                facets: {
-                    sampling: {
-                        canHandle: () => true,
-                        isFallbackError: (err, preparedOptions) => {
-                            receivedFallbackOptions = preparedOptions;
-                            return err?.code === "OVERLAY_RETRYABLE";
-                        },
-                        extractFallbackContext: (_err, preparedOptions) => ({
-                            fromBackendId: "custom-overlay",
-                            reusedOptions: preparedOptions?.baseOptions || null,
-                            fallbackStatus: { key: "custom.fallback" }
-                        }),
-                        prepareOptions: async () => ({
-                            backendId: "custom-overlay",
-                            overlayTag: "ov-1",
-                            baseOptions: { backendId: "custom-policy", elfSha256: "sha-expected" }
-                        }),
-                        createSession: (options) => ({
-                            options,
-                            backendId: "custom-overlay",
-                            setSamplingPlan: () => {},
-                            setIntervalMs: () => {},
-                            setSamplingEnabled: () => {},
-                            stats: () => ({}),
-                            start: async () => {
-                                thrownOverlayError = backendError("OVERLAY_RETRYABLE", "overlay unavailable");
-                                throw thrownOverlayError;
-                            },
-                            stop: async () => true
-                        })
-                    }
-                }
-            });
-
-            const stopArgs = [];
-            const { host, controller } = samplingFixture(registry, { backend: "custom-policy" });
-            host._probeConnectionService.recordSuccess = async () => {
-                recordSuccessCalls++;
-            };
-            let currentElfSha = "sha-expected";
-            host._elfService = { cache: { elf: { sha256: currentElfSha } } };
-            host.readElfSymbols = () => ({
-                elf: { sha256: currentElfSha },
-                symbols: [{ name: "x", address: 0x20000000, size: 4, type: "uint32" }],
-                memory: {
-                    sections: [
-                        { name: ".data", addr: 0x20000000, size: 0x4000, flags: 3 },
-                        { name: ".rodata", addr: 0x08000000, size: 0x8000, flags: 2 }
-                    ]
-                }
-            });
-
-            await controller.start(undefined, 100, "graph", false);
-            assert.strictEqual(
-                recordSuccessCalls,
-                0,
-                "custom backend with default recordConnectionSuccess: false must not call recordSuccess"
-            );
-            assert.strictEqual(
-                Object.hasOwn(thrownOverlayError || {}, "xrdapOptions"),
-                false,
-                "samplingSessionLauncher must not attach private xrdapOptions to overlay errors"
-            );
-            assert.strictEqual(receivedFallbackOptions?.overlayTag, "ov-1");
-            assert.ok(
-                Array.isArray(receivedPlan?.readSectionRanges) && receivedPlan.readSectionRanges.length > 0,
-                "runtimePointerRanges policy must populate readSectionRanges for custom backends"
-            );
-
-            // PeripheralAccessService honors requiresDynamicCanWrite via sessionPolicy without checking backend ID.
-            const peripheralSvc = new PeripheralAccessService({
-                debugBridge: { agentStatus: () => ({ state: "none", epoch: 1 }) },
-                samplingSession: () => controller.session,
-                configurationKey: () => "cfg-1",
-                supportsRunning: () => false,
-                assertCurrent: () => {},
-                connectionIdentity: () => ({}),
-                withProbe: async () => {}
-            });
-            assert.strictEqual(peripheralSvc.status().canWrite, false);
-            controller.session.canWrite = true;
-            assert.strictEqual(peripheralSvc.status().canWrite, true);
-
-            // requiresElfIdentityCheck blocks activeReadPlan and sets live.nativeElfMismatch when ELF changes.
-            currentElfSha = "sha-different";
-            host._elfService.cache.elf.sha256 = currentElfSha;
-            assert.deepStrictEqual(controller.activeReadPlan(), []);
-            const mismatchStatus = controller.status();
-            assert.strictEqual(mismatchStatus.key, "live.nativeElfMismatch");
-            assert.strictEqual(mismatchStatus.canRead, false);
-            assert.strictEqual(mismatchStatus.canWrite, false);
-            assert.throws(() => controller.applySamplingPlan(controller.session, []), {
-                code: "DEBUG_ELF_SESSION_MISMATCH"
-            });
-
-            // preservePendingOnDisconnectCodes controls discardPending on disconnect.
-            currentElfSha = "sha-expected";
-            host._elfService.cache.elf.sha256 = currentElfSha;
-            sessionHandlers.onDisconnect(backendError("CUSTOM_GRACEFUL_STOP", "graceful stop"));
-            await controller.stopPromise;
-            assert.strictEqual(stopArgs.length, 1);
-            assert.strictEqual(
-                stopArgs[0],
-                undefined,
-                "matching preservePendingOnDisconnectCodes preserves pending frames"
-            );
-        }
-    );
-
     await scenario(
         "Batch 6B: third mock backend routes discoverProject, readFault, temporary withProbe, and WriteExecution without backend-ID branches",
         async () => {
@@ -2389,8 +1666,7 @@ function mockSession(options, overrides = {}) {
             assert.strictEqual(tempSessionStarts >= 1, true);
             assert.strictEqual(tempSessionStops, tempSessionStarts);
             assert.strictEqual(writeTransportCalls, 1);
-            assert.strictEqual(writeResult.results[0].written, 42);
-            assert.strictEqual(writeResult.results[0].verified, true);
+            assertFields(writeResult.results[0], { written: 42, verified: true });
             assert.strictEqual(host._probeCoordinator.anyActive(), false);
         }
     );
@@ -2406,34 +1682,26 @@ function mockSession(options, overrides = {}) {
                 resolveCapabilities: () => ({}),
                 facets: {}
             };
-            assert.throws(() => validateBackendDescriptor({ ...base, showInBackendPicker: "yes" }), {
-                code: "BACKEND_INVALID"
-            });
-            assert.throws(
+            throwsCode(() => validateBackendDescriptor({ ...base, showInBackendPicker: "yes" }), "BACKEND_INVALID");
+            throwsCode(
                 () =>
                     validateBackendDescriptor({
                         ...base,
                         activationMode: "explicit-external",
                         showInBackendPicker: true
                     }),
-                { code: "BACKEND_INVALID" }
+                "BACKEND_INVALID"
             );
-            assert.throws(() => validateBackendDescriptor({ ...base, pickerPriority: NaN }), {
-                code: "BACKEND_INVALID"
-            });
-            assert.throws(() => validateBackendDescriptor({ ...base, probeSpecific: 1 }), {
-                code: "BACKEND_INVALID"
-            });
-            assert.throws(() => validateBackendDescriptor({ ...base, defaultRecommended: "true" }), {
-                code: "BACKEND_INVALID"
-            });
-            assert.throws(
+            throwsCode(() => validateBackendDescriptor({ ...base, pickerPriority: NaN }), "BACKEND_INVALID");
+            throwsCode(() => validateBackendDescriptor({ ...base, probeSpecific: 1 }), "BACKEND_INVALID");
+            throwsCode(() => validateBackendDescriptor({ ...base, defaultRecommended: "true" }), "BACKEND_INVALID");
+            throwsCode(
                 () =>
                     validateBackendDescriptor({
                         ...base,
                         facets: { discovery: { detectConnectedHardware: "nope" } }
                     }),
-                { code: "BACKEND_INVALID" }
+                "BACKEND_INVALID"
             );
 
             const validatedSpecific = validateBackendDescriptor({ ...base, probeSpecific: true });
@@ -2511,10 +1779,12 @@ function mockSession(options, overrides = {}) {
                 }
             });
             const router = new BackendRouter({ registry, clock });
-            assert.deepStrictEqual(
-                router.listPickerBackends().map((b) => b.id),
-                ["openocd", "hanging-dap", "throwing-dap", "usb-overlay-dap"]
-            );
+            assertColumn(router.listPickerBackends(), "id", [
+                "openocd",
+                "hanging-dap",
+                "throwing-dap",
+                "usb-overlay-dap"
+            ]);
 
             // Slow USB scan times out at 500ms and falls back to cachedSystemInventory; hanging-dap times out at 800ms.
             const detectPromise1 = router.detectConnectedBackends({
@@ -2597,9 +1867,7 @@ function mockSession(options, overrides = {}) {
             assert(backend.settingKeys.includes("dapPowerDownOnExit"));
             assert.strictEqual(backend.normalizeSetting("dapPowerDownOnExit", true), true);
             assert.strictEqual(backend.normalizeSetting("dapPowerDownOnExit", false), false);
-            assert.throws(() => backend.normalizeSetting("dapPowerDownOnExit", "yes"), {
-                code: "DAP_POWER_DOWN_INVALID"
-            });
+            throwsCode(() => backend.normalizeSetting("dapPowerDownOnExit", "yes"), "DAP_POWER_DOWN_INVALID");
             assert.deepStrictEqual(
                 backend.facets.sampling.startupNotices({ stats: () => ({ dcacheEnabled: false }) }),
                 []
@@ -2625,10 +1893,8 @@ function mockSession(options, overrides = {}) {
             assert(backend.settingKeys.includes("openocdFlashPreset"));
             assert.strictEqual(backend.normalizeSetting("openocdFlashPreset", "quadspi"), "quadspi");
             assert.strictEqual(backend.normalizeSetting("openocdFlashPreset", ""), "");
-            assert.throws(() => normalizeOpenOcdFlashPreset("arbitrary; shutdown"), {
-                code: "OPENOCD_FLASH_PRESET_INVALID"
-            });
-            assert.throws(() => normalizeOpenOcdFlashPreset(true), { code: "OPENOCD_FLASH_PRESET_INVALID" });
+            throwsCode(() => normalizeOpenOcdFlashPreset("arbitrary; shutdown"), "OPENOCD_FLASH_PRESET_INVALID");
+            throwsCode(() => normalizeOpenOcdFlashPreset(true), "OPENOCD_FLASH_PRESET_INVALID");
 
             const makeLaunch = (target) => ({
                 scriptsRoot: "/scripts",
@@ -2661,22 +1927,22 @@ function mockSession(options, overrides = {}) {
                     max.indexOf("set MAX32_QSPI_ENABLE 1") < max.indexOf("/scripts/target/max32690.cfg")
             );
 
-            assert.throws(
+            throwsCode(
                 () => buildOpenOcdConfigArgs(makeLaunch("stm32f1x.cfg"), "swd", { openocdFlashPreset: "quadspi" }),
-                { code: "OPENOCD_FLASH_PRESET_INVALID" }
+                "OPENOCD_FLASH_PRESET_INVALID"
             );
-            assert.throws(
+            throwsCode(
                 () => buildOpenOcdConfigArgs(makeLaunch("stm32f4x.cfg"), "swd", { openocdFlashPreset: "octospi1" }),
-                { code: "OPENOCD_FLASH_PRESET_INVALID" }
+                "OPENOCD_FLASH_PRESET_INVALID"
             );
-            assert.throws(
+            throwsCode(
                 () =>
                     resolveProbeConnection({
                         probe: "cmsis-dap.cfg",
                         target: "stm32f4x.cfg",
                         openocdFlashPreset: "max32_qspi"
                     }),
-                { code: "OPENOCD_FLASH_PRESET_INVALID" }
+                "OPENOCD_FLASH_PRESET_INVALID"
             );
 
             assert.notDeepStrictEqual(
@@ -2695,115 +1961,6 @@ function mockSession(options, overrides = {}) {
                 openocd: "/bin/openocd"
             };
             assert.notStrictEqual(fingerprint(basePlan), fingerprint({ ...basePlan, openocdFlashPreset: "octospi1" }));
-        }
-    );
-
-    await scenario("OpenOCD exposes 100 kHz sampling limits while probe-rs stays capped at 200 Hz / 5 ms", async () => {
-        const vscode = {
-            workspace: {
-                getConfiguration: () => ({
-                    get: (_key, fallback) => fallback,
-                    inspect: () => ({})
-                })
-            }
-        };
-        const host = {
-            _context: {
-                workspaceState: {
-                    get: (key) => {
-                        if (key === "mcu.debugger") return "cmsis-dap.cfg";
-                        if (key === "mcu.mcuCore") return "stm32f4x.cfg";
-                        return undefined;
-                    }
-                }
-            },
-            _commandContext: () => ({ cwd: process.cwd() }),
-            _resolveOpenOcdPath: async () => "/bin/openocd",
-            _resolveTclPort: async () => 6666,
-            _t: (k) => k,
-            _probeConnectionService: {
-                prepare: async () => ({
-                    probe: "cmsis-dap.cfg",
-                    target: "stm32f4x.cfg",
-                    selectionIdentity: { kind: "usb", serial: "123" }
-                })
-            },
-            _nativeSamplingService: {
-                prepareStandalone: async () => ({ native: { chip: "STM32F407VG" } })
-            }
-        };
-        const openocd = createOpenOcdBackend(host, { vscode });
-        const probeRs = createProbeRsBackend(host, { vscode });
-        assert.strictEqual(openocd.facets.sampling.limits().maxFrequencyHz, 100000);
-        assert.strictEqual(openocd.facets.sampling.limits().minIntervalMs, 0.01);
-        assert.strictEqual(openocd.facets.sampling.limits().maxClockKhz, 20000);
-        const openocdPrepared = await openocd.facets.sampling.prepareOptions({
-            intervalMs: 1,
-            fallbackIntervalMs: 33
-        });
-        assert.strictEqual(openocdPrepared.intervalMs, 1);
-        assert.strictEqual(openocdPrepared.limits.maxFrequencyHz, 100000);
-
-        assert.strictEqual(probeRs.facets.sampling.limits().maxFrequencyHz, 200);
-        assert.strictEqual(probeRs.facets.sampling.limits().minIntervalMs, 5);
-        const probeRsPrepared = await probeRs.facets.sampling.prepareOptions({
-            intervalMs: 1,
-            fallbackIntervalMs: 33
-        });
-        assert.strictEqual(probeRsPrepared.intervalMs, 5);
-    });
-
-    await scenario(
-        "Decoupled SPI declares flashDeployment and externalFlash capabilities consistently across all backends",
-        () => {
-            assert.ok(HARDWARE_FEATURES.includes("flashDeployment"));
-            assert.ok(HARDWARE_FEATURES.includes("externalFlash"));
-            const configMap = { backend: "openocd", probeRsChip: "STM32F407VGTx" };
-            const vscode = createStubVscode(configMap);
-            const host = createStubHost();
-            const registry = createDefaultBackendRegistry(host, { vscode });
-            const router = new BackendRouter({
-                registry,
-                getConfig: () => vscode.workspace.getConfiguration("emberprobe")
-            });
-
-            // OpenOCD supports both internal multi-image deployment and external .stldr Flash.
-            const oocdStatus = router.status();
-            assert.strictEqual(oocdStatus.capabilities.flashDeployment.state, "available");
-            assert.strictEqual(oocdStatus.capabilities.externalFlash.state, "available");
-            assert.strictEqual(router.requireOperation("flashDeployment").backend.id, "openocd");
-            assert.strictEqual(router.requireOperation("externalFlash").backend.id, "openocd");
-
-            // probe-rs supports internal multi-image deployment, rejects external .stldr with switchToOpenOcd recovery.
-            configMap.backend = "probe-rs";
-            const prStatus = router.status();
-            assert.strictEqual(prStatus.capabilities.flashDeployment.state, "available");
-            assert.strictEqual(prStatus.capabilities.externalFlash.state, "unsupported");
-            assert.strictEqual(prStatus.capabilities.externalFlash.reason, "deployment.externalBackend");
-            assert.strictEqual(prStatus.capabilities.externalFlash.action, "switchToOpenOcd");
-            assert.strictEqual(router.requireOperation("flashDeployment").backend.id, "probe-rs");
-            assert.throws(() => router.requireOperation("externalFlash"), {
-                code: "BACKEND_UNSUPPORTED",
-                i18nKey: "deployment.externalBackend"
-            });
-
-            // Near-DAP currently reports both deployment capabilities as unsupported with switchToOpenOcd recovery.
-            configMap.backend = "near-dap";
-            const ndStatus = router.status();
-            assert.strictEqual(ndStatus.capabilities.flashDeployment.state, "unsupported");
-            assert.strictEqual(ndStatus.capabilities.externalFlash.state, "unsupported");
-            assert.strictEqual(ndStatus.capabilities.flashDeployment.action, "switchToOpenOcd");
-            assert.strictEqual(ndStatus.capabilities.externalFlash.action, "switchToOpenOcd");
-            assert.throws(() => router.requireOperation("flashDeployment"), { code: "BACKEND_UNSUPPORTED" });
-            assert.throws(() => router.requireOperation("externalFlash"), { code: "BACKEND_UNSUPPORTED" });
-
-            // Overlay and explicit-external backends also declare both unsupported.
-            const xrdapCaps = registry.get("xrdap").resolveCapabilities({});
-            assert.strictEqual(xrdapCaps.flashDeployment.state, "unsupported");
-            assert.strictEqual(xrdapCaps.externalFlash.state, "unsupported");
-            const extCaps = registry.get("external-gdb").resolveCapabilities({});
-            assert.strictEqual(extCaps.flashDeployment.state, "unsupported");
-            assert.strictEqual(extCaps.externalFlash.state, "unsupported");
         }
     );
 

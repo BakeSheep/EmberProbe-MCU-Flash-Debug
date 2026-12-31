@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { rejectsCode } = require("./helpers/assertions");
 const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
@@ -403,11 +404,9 @@ const exists = (file) =>
             assert.ok(
                 !fake.areas.some((area) => area.endsWith(project2.parseIoc2(original).description.workingAreaId))
             );
-            await assert.rejects(
+            await rejectsCode(
                 service.query({ operations: [{ command: "peripherals enable", args: { peripheral: "USART1" } }] }),
-                {
-                    code: "CUBEMX2_OPERATION_INVALID"
-                }
+                "CUBEMX2_OPERATION_INVALID"
             );
             assert.strictEqual(fake.started, 1);
             assert.strictEqual(await workspaceFile("c593.ioc2"), original);
@@ -415,11 +414,11 @@ const exists = (file) =>
 
         let firstResult;
         await scenario("Prepare a candidate with operations and generate it into the workspace", async () => {
-            await assert.rejects(service.prepare({ content: original }), { code: "INVALID_ARGUMENT" });
-            await assert.rejects(service.prepare({ candidatePath: iocPath }), { code: "INVALID_ARGUMENT" });
-            await assert.rejects(
+            await rejectsCode(service.prepare({ content: original }), "INVALID_ARGUMENT");
+            await rejectsCode(service.prepare({ candidatePath: iocPath }), "INVALID_ARGUMENT");
+            await rejectsCode(
                 service.prepare({ operations: [{ command: "peripherals list" }], candidateHash: "0".repeat(64) }),
-                { code: "INVALID_ARGUMENT" }
+                "INVALID_ARGUMENT"
             );
             // Batch failures report the failing operation index, completed count, command, and flag arguments.
             await assert.rejects(
@@ -476,17 +475,15 @@ const exists = (file) =>
                 return true;
             });
             assert.strictEqual(await workspaceFile("c593.ioc2"), original);
-            await assert.rejects(
+            await rejectsCode(
                 service.execute({ candidateHash: "f".repeat(64), confirmationId: prepared.confirmationId }),
-                {
-                    code: "CUBEMX_PROJECT_CHANGED"
-                }
+                "CUBEMX_PROJECT_CHANGED"
             );
 
             // A mismatched attempt spends the confirmation; the same operations give the same candidate.
-            await assert.rejects(
+            await rejectsCode(
                 service.execute({ candidateHash: prepared.candidateHash, confirmationId: prepared.confirmationId }),
-                { code: "CUBEMX_CONFIRMATION_INVALID" }
+                "CUBEMX_CONFIRMATION_INVALID"
             );
             const again = await service.prepare({
                 operations: [{ command: "peripherals enable", args: { peripheral: "USART1", mode: "Async" } }]
@@ -575,13 +572,14 @@ const exists = (file) =>
             assert.ok(await exists(path.join(workspace, "user_modifiable", "startup.s")));
         });
 
-        await scenario("Keep working areas and warn when the backend exit is not confirmed", async () => {
+        await scenario("Warn and retain all staging areas until CubeMX2 exit is confirmed", async () => {
             fake.closeResult = false;
-            const areas = fake.areas.length;
-            const result = await generate({});
-            assert.ok(result.warnings.some((warning) => warning.startsWith("CUBEMX2_EXIT_UNCONFIRMED")));
-            assert.ok(fake.areas.length > areas);
-            for (const area of fake.areas.slice(areas)) assert.strictEqual(await exists(area), true);
+            const start = fake.areas.length;
+            const { warnings } = await generate({});
+            assert.ok(warnings.some((w) => w.startsWith("CUBEMX2_EXIT_UNCONFIRMED")));
+            const retained = fake.areas.slice(start);
+            assert.ok(retained.length);
+            for (const area of retained) assert.ok(await exists(area), area);
             fake.closeResult = true;
         });
 
@@ -598,12 +596,11 @@ const exists = (file) =>
                 roots: () => [legacyDir],
                 installation: async () => ({ version: "6.18.1" })
             });
-            await assert.rejects(legacy.prepare({ operations: [{ command: "peripherals list" }] }), {
-                code: "INVALID_ARGUMENT"
-            });
-            await assert.rejects(legacy.query({ operations: [{ command: "peripherals list" }] }), {
-                code: "CUBEMX2_PROJECT_REQUIRED"
-            });
+            await rejectsCode(legacy.prepare({ operations: [{ command: "peripherals list" }] }), "INVALID_ARGUMENT");
+            await rejectsCode(
+                legacy.query({ operations: [{ command: "peripherals list" }] }),
+                "CUBEMX2_PROJECT_REQUIRED"
+            );
         });
     } finally {
         await fs.rm(root, { recursive: true, force: true });

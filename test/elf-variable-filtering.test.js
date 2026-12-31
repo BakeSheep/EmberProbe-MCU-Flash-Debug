@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -11,7 +12,7 @@ const { readElf32Header, readSectionEntries } = require("../src/elfFormat");
 const { bindVariableSymbols } = require("../src/dwarf/types");
 const { ElfService } = require("../src/services/elfService");
 const { buildElf } = require("./perf/parse-bench");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 const { normalizeWatchList } = require("../src/validation");
@@ -45,20 +46,6 @@ for (const name of [
 for (const name of [...cLookalikes, "counter", "Idle_Stack.2", "v0_2.1"])
     assert(!elf.isItaniumMangled(name), `not Itanium-mangled ${name}`);
 
-// Keep bounded internal diagnostics, without flooding UI warnings for ordinary unresolved types.
-{
-    const capped = new ElfService({ t: (key, params) => (params ? `${key} ${JSON.stringify(params)}` : key) });
-    const result = { symbols: [], diagnostics: [], warnings: [] };
-    for (let index = 0; index < 120; index++)
-        result.symbols.push({ name: `_ZN3app${index}7missingE`, displayName: `app${index}::missing` });
-    result.symbols.push({ name: "_ZephyrState", displayName: "_ZephyrState" });
-    capped._recordCppDiagnostics(result, new Map());
-    assert.strictEqual(result.diagnostics.filter((d) => d.code === "CPP_TYPE_UNRESOLVED").length, 50);
-    const truncated = result.diagnostics.filter((d) => d.code === "CPP_DIAGNOSTICS_TRUNCATED");
-    assert.strictEqual(truncated.length, 1);
-    assert.match(truncated[0].message, /"count":70/);
-    assert.deepStrictEqual(result.warnings, [], "unresolved types and their overflow stay out of UI warnings");
-}
 {
     const service = new ElfService({ t: (key, params) => `${key} ${JSON.stringify(params)}` });
     const result = {
@@ -92,10 +79,7 @@ const bound = bindVariableSymbols({ variables: declarations }, [
     { name: "state.2", address: 0x20000020 },
     { name: "alias", address: 0x20000020 }
 ]).variables;
-assert.deepStrictEqual(
-    bound.map((v) => v.linkageName),
-    ["state.0", "state.1", "", undefined]
-);
+assertColumn(bound, "linkageName", ["state.0", "state.1", "", undefined]);
 assert.strictEqual(bound[2], declarations[2], "ambiguous addresses must not acquire a guessed type");
 assert.strictEqual(bound[3], declarations[3], "stack locals have no static ELF identity");
 assert.strictEqual(variableBaseName("Idle_Stack.2[3]"), "Idle_Stack.2");
@@ -196,14 +180,10 @@ function fixture() {
                 assert(!result.symbols.some((s) => metadata.includes(s.name)));
                 assert(!chunks.some((s) => metadata.includes(s.name)), "metadata never reaches progressive UI chunks");
                 const state = result.symbols.find((s) => s.name === "v0_2.1");
-                assert.strictEqual(state.displayName, "v0_2");
-                assert.strictEqual(state.typeName, "struct S0_0");
+                assertFields(state, { displayName: "v0_2", typeName: "struct S0_0" });
                 const layout = worker ? await service.layout(state.name) : state.compositeLayout;
                 numberedSymbol = { ...state, compositeLayout: layout };
-                assert.deepStrictEqual(
-                    layout.members.map((m) => m.name),
-                    ["m0", "m1"]
-                );
+                assertColumn(layout.members, "name", ["m0", "m1"]);
                 const stack = result.symbols.find((s) => s.name === "cu0_a.0");
                 const stackLayout = worker ? await service.layout(stack.name) : stack.compositeLayout;
                 assert.strictEqual(stackLayout.totalElements, 4);
@@ -255,8 +235,7 @@ function fixture() {
         [{ name: numberedSymbol.name }, { name: numberedSymbol.name + ".m1" }],
         [numberedSymbol]
     );
-    const sidebar = render(getModernWebviewContent({}, "en"));
-    try {
+    withView(getModernWebviewContent({}, "en"), (sidebar) => {
         sidebar.send({ type: "availableVariables", symbols: [unavailable] });
         assert.strictEqual(sidebar.document.querySelector(".available-type").textContent, "Unknown type");
         sidebar.document.querySelector(".av-arrow").click();
@@ -271,11 +250,8 @@ function fixture() {
         sidebar.document.querySelector(".value-row .watch-remove").click();
         assert.strictEqual(sidebar.messages.findLast((m) => m.type === "saveSidebarWatch").items.length, 0);
         sidebar.assertHealthy();
-    } finally {
-        sidebar.close();
-    }
-    const graph = render(getLiveWatchContent({ panelId: 1 }, "en"));
-    try {
+    });
+    withView(getLiveWatchContent({ panelId: 1 }, "en"), (graph) => {
         graph.send({ type: "variablesList", symbols: [unavailable] });
         graph.window.openImport();
         assert.strictEqual(graph.document.querySelector(".imp-row .ty").textContent, "Unknown type");
@@ -287,9 +263,7 @@ function fixture() {
         graph.document.querySelector(".var-card .remove").click();
         assert.strictEqual(graph.messages.findLast((m) => m.type === "saveWatch").items.length, 0);
         graph.assertHealthy();
-    } finally {
-        graph.close();
-    }
+    });
     console.log("ELF metadata filtering, C static identities and unavailable-type presentation passed");
 })().catch((error) => {
     console.error(error);

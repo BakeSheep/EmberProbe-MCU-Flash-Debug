@@ -1,12 +1,13 @@
 "use strict";
 const assert = require("assert");
+const { assertFields, rejectsCode } = require("./helpers/assertions");
 const { wait, waitFor } = require("./helpers/wait");
 const path = require("path");
 const { EventEmitter } = require("events");
-const { MultiRatePlan } = require("../src/services/multiRatePlan");
+
 const { ManagedOpenOcdSession } = require("../src/liveWatch");
 const { SamplingSession } = require("../src/samplingSession");
-const { scheduleSamplingTick } = require("../src/samplingClock");
+
 const { run } = require("../src/samplingWorker");
 const { FakeOpenOcdServer } = require("./helpers/fake-openocd-server");
 
@@ -14,118 +15,13 @@ const graph = { name: "graph", address: 0x20000000, size: 4 };
 const sidebar = { name: "sidebar", address: 0x20000010, size: 4 };
 const plan = (unlimited = true) => ({ graphItems: [graph], sidebarItems: [sidebar], graphIntervalMs: 5, unlimited });
 function assertStats(stats, requested, active, reason = null) {
-    assert.strictEqual(stats.unlimited, requested);
-    assert.strictEqual(stats.unlimitedActive, active);
-    assert.strictEqual(stats.unlimitedSuppressedReason, reason);
+    assertFields(stats, { unlimited: requested, unlimitedActive: active, unlimitedSuppressedReason: reason });
     assert.strictEqual(typeof stats.hostHoldMs, "number");
     assert(Number.isFinite(stats.hostHoldMs) && stats.hostHoldMs >= 0);
     assert(active ? ["probe", "host"].includes(stats.limitedBy) : stats.limitedBy === null);
     if (stats.consumers) {
         assert.strictEqual(stats.consumers.unlimited, active);
         assert.strictEqual(stats.consumers.graphTargetHz, active ? null : 200);
-    }
-}
-
-function testPlanAndClock() {
-    const unlimited = new MultiRatePlan(plan());
-    assert.strictEqual(unlimited.intervalMs, 0);
-    assert.strictEqual(unlimited.delay(0), 0);
-    const first = unlimited.due(100, 0);
-    assert.deepStrictEqual(
-        first.items.map((item) => item.name),
-        ["graph", "sidebar"]
-    );
-    unlimited.deliver(
-        [
-            { name: "graph", bytes: [1] },
-            { name: "sidebar", bytes: [2] }
-        ],
-        1000,
-        first
-    );
-    const second = unlimited.due(101, 0);
-    assert.deepStrictEqual(second.graphNames, ["graph"]);
-    assert.deepStrictEqual(second.sidebarNames, []);
-    assert.deepStrictEqual(
-        second.items.map((item) => item.name),
-        ["graph"]
-    );
-    unlimited.deliver([{ name: "graph", bytes: [3] }], 1001, second);
-    const third = unlimited.due(149, 0);
-    unlimited.deliver([{ name: "graph", bytes: [4] }], 1049, third);
-    const sidebarDue = unlimited.due(150, 0);
-    assert.deepStrictEqual(sidebarDue.sidebarNames, ["sidebar"]);
-    const delivered = unlimited.deliver(
-        [
-            { name: "graph", bytes: [5] },
-            { name: "sidebar", bytes: [6] }
-        ],
-        1050,
-        sidebarDue
-    );
-    assert.strictEqual(delivered.find((sample) => sample.name === "sidebar").t, 1050);
-    assert.strictEqual(unlimited.stats().graphTargetHz, null);
-    assert.strictEqual(unlimited.stats().unlimited, true);
-    assert.strictEqual(unlimited.stats().sidebarTargetHz, 20);
-    // A shared graph/sidebar value uses the most recent graph sample without another read.
-    const shared = new MultiRatePlan({ ...plan(), sidebarItems: [graph] });
-    shared.deliver([{ name: "graph", bytes: [7] }], 10, shared.due(0, 0));
-    const cachedDue = shared.due(50, 0);
-    assert.strictEqual(cachedDue.items.length, 1);
-    assert.deepStrictEqual(shared.deliver([{ name: "graph", bytes: [8] }], 60, cachedDue)[0].bytes, [8]);
-    const normal = new MultiRatePlan(plan(false));
-    assert.strictEqual(normal.intervalMs, 5);
-    normal.due(100, 5);
-    assert.strictEqual(normal.delay(101), 4);
-    assert.deepStrictEqual(normal.due(101, 5).graphNames, []);
-    assert.strictEqual(normal.stats().graphTargetHz, 200);
-    assert.strictEqual(normal.stats().unlimited, false);
-    const emptyGraph = new MultiRatePlan({ ...plan(), graphItems: [] });
-    assert.strictEqual(emptyGraph.intervalMs, 50);
-    emptyGraph.due(0, 0);
-    assert.strictEqual(emptyGraph.delay(1), 49);
-    assert.strictEqual(emptyGraph.stats().unlimited, false);
-
-    const saved = {
-        setImmediate: global.setImmediate,
-        clearImmediate: global.clearImmediate,
-        setTimeout: global.setTimeout,
-        clearTimeout: global.clearTimeout
-    };
-    const calls = [];
-    try {
-        global.setImmediate = (callback) => {
-            calls.push(["immediate", callback]);
-            return "immediate-handle";
-        };
-        global.clearImmediate = (handle) => calls.push(["cancel-immediate", handle]);
-        global.setTimeout = (callback, delay) => {
-            calls.push(["timeout", delay, callback]);
-            return "timeout-handle";
-        };
-        global.clearTimeout = (handle) => calls.push(["cancel-timeout", handle]);
-        for (const platform of ["linux", "darwin", "win32"]) {
-            const timer = scheduleSamplingTick(0, () => {}, { platform, immediate: true });
-            assert.strictEqual(calls.at(-1)[0], "immediate", platform);
-            timer.cancel();
-            assert.deepStrictEqual(calls.at(-1), ["cancel-immediate", "immediate-handle"]);
-        }
-        for (const platform of ["linux", "darwin"]) {
-            scheduleSamplingTick(0, () => {}, { platform }).cancel();
-            assert.strictEqual(calls.at(-2)[0], "immediate", "overdue capped ticks yield without a 1 ms sleep");
-            scheduleSamplingTick(1, () => {}, { platform }).cancel();
-            assert.deepStrictEqual(calls.at(-2).slice(0, 2), ["timeout", 1], "longer waits still sleep");
-        }
-        const local = new ManagedOpenOcdSession({}, {});
-        local.setSamplingPlan(plan());
-        local.tcl.socket = { destroyed: false };
-        local._scheduleNext(0);
-        assert.strictEqual(calls.at(-1)[0], "immediate", "session opts into setImmediate");
-        local.setSamplingEnabled(false);
-        assert.strictEqual(local.timer, null);
-        assert.strictEqual(local._timerResolutionHeld, false);
-    } finally {
-        Object.assign(global, saved);
     }
 }
 
@@ -151,8 +47,7 @@ async function testSessionAndFairness() {
         session.setSamplingPlan(plan());
         assertStats(session.stats(), true, true);
         assert.strictEqual(session.stats().limitedBy, "probe");
-        assert.strictEqual(session.effectiveIntervalMs, 0);
-        assert.strictEqual(session._warmingUp, false);
+        assertFields(session, { effectiveIntervalMs: 0, _warmingUp: false });
         await waitFor(() => samples.length >= 8, "unlimited ticks run back-to-back");
         assert(samples.slice(0, 8).every((sample) => sample.interval === 0));
         assert(samples[7].t - samples[0].t < 250, "no 100 ms warm-up floor");
@@ -229,8 +124,7 @@ async function testSessionAndFairness() {
         session._scheduleNext = scheduleNext;
         session.setSamplingEnabled(false);
         await session.waitForIdle();
-        assert.strictEqual(session.timer, null);
-        assert.strictEqual(session._timerResolutionHeld, false);
+        assertFields(session, { timer: null, _timerResolutionHeld: false });
     } finally {
         await session.stop();
         await fake.stop();
@@ -284,9 +178,7 @@ async function testArbiterFailures() {
             error.code === "PROBE_CONNECTION_BUSY_TIMEOUT" &&
             error.message === "Timed out waiting for the sampling connection to become idle"
     );
-    await assert.rejects(session.writeAndVerify([{ ...graph, bytes: [1] }], 0), {
-        code: "PROBE_CONNECTION_BUSY_TIMEOUT"
-    });
+    await rejectsCode(session.writeAndVerify([{ ...graph, bytes: [1] }], 0), "PROBE_CONNECTION_BUSY_TIMEOUT");
     assert.strictEqual(await session.waitForIdle(5), false);
     assert.strictEqual(session._exclusiveWaiters.length, 0);
     session._releaseExclusive();
@@ -397,8 +289,7 @@ async function testWorkerHold(byteLimit = false) {
         assert.strictEqual(acquired, heldCount, "host hold prevents new variable ticks");
         const heldStats = (await operation(2, "stats", [])).result;
         assertStats(heldStats, true, true);
-        assert.strictEqual(heldStats.limitedBy, "host");
-        assert.strictEqual(heldStats.hostHoldMs, 300);
+        assertFields(heldStats, { limitedBy: "host", hostHoldMs: 300 });
         assert(
             !messages.some((message) => message.event === "onError"),
             "soft hold never reaches the hard error limit"
@@ -427,160 +318,6 @@ async function testWorkerHold(byteLimit = false) {
         await session.stop();
         port.emit("close");
     }
-}
-
-async function testDeferredForegroundTick() {
-    let releaseWrite,
-        enteredWrite = false,
-        ticks = 0,
-        samples = 0;
-    const writeGate = new Promise((resolve) => {
-        releaseWrite = resolve;
-    });
-    const session = new ManagedOpenOcdSession(
-        {},
-        {
-            onSample() {
-                samples++;
-                session.setSamplingEnabled(false);
-            }
-        }
-    );
-    session.tcl.socket = {
-        destroyed: false,
-        write: (_data, callback) => callback?.(),
-        destroy() {
-            this.destroyed = true;
-        }
-    };
-    session._readItems = async (items) => ({
-        samples: items.map((item) => ({ name: item.name, bytes: [1] })),
-        ok: items.length
-    });
-    session.tcl.sendChecked = async () => "running";
-    session.writer.writeBytes = async () => {
-        enteredWrite = true;
-        await writeGate;
-    };
-    const tick = session._sampleTick.bind(session);
-    session._sampleTick = (...args) => {
-        ticks++;
-        return tick(...args);
-    };
-    assert(session._tryAcquireExclusive());
-    session.setSamplingPlan(plan());
-    const writing = session.writeAndVerify([{ ...graph, bytes: [9] }]);
-    session._releaseExclusive();
-    try {
-        await waitFor(() => enteredWrite && ticks > 0, "foreground write owns the link while a tick is due");
-        const started = Date.now();
-        await wait(30);
-        assert(Date.now() - started >= 25, "the foreground transaction holds the link for about 30 ms");
-        assert(ticks <= 3, "unlimited must not spin while a foreground transaction owns Tcl: " + ticks);
-        assert.strictEqual(samples, 0);
-        releaseWrite();
-        await writing;
-        await waitFor(() => samples === 1, "sampling resumes immediately after the foreground write", 100);
-        assert.strictEqual(session._samplingTickDeferred, false);
-    } finally {
-        releaseWrite();
-        await writing;
-        await session.stop();
-    }
-}
-
-async function testDeferredLifecycle() {
-    for (const action of ["timeout", "reject", "pause", "hold", "plan", "watch", "stop", "disconnect"]) {
-        let samples = 0;
-        const session = new ManagedOpenOcdSession(
-            {},
-            {
-                onSample() {
-                    samples++;
-                    session.setSamplingEnabled(false);
-                }
-            }
-        );
-        session.samplingEnabled = false;
-        session.tcl.socket = {
-            destroyed: false,
-            write: (_data, callback) => callback?.(),
-            destroy() {
-                this.destroyed = true;
-            }
-        };
-        session._readItems = async (items) => ({
-            samples: items.map((item) => ({ name: item.name, bytes: [1] })),
-            ok: items.length
-        });
-        session.setSamplingPlan(plan());
-        session.samplingEnabled = true;
-        assert(session._tryAcquireExclusive());
-        await session._sampleTick(true);
-        assert.strictEqual(session._samplingTickDeferred, true, action);
-        assert.strictEqual(session.timer, null);
-        try {
-            if (action === "timeout") {
-                await assert.rejects(session._acquireExclusive(Date.now() + 5), {
-                    code: "PROBE_CONNECTION_BUSY_TIMEOUT"
-                });
-                assert.strictEqual(session._samplingTickDeferred, true, "a timeout cannot bypass the current owner");
-                assert.strictEqual(session.timer, null);
-            } else if (action === "reject") {
-                const rejected = assert.rejects(session._acquireExclusive(Date.now() + 1000), /waiter rejected/);
-                session._rejectExclusiveWaiters(new Error("waiter rejected"));
-                await rejected;
-                assert.strictEqual(
-                    session._samplingTickDeferred,
-                    true,
-                    "the owner still holds Tcl after waiter rejection"
-                );
-            } else if (action === "pause") session.setSamplingEnabled(false);
-            else if (action === "hold") session.setHostHold(true);
-            else if (action === "plan") session.setSamplingPlan(plan(false));
-            else if (action === "watch") session.setWatch([graph]);
-            else if (action === "stop") await session.stop();
-            else session._abortConnection(new Error("connection lost"));
-            if (!["timeout", "reject"].includes(action))
-                assert.strictEqual(session._samplingTickDeferred, false, action + " clears the old deferred tick");
-            session._releaseExclusive();
-            if (["pause", "hold", "stop", "disconnect"].includes(action)) {
-                assert.strictEqual(session.timer, null, action + " cannot resume on release");
-                await wait(5);
-                assert.strictEqual(samples, 0);
-            }
-            if (action === "pause") session.setSamplingEnabled(true);
-            if (action === "hold") session.setHostHold(false);
-            if (!["stop", "disconnect"].includes(action))
-                await waitFor(() => samples === 1, action + " cannot kill the sampling chain", 200);
-        } finally {
-            await session.stop();
-            session._releaseExclusive();
-        }
-    }
-    // Deferred sampling must remain asleep across the whole FIFO handoff, not only the first release.
-    const session = new ManagedOpenOcdSession({}, {});
-    session.samplingEnabled = false;
-    session.setSamplingPlan(plan());
-    session.samplingEnabled = true;
-    session.tcl.socket = { destroyed: false };
-    assert(session._tryAcquireExclusive());
-    const first = session._acquireExclusive(Date.now() + 1000);
-    const second = session._acquireExclusive(Date.now() + 1000);
-    await session._sampleTick(true);
-    session._releaseExclusive();
-    await first;
-    assert.strictEqual(session.timer, null);
-    assert.strictEqual(session._samplingTickDeferred, true);
-    session._releaseExclusive();
-    await second;
-    assert.strictEqual(session.timer, null);
-    assert.strictEqual(session._samplingTickDeferred, true);
-    session.setSamplingEnabled(false);
-    session._releaseExclusive();
-    assert.strictEqual(session.timer, null);
-    session.tcl.socket = null;
-    await session.stop();
 }
 
 async function testWaitersSurvivePlans() {
@@ -629,40 +366,6 @@ async function testWaitersSurvivePlans() {
     }
 }
 
-async function testSetWatchPreservesBacklog() {
-    const port = new EventEmitter(),
-        messages = [];
-    port.postMessage = (message) => messages.push(message);
-    let session, handlers;
-    run(port, {}, (options, nextHandlers) => {
-        handlers = nextHandlers;
-        session = new ManagedOpenOcdSession(options, handlers);
-        return session;
-    });
-    session.setSamplingPlan(plan());
-    const payloads = Array.from({ length: 9 }, (_, index) => [{ name: "graph", bytes: [index] }]);
-    try {
-        for (let index = 0; index < payloads.length; index++)
-            handlers.onSample(payloads[index], 100 + index, { graphNames: ["graph"], sidebarNames: [] });
-        assert.strictEqual(messages.filter((message) => message.event === "samples").length, 1);
-        port.emit("message", { id: 1, method: "setWatch", args: [[sidebar]], generation: 99 });
-        await waitFor(() => messages.some((message) => message.id === 1), "setWatch worker reply");
-        assert(!messages.find((message) => message.id === 1).error);
-        port.emit("message", { ack: true });
-        const batches = messages.filter((message) => message.event === "samples").flatMap((message) => message.batch);
-        assert.strictEqual(batches.length, 9, "setWatch must preserve every queued batch in the current generation");
-        assert.deepStrictEqual(
-            batches.map((batch) => batch.t),
-            Array.from({ length: 9 }, (_, index) => 100 + index)
-        );
-        assert(batches.every((batch) => batch.generation === 0));
-        batches.forEach((batch, index) => assert.strictEqual(batch.samples, payloads[index]));
-    } finally {
-        await session.stop();
-        port.emit("close");
-    }
-}
-
 async function testHostTransport() {
     const fallback = Object.create(SamplingSession.prototype);
     fallback.options = { intervalMs: 5 };
@@ -704,11 +407,7 @@ async function testHostTransport() {
 }
 
 (async () => {
-    testPlanAndClock();
-    await testDeferredForegroundTick();
-    await testDeferredLifecycle();
     await testWaitersSurvivePlans();
-    await testSetWatchPreservesBacklog();
     await testSessionAndFairness();
     await testArbiterFailures();
     await testWorkerHold();

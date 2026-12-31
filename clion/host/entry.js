@@ -95,7 +95,6 @@ async function main() {
     rpc.on("error", () => rpc.close());
     process.stdout.on("error", () => rpc.close());
     const webviewHost = new WebviewHostManager({
-        extensionRoot: args.extensionRoot,
         rpc,
         themeKind: args.themeKind
     });

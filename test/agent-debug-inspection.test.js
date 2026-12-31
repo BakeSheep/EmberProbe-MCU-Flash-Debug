@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { createAgentRoutes } = require("../src/services/agentRoutes");
 const { AgentDebugInspection } = require("../src/services/agentDebugInspection");
@@ -91,8 +92,7 @@ const { diagnosticForError } = require("../src/agent/client");
         filter: "indexed"
     });
     assert.deepStrictEqual(calls.at(-1).params, { variablesReference: 10, start: 100, count: 5, filter: "indexed" });
-    assert.strictEqual(variables.variables[1].value, "18446744073709551615");
-    assert.strictEqual(variables.variables[1].reference, null);
+    assertFields(variables.variables[1], { value: "18446744073709551615", reference: null });
     assert(variables.variables[0].reference);
     await inspection.inspect({ action: "variables", reference: variables.variables[0].reference });
     assert.strictEqual(calls.at(-1).params.variablesReference, 20);
@@ -104,57 +104,57 @@ const { diagnosticForError } = require("../src/agent/client");
         { action: "variables", reference, start: -1 },
         { action: "variables", reference, filter: "all" }
     ])
-        await assert.rejects(inspection.inspect(params), { code: "DEBUG_INSPECTION_INVALID" });
+        await rejectsCode(inspection.inspect(params), "DEBUG_INSPECTION_INVALID");
     // DAP integers are not handles: a numeric reference is malformed rather than expired.
     for (const params of [
         { action: "variables", reference: 10 },
         { action: "scopes", frame: 0 },
         { action: "scopes", frame: "" }
     ])
-        await assert.rejects(inspection.inspect(params), { code: "DEBUG_INSPECTION_INVALID" });
-    await assert.rejects(inspection.inspect({ action: "variables", reference: "unknown-handle" }), {
-        code: "DEBUG_INSPECTION_STALE"
-    });
-    await assert.rejects(inspection.inspect({ action: "scopes", frame: reference }), {
-        code: "DEBUG_INSPECTION_STALE"
-    });
+        await rejectsCode(inspection.inspect(params), "DEBUG_INSPECTION_INVALID");
+    await rejectsCode(
+        inspection.inspect({ action: "variables", reference: "unknown-handle" }),
+        "DEBUG_INSPECTION_STALE"
+    );
+    await rejectsCode(inspection.inspect({ action: "scopes", frame: reference }), "DEBUG_INSPECTION_STALE");
     threadId = 8;
-    await assert.rejects(inspection.inspect({ action: "stack", threadId: 7 }), { code: "DEBUG_TASK_EXITED" });
+    await rejectsCode(inspection.inspect({ action: "stack", threadId: 7 }), "DEBUG_TASK_EXITED");
     threadId = 7;
     bridge.handleRequest(session, { type: "request", command: "writeMemory" });
-    await assert.rejects(inspection.inspect({ action: "variables", reference }), { code: "DEBUG_INSPECTION_STALE" });
+    await rejectsCode(inspection.inspect({ action: "variables", reference }), "DEBUG_INSPECTION_STALE");
     bridge.handleMessage(session, { type: "event", event: "invalidated", body: { areas: ["variables"] } });
     assert.strictEqual(bridge.inspectionEpoch, 2);
     bridge.writing = true;
-    await assert.rejects(inspection.inspect({ action: "threads" }), { code: "DEBUG_CONTROL_BUSY" });
+    await rejectsCode(inspection.inspect({ action: "threads" }), "DEBUG_CONTROL_BUSY");
     bridge.writing = false;
     bridge.transitionKind = "step";
-    await assert.rejects(inspection.inspect({ action: "threads" }), { code: "DEBUG_STATE_TRANSITION" });
+    await rejectsCode(inspection.inspect({ action: "threads" }), "DEBUG_STATE_TRANSITION");
     bridge.transitionKind = "";
     hook = async () => {
         bridge.stopEpoch++;
     };
-    await assert.rejects(inspection.inspect({ action: "threads" }), { code: "DEBUG_INSPECTION_STALE" });
+    await rejectsCode(inspection.inspect({ action: "threads" }), "DEBUG_INSPECTION_STALE");
     hook = async () => {
         throw Object.assign(new Error("GDB failure"), { code: "GDB_TEST_FAILURE" });
     };
-    await assert.rejects(inspection.inspect({ action: "threads" }), { code: "GDB_TEST_FAILURE" });
+    await rejectsCode(inspection.inspect({ action: "threads" }), "GDB_TEST_FAILURE");
     hook = null;
     bridge.paused = false;
-    await assert.rejects(inspection.inspect({ action: "threads" }), { code: "TARGET_NOT_PAUSED" });
+    await rejectsCode(inspection.inspect({ action: "threads" }), "TARGET_NOT_PAUSED");
     bridge.paused = true;
     session.type = "cppdbg";
-    await assert.rejects(inspection.inspect({ action: "threads" }), { code: "DEBUG_INSPECTION_UNSUPPORTED" });
+    await rejectsCode(inspection.inspect({ action: "threads" }), "DEBUG_INSPECTION_UNSUPPORTED");
     session.type = "emberprobe";
     const replacement = { ...session, id: "core-1" };
     const oldStack = await inspection.inspect({ action: "stack", threadId: 7 });
     bridge.sessions.clear();
     bridge.sessions.set(replacement.id, replacement);
-    await assert.rejects(inspection.inspect({ action: "scopes", frame: oldStack.stackFrames[0].frame }), {
-        code: "DEBUG_INSPECTION_STALE"
-    });
+    await rejectsCode(
+        inspection.inspect({ action: "scopes", frame: oldStack.stackFrames[0].frame }),
+        "DEBUG_INSPECTION_STALE"
+    );
     bridge.sessions.set(session.id, session);
-    await assert.rejects(inspection.inspect({ action: "threads" }), { code: "DEBUG_SESSION_CONFLICT" });
+    await rejectsCode(inspection.inspect({ action: "threads" }), "DEBUG_SESSION_CONFLICT");
     bridge.sessions.delete(replacement.id);
     const routes = createAgentRoutes({
         _debugBridge: bridge,
@@ -171,7 +171,7 @@ const { diagnosticForError } = require("../src/agent/client");
         assert.equal(result.threads[0].id, threadId);
         assert.equal((await routes["rtos.snapshot"]({ includeStackUsage: false })).partial, true);
     });
-    assert.throws(() => routes["rtos.snapshot"]({ includeStackUsage: "false" }), { code: "DEBUG_INSPECTION_INVALID" });
+    throwsCode(() => routes["rtos.snapshot"]({ includeStackUsage: "false" }), "DEBUG_INSPECTION_INVALID");
     assert.strictEqual((await routes["rtos.snapshot"]({ includeStackUsage: false })).partial, true);
     assert.strictEqual(calls.at(-1).params.includeStackUsage, false);
 
@@ -243,13 +243,9 @@ const { diagnosticForError } = require("../src/agent/client");
         assert.strictEqual(requests.at(-1).params.frameId, 3);
         const sent = requests.length;
         for (const expression of ["x = 1", "count++", "--count", "reset()", "f (1)"])
-            await assert.rejects(
-                evaluation.evaluate({ expression }),
-                { code: "DEBUG_EXPRESSION_REJECTED" },
-                expression
-            );
+            await rejectsCode(evaluation.evaluate({ expression }), "DEBUG_EXPRESSION_REJECTED", expression);
         for (const expression of ["", "   ", 7, "x".repeat(1025)])
-            await assert.rejects(evaluation.evaluate({ expression }), { code: "DEBUG_INSPECTION_INVALID" });
+            await rejectsCode(evaluation.evaluate({ expression }), "DEBUG_INSPECTION_INVALID");
         assert.strictEqual(requests.length, sent, "rejected expressions never reach the debugger");
 
         const bytes = await evaluation.readMemory({ address: "0x20000000", length: 4 });
@@ -283,11 +279,11 @@ const { diagnosticForError } = require("../src/agent/client");
             { address: "0x20000000", length: 0 },
             { address: "0x20000000", length: 4097 }
         ])
-            await assert.rejects(evaluation.readMemory(params), { code: "DEBUG_INSPECTION_INVALID" });
+            await rejectsCode(evaluation.readMemory(params), "DEBUG_INSPECTION_INVALID");
         assert.strictEqual(requests.length, before, "refused reads never reach the debugger");
         evaluationBridge.paused = false;
-        await assert.rejects(evaluation.readMemory({ address: "0x20000000" }), { code: "TARGET_NOT_PAUSED" });
-        await assert.rejects(evaluation.evaluate({ expression: "x" }), { code: "TARGET_NOT_PAUSED" });
+        await rejectsCode(evaluation.readMemory({ address: "0x20000000" }), "TARGET_NOT_PAUSED");
+        await rejectsCode(evaluation.evaluate({ expression: "x" }), "TARGET_NOT_PAUSED");
         evaluationBridge.dispose();
     }
     console.log("Agent C++/RTOS inspection, pagination and stale context tests passed");

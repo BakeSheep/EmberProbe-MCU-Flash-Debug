@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields } = require("./helpers/assertions");
 const crypto = require("crypto");
 const zlib = require("zlib");
 const elf = require("../src/elfSymbols");
@@ -208,11 +209,7 @@ const scalarMap = new Map([
 ]);
 const rawScalar = [{ name: "ptr", bytes: bytes(0x20000110), t: 11 }];
 const scalar = live.decodeConsumerSamples(rawScalar, 12, scalarMap, null).scalarSamples[0];
-assert.strictEqual(scalar.name, "ptr");
-assert.strictEqual(scalar.value, 0x20000110);
-assert.strictEqual(scalar.valueText, "0x20000110");
-assert.strictEqual(scalar.pointerText, "→ &nested");
-assert.strictEqual(scalar.t, 11);
+assertFields(scalar, { name: "ptr", value: 0x20000110, valueText: "0x20000110", pointerText: "→ &nested", t: 11 });
 assert.strictEqual(
     live.decodeConsumerSamples([{ name: "ptr", bytes: bytes(0) }], 12, scalarMap).scalarSamples[0].pointerText,
     undefined
@@ -222,12 +219,10 @@ assert.strictEqual(
     null
 );
 const ordinary = live.decodeConsumerSamples([{ name: "number", bytes: bytes(42) }], 12, scalarMap).scalarSamples[0];
-assert.strictEqual(ordinary.value, 42);
-assert.strictEqual(ordinary.pointerText, undefined);
+assertFields(ordinary, { value: 42, pointerText: undefined });
 const unavailable = live.decodeConsumerSamples([{ name: "ptr", diagnostic: { message: "read failed" } }], 12, scalarMap)
     .scalarSamples[0];
-assert.strictEqual(unavailable.valueText, "<unavailable: read failed>");
-assert.strictEqual(unavailable.pointerText, undefined);
+assertFields(unavailable, { valueText: "<unavailable: read failed>", pointerText: undefined });
 
 const runtimeTree = {
     kind: "class",
@@ -245,8 +240,7 @@ const runtimeScalar = live.decodeConsumerSamples(
     14,
     scalarMap
 ).scalarSamples[0];
-assert.strictEqual(runtimeScalar.pointerText, "→ app::handler");
-assert.strictEqual(runtimeScalar.valueText, "0x08000021");
+assertFields(runtimeScalar, { pointerText: "→ app::handler", valueText: "0x08000021" });
 const noSymbols = new LiveWatchService(elf);
 assert.strictEqual(noSymbols.decodeConsumerSamples(rawScalar, 12, scalarMap).scalarSamples[0].valueText, "0x20000110");
 assert.strictEqual(noSymbols.decodeConsumerSamples(rawScalar, 12, scalarMap).scalarSamples[0].pointerText, undefined);
@@ -269,8 +263,7 @@ const arrayTree = live.decodeConsumerSamples(
     null,
     new Map([["pointers", { layout: pointerArray }]])
 ).compositeSamples[0].tree;
-assert.strictEqual(arrayTree.elements[0].pointerText, "→ &nested");
-assert.strictEqual(arrayTree.elements[0].value, 0x20000110);
+assertFields(arrayTree.elements[0], { pointerText: "→ &nested", value: 0x20000110 });
 live.setElfResult(changed, true);
 assert.strictEqual(
     live.decodeConsumerSamples([{ name: "ptr", bytes: bytes(0x20000100) }], 16, scalarMap).scalarSamples[0].pointerText,
@@ -349,10 +342,8 @@ for (const version of [4, 5]) {
     const hidden = { ...vptrLeaf, name: vptrLeaf.path };
     const internal = normalizeWatchList([{ name: "motor.callback._M_invoker" }], result.symbols)[0];
     assert.strictEqual(internal.name, "motor.callback._M_invoker", "saved raw internal paths stay intact");
-    assert.strictEqual(internal.isPointer, true);
-    assert.strictEqual(internal.pointerTarget, "function");
-    assert.strictEqual(hidden.isPointer, true);
-    assert.strictEqual(hidden.memberRole, "artificial");
+    assertFields(internal, { isPointer: true, pointerTarget: "function" });
+    assertFields(hidden, { isPointer: true, memberRole: "artificial" });
     assert.strictEqual(
         service.decodeConsumerSamples(
             [{ name: hidden.name, bytes: bytes(vtable.address + 8) }],

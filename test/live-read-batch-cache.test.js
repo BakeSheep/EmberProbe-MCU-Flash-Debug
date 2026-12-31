@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertColumn, rejectsCode } = require("./helpers/assertions");
 const { ManagedOpenOcdSession } = require("../src/liveWatch");
 const { RuntimeObjectReader } = require("../src/services/runtimeObjectReader");
 const { FakeOpenOcdServer } = require("./helpers/fake-openocd-server");
@@ -263,10 +264,7 @@ function runtimeItem(name, address) {
                         deadline
                     });
                     assert.strictEqual(result.ok, 5);
-                    assert.deepStrictEqual(
-                        result.samples.slice(0, 2).map((sample) => sample.name),
-                        ["runtime-a", "runtime-b"]
-                    );
+                    assertColumn(result.samples.slice(0, 2), "name", ["runtime-a", "runtime-b"]);
                     assert.deepStrictEqual(
                         result.samples.slice(0, 2).map((sample) => sample.runtimeTree.value),
                         [tick, tick + 1]
@@ -340,23 +338,23 @@ function runtimeItem(name, address) {
         return bytes;
     };
     const guardedCompilations = await countReadCompilations(async () => {
-        await assert.rejects(
+        await rejectsCode(
             guarded.session._readItems(guarded.session.watch, 0, {
                 epoch: guarded.session.sampleEpoch,
                 requireSampling: true,
                 deadline: Date.now() + 1000
             }),
-            { code: "LIVE_READ_CANCELLED" }
+            "LIVE_READ_CANCELLED"
         );
     });
     assert.strictEqual(guardedCompilations, 0);
     assert.strictEqual(guarded.fake.commands.length, 1, "cached batches still stop after a generation change");
-    await assert.rejects(
+    await rejectsCode(
         guarded.session._readItems(guarded.session.watch, 0, {
             epoch: guarded.session.sampleEpoch,
             deadline: Date.now() - 1
         }),
-        { code: "LIVE_READ_BUDGET_EXCEEDED" }
+        "LIVE_READ_BUDGET_EXCEEDED"
     );
     assert.strictEqual(guarded.fake.commands.length, 1, "an expired guard must prevent every cached batch read");
 

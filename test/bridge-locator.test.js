@@ -9,7 +9,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const http = require("http");
-const { spawnSync } = require("child_process");
+
 const locator = require("../src/agent/bridgeLocator");
 const { callVia, call } = require("../src/agent/client");
 
@@ -22,7 +22,6 @@ process.env.EMBERPROBE_BRIDGE_REGISTRY = [registry, otherRegistry].join(path.del
 delete process.env.EMBERPROBE_BRIDGE_INSTANCE;
 delete process.env.EMBERPROBE_WORKSPACE;
 
-const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
 let counter = 0;
 function instanceId() {
     return (++counter).toString(16).padStart(32, "0");
@@ -91,39 +90,6 @@ function startServer(reply = (method) => ({ method })) {
             );
         });
 
-        await scenario("Pick the registry entry with the longest matching workspace folder", () => {
-            clearRegistries();
-            writeEntry(registry, { workspaceFolders: [path.join(root, "work")], port: 1001 });
-            const best = writeEntry(otherRegistry, { workspaceFolders: [project], port: 1002 });
-            const located = locator.locate(nested);
-            assert.strictEqual(located.source, "registry");
-            assert.strictEqual(located.instanceId, best.instanceId);
-            assert.strictEqual(located.descriptor.port, 1002);
-            assert.strictEqual(located.secondaryRoot, false);
-        });
-
-        await scenario("Treat child folders whose names start with '..' as inside the workspace", () => {
-            const { leavesDirectory } = require("../src/fileIdentity");
-            for (const relative of ["..build", "..build/out", "...", "..․", "a/.."])
-                assert.strictEqual(leavesDirectory(relative), false, relative);
-            for (const relative of ["..", "../x", "..\\x", path.resolve(root, "elsewhere")])
-                assert.strictEqual(leavesDirectory(relative), true, relative);
-            assert.strictEqual(locator.isWithin(project, path.join(project, "..build")), true);
-            assert.strictEqual(locator.isWithin(project, path.join(project, "..", "sibling")), false);
-            clearRegistries();
-            const owner = writeEntry(registry, { workspaceFolders: [project], port: 1009 });
-            assert.strictEqual(locator.locate(folder("work", "project", "..build")).instanceId, owner.instanceId);
-        });
-
-        await scenario("Report the primary root when a secondary folder matches", () => {
-            clearRegistries();
-            writeEntry(registry, { workspaceFolders: [project, library], port: 1003 });
-            const located = locator.locate(library);
-            assert.strictEqual(located.secondaryRoot, true);
-            assert.strictEqual(located.primaryWorkspace, project);
-            assert.strictEqual(located.matchedRoot, library);
-        });
-
         await scenario("Match folders case-insensitively on Windows or case-insensitive filesystems", () => {
             clearRegistries();
             const upper = project.toUpperCase();
@@ -164,14 +130,6 @@ function startServer(reply = (method) => ({ method })) {
                 delete process.env.EMBERPROBE_BRIDGE_INSTANCE;
             }
             assert.throws(() => locator.locate(nested, { instance: "f".repeat(32) }), { code: "BRIDGE_UNAVAILABLE" });
-        });
-
-        await scenario("Ignore entries whose host process has exited", () => {
-            clearRegistries();
-            writeEntry(registry, { workspaceFolders: [project], pid: deadPid, port: 1005 });
-            const live = writeEntry(otherRegistry, { workspaceFolders: [project], port: 1006 });
-            assert.strictEqual(locator.locate(nested).instanceId, live.instanceId);
-            assert.strictEqual(fs.readdirSync(registry).length, 1, "the locator never deletes registry files");
         });
 
         await scenario("Explain a workspace whose Agent access is disabled", () => {

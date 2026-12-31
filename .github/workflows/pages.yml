@@ -6,7 +6,6 @@ on:
     paths:
       [
         "website/**",
-        "mockup/**",
         "src/**",
         "media/icon.png",
         "CHANGELOG.md",
@@ -18,7 +17,6 @@ on:
     paths:
       [
         "website/**",
-        "mockup/**",
         "src/**",
         "media/icon.png",
         "CHANGELOG.md",
@@ -47,7 +45,6 @@ jobs:
       - run: npm ci
       - run: npm run site:check
       - run: node test/website.test.js
-      - run: node test/mockup.test.js
       - uses: actions/upload-pages-artifact@v5
         with:
           path: website/dist

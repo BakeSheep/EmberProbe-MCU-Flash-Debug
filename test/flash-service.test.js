@@ -18,7 +18,7 @@ const fs = require("fs");
 const path = require("path");
 const { minimalElf } = require("./helpers/elf-fixture");
 const { normalizeFileIdentity } = require("../src/fileIdentity");
-const { createFixture } = require("./helpers/service-fixture");
+const { createFixture, withService } = require("./helpers/service-fixture");
 (async () => {
     const fixture = createFixture();
     const { elf } = fixture;
@@ -31,6 +31,17 @@ const { createFixture } = require("./helpers/service-fixture");
                 progress({ stage: "done" });
                 return { ok: true };
             }
+        });
+        await scenario("Flash the selected bytes even if preparation rebuilds the ELF", async () => {
+            const original = fs.readFileSync(elf);
+            const download = new FlashService({
+                runOpenOcd: async (_, options) => {
+                    assert.deepStrictEqual(fs.readFileSync(elf), minimalElf("rebuilt"));
+                    return fs.promises.readFile(options.elf);
+                }
+            });
+            const prepare = async () => fs.promises.writeFile(elf, minimalElf("rebuilt"));
+            assert.deepStrictEqual(await download.download({}, { elf, prepare }), original);
         });
         const progress = [];
         assert.deepStrictEqual(await flash.download({}, { elf }, (event) => progress.push(event)), { ok: true });
@@ -77,41 +88,8 @@ const { createFixture } = require("./helpers/service-fixture");
         fixture.dispose();
     }
 
-    await scenario("Download the selected image even when preparation replaces its file", async () => {
-        const fs = require("fs/promises");
-        const os = require("os");
-        const path = require("path");
-        const root = await fs.mkdtemp(path.join(os.tmpdir(), "emberprobe-flash-image-"));
-        try {
-            const image = path.join(root, "selected.elf"),
-                before = minimalElf("approved"),
-                after = minimalElf("replaced");
-            await fs.writeFile(image, before);
-            let consumed;
-            const flash = new FlashService({
-                runOpenOcd: async (_vscode, options) => {
-                    consumed = await fs.readFile(options.elf);
-                }
-            });
-            await flash.download(
-                {},
-                {
-                    elf: image,
-                    prepare: async () => {
-                        await fs.writeFile(image, after);
-                        return {};
-                    }
-                }
-            );
-            assert.deepStrictEqual(consumed, before);
-        } finally {
-            await fs.rm(root, { recursive: true, force: true });
-        }
-    });
-
     await scenario("Native download checks the selected algorithm and chip capacity before attaching", async () => {
-        const fixture = createFixture();
-        try {
+        await withService(async (fixture) => {
             fs.writeFileSync(fixture.elf, minimalElf());
             const config = {
                 backend: "probe-rs",
@@ -188,16 +166,13 @@ const { createFixture } = require("./helpers/service-fixture");
             assert.equal(attaches, 2);
             assert.equal(programmed, 2);
             assert.equal(stopped, 4);
-        } finally {
-            fixture.dispose();
-        }
+        });
     });
 
     await scenario(
         "Native Flash plans offline and rechecks the remembered physical target before programming",
         async () => {
-            const fixture = createFixture();
-            try {
+            await withService(async (fixture) => {
                 fs.writeFileSync(fixture.elf, minimalElf());
                 const original = await inspectElf(fixture.elf);
                 const config = {
@@ -353,16 +328,13 @@ const { createFixture } = require("./helpers/service-fixture");
                 assert.equal(forgotten, 1);
                 assert.equal(stops, plans);
                 assert.equal(coordinator.anyActive(), false);
-            } finally {
-                fixture.dispose();
-            }
+            });
         }
     );
     await scenario(
         "native Flash holds the lease through invalid responses and refuses to replay an attachment",
         async () => {
-            const fixture = createFixture();
-            try {
+            await withService(async (fixture) => {
                 fs.writeFileSync(fixture.elf, minimalElf());
                 const { sha256 } = await inspectElf(fixture.elf);
                 const config = { backend: "probe-rs", probeRsChip: "STM32F407VG", transport: "swd" };
@@ -450,15 +422,12 @@ const { createFixture } = require("./helpers/service-fixture");
                 await pending;
                 assert.equal(attachments, 2);
                 assert.equal(coordinator.anyActive(), false);
-            } finally {
-                fixture.dispose();
-            }
+            });
         }
     );
 
     await scenario("closing the shared download terminal cancels native Flash and awaits helper exit", async () => {
-        const fixture = createFixture();
-        try {
+        await withService(async (fixture) => {
             fs.writeFileSync(fixture.elf, minimalElf());
             const coordinator = new ProbeCoordinator();
             const lease = coordinator.acquire("download");
@@ -520,14 +489,11 @@ const { createFixture } = require("./helpers/service-fixture");
             await failed;
             assert.equal(forgotten, 1);
             assert.equal(coordinator.anyActive(), false);
-        } finally {
-            fixture.dispose();
-        }
+        });
     });
 
     await scenario("Native download streams live progress and summary to the EmberProbe terminal", async () => {
-        const fixture = createFixture();
-        try {
+        await withService(async (fixture) => {
             fs.writeFileSync(fixture.elf, minimalElf());
             const chunks = [];
             let shown = 0;
@@ -647,87 +613,13 @@ const { createFixture } = require("./helpers/service-fixture");
             );
             assert.ok(chunks.join("").includes("下载失败"));
             assert.ok(chunks.join("").includes("SWD write timeout"));
-        } finally {
-            fixture.dispose();
-        }
+        });
     });
-
-    await scenario(
-        "Native Flash supports arbitrary probe-rs MCUs, custom target YAML and targets without UID",
-        async () => {
-            const fixture = createFixture();
-            try {
-                const customYaml = path.join(fixture.temp, "custom-target.yaml");
-                fs.writeFileSync(customYaml, "name: Custom\n");
-                const elfSha256 = "e".repeat(64);
-                const planRequests = [];
-                const native = new NativeFlashService({
-                    getConfig: () => ({
-                        backend: "probe-rs",
-                        probeRsChip: "nRF52840_xxAA",
-                        probeRsTargetDescription: customYaml,
-                        transport: "swd"
-                    }),
-                    prepareConnection: async () => ({
-                        chip: "nRF52840_xxAA",
-                        targetDescription: customYaml,
-                        probe: "cmsis-dap.cfg",
-                        probeSerial: "DAP-9",
-                        selectionIdentity: { vendorId: 0x0d28, productId: 0x0204, serial: "DAP-9" },
-                        transport: "swd",
-                        adapterSpeedKhz: 4000,
-                        nativeExecutable: fixture.elf,
-                        executableSha256: "f".repeat(64),
-                        assertCurrent() {}
-                    }),
-                    createProcess: () => ({
-                        async start(params, method) {
-                            planRequests.push({ method, params });
-                            return {
-                                chip: "nRF52840_xxAA",
-                                algorithm: "nrf52",
-                                algorithmSha256: "a".repeat(64),
-                                imageBytes: 16384
-                            };
-                        },
-                        async request(method) {
-                            if (method === "flash.attach") return { uid: null, speedKhz: 4000 };
-                            return { verifiedBytes: 16384, reset: true };
-                        },
-                        async stop() {
-                            return true;
-                        }
-                    })
-                });
-                const outcome = await native.withPlan(
-                    { cwd: fixture.temp, elf: fixture.elf, elfSha256 },
-                    async (identity, attach) => {
-                        assert.strictEqual(identity.target, "nRF52840_xxAA");
-                        assert.strictEqual(identity.native.algorithm, "nrf52");
-                        assert.strictEqual(identity.native.targetDescription, customYaml);
-                        const link = await attach();
-                        assert.strictEqual("targetUid" in link.identity.native, false);
-                        assert.strictEqual(link.identity.native.speedKhz, 4000);
-                        return link.perform(false);
-                    }
-                );
-                assert.strictEqual(planRequests.length, 1);
-                assert.strictEqual(planRequests[0].method, "flash.plan");
-                assert.strictEqual(planRequests[0].params.chip, "nRF52840_xxAA");
-                assert.strictEqual(planRequests[0].params.targetDescription, customYaml);
-                assert.strictEqual(outcome.verifiedBytes, 16384);
-                assert.strictEqual(outcome.reset, true);
-            } finally {
-                fixture.dispose();
-            }
-        }
-    );
 
     await scenario(
         "Native Flash supports 24h workspace trust for generic targets without UID and rechecks link speed",
         async () => {
-            const fixture = createFixture();
-            try {
+            await withService(async (fixture) => {
                 fs.writeFileSync(fixture.elf, minimalElf());
                 const original = await inspectElf(fixture.elf);
                 const customYaml = path.join(fixture.temp, "custom-target.yaml");
@@ -855,9 +747,7 @@ const { createFixture } = require("./helpers/service-fixture");
                     agentWithoutSelection.authorize({ elf: original.path, elfSha256: original.sha256 }),
                     { code: "PROBE_CONFIGURATION_CHANGED" }
                 );
-            } finally {
-                fixture.dispose();
-            }
+            });
         }
     );
 })().catch((error) => {

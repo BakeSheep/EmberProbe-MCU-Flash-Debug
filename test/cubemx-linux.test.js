@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertFields, rejectsCode } = require("./helpers/assertions");
 const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
@@ -38,23 +39,21 @@ async function removeWithRetries(target) {
         const versionFile = await write(path.join(directory, "db/version.xml"), "<Version>6.12.0</Version>");
         const options = { platform: "linux", updater: null };
         const tool = await installation(executable, options);
-        assert.strictEqual(tool.platform, "linux");
-        assert.strictEqual(tool.java, java);
-        assert.strictEqual(tool.version, "6.12.0");
+        assertFields(tool, { platform: "linux", java, version: "6.12.0" });
         for (const value of [undefined, "relative", executable + "\n"])
-            await assert.rejects(installation(value, options), { code: "CUBEMX_PATH_INVALID" });
+            await rejectsCode(installation(value, options), "CUBEMX_PATH_INVALID");
         const wrongName = await write(path.join(directory, "STM32CubeMX.exe"));
-        await assert.rejects(installation(wrongName, options), { code: "CUBEMX_PATH_INVALID" });
-        await assert.rejects(installation(executable, { platform: "darwin" }), { code: "CUBEMX_PLATFORM_UNSUPPORTED" });
+        await rejectsCode(installation(wrongName, options), "CUBEMX_PATH_INVALID");
+        await rejectsCode(installation(executable, { platform: "darwin" }), "CUBEMX_PLATFORM_UNSUPPORTED");
         await fs.unlink(java);
-        await assert.rejects(installation(executable, options), { code: "CUBEMX_JAVA_MISSING" });
+        await rejectsCode(installation(executable, options), "CUBEMX_JAVA_MISSING");
         await write(java, "fixture", 0o755);
         if (process.platform !== "win32") {
             await fs.chmod(executable, 0o644);
-            await assert.rejects(installation(executable, options), { code: "EACCES" });
+            await rejectsCode(installation(executable, options), "EACCES");
             await fs.chmod(executable, 0o755);
             await fs.chmod(java, 0o644);
-            await assert.rejects(installation(executable, options), { code: "CUBEMX_JAVA_MISSING" });
+            await rejectsCode(installation(executable, options), "CUBEMX_JAVA_MISSING");
             await fs.chmod(java, 0o755);
             const alias = path.join(root, "cube-alias");
             await fs.symlink(executable, alias);
@@ -142,7 +141,7 @@ async function removeWithRetries(target) {
         });
         assert.strictEqual((await service.inspect()).tool.executable, executable);
         const candidate = content.replace("9600", "115200");
-        await assert.rejects(service.execute({ content: candidate }), { code: "CUBEMX_CONFIRMATION_INVALID" });
+        await rejectsCode(service.execute({ content: candidate }), "CUBEMX_CONFIRMATION_INVALID");
         const prepared = await service.prepare({ content: candidate });
         assert.strictEqual(
             (await service.execute({ content: candidate, confirmationId: prepared.confirmationId })).generated,
@@ -200,8 +199,7 @@ async function removeWithRetries(target) {
             assert.strictEqual(command, executable, "Linux invokes the native launcher, not java -jar");
             assert.strictEqual(args[0], mode);
             assert.strictEqual(args.length, 2);
-            assert.strictEqual(opts.shell, false);
-            assert.strictEqual(opts.cwd, directory);
+            assertFields(opts, { shell: false, cwd: directory });
             script = args[1];
             child = new EventEmitter();
             child.stdout = new EventEmitter();

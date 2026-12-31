@@ -3,16 +3,16 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertColumn, assertFields } = require("./helpers/assertions");
 const { LiveWatchService } = require("../src/services/liveWatchService");
 const { buildActiveReadPlan } = require("../src/services/liveWatchService");
 const { nextLivePanelId } = require("../src/services/liveWatchService");
 const { selectFocusedPanel } = require("../src/services/liveWatchService");
 const { selectPausedDebugReadSession } = require("../src/services/liveWatchService");
 const { filterRuntimeRamPlan } = require("../src/services/liveWatchService");
-const { createFixture } = require("./helpers/service-fixture");
+const { withService } = require("./helpers/service-fixture");
 (async () => {
-    const fixture = createFixture();
-    try {
+    await withService(async (fixture) => {
         const liveService = new LiveWatchService({
             decodeValue: (bytes, type) => `${type}:${bytes[0]}`,
             decodeValueText: (_bytes, type) => (type === "u32" ? "7" : null),
@@ -29,8 +29,7 @@ const { createFixture } = require("./helpers/service-fixture");
             new Map([["sensor", { layout: { kind: "struct" } }]]),
             new Map()
         );
-        assert.strictEqual(decoded.scalarSamples[0].value, "u32:7");
-        assert.strictEqual(decoded.scalarSamples[0].valueText, "7");
+        assertFields(decoded.scalarSamples[0], { value: "u32:7", valueText: "7" });
         assert.strictEqual(decoded.compositeSamples[0].tree.kind, "struct");
         const perPanelLatest = new Map();
         const perPanel = liveService.decodeConsumerSamples(
@@ -126,17 +125,9 @@ const { createFixture } = require("./helpers/service-fixture");
                 { name: ".text", addr: 0x08000000, size: 0x100, flags: 2 }
             ]
         );
-        assert.deepStrictEqual(
-            runtimeRam.allowed.map((item) => item.name),
-            ["data", "boundary"]
-        );
-        assert.deepStrictEqual(
-            runtimeRam.denied.map((item) => item.name),
-            ["cross", "flash", "overflow"]
-        );
-    } finally {
-        fixture.dispose();
-    }
+        assertColumn(runtimeRam.allowed, "name", ["data", "boundary"]);
+        assertColumn(runtimeRam.denied, "name", ["cross", "flash", "overflow"]);
+    });
 
     await scenario("Require verified ELF memory only for runtime read plans", async () => {
         const { loadProvider } = require("./helpers/load-provider");

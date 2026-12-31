@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const { WriteAuthorization, fingerprintWritePlan } = require("../src/writeAuthorization");
 const { FlashAuthorization } = require("../src/flashAuthorization");
 const { scenario } = require("./helpers/scenario");
@@ -73,7 +74,7 @@ function makePlan(overrides = {}) {
                 ["once"]
             );
             const usb = { backendId: "usb-backend", transportKind: "usb", target: "chip", probe: "probe.cfg" };
-            assert.throws(() => grants.authorize(makePlan({ connection: usb })), { code: "PROBE_IDENTITY_UNVERIFIED" });
+            throwsCode(() => grants.authorize(makePlan({ connection: usb })), "PROBE_IDENTITY_UNVERIFIED");
             const attachedUsbPlan = makePlan({ connection: { ...usb, attachmentId: "this-attachment" } });
             assert.deepStrictEqual(grants.authorize(attachedUsbPlan), {
                 authorized: true,
@@ -88,9 +89,10 @@ function makePlan(overrides = {}) {
             const request = grants.authorize(target).response;
             assert.deepStrictEqual(request.choices, ["once"]);
             assert.deepStrictEqual(request.connection, target.connection);
-            assert.throws(() => grants.authorize(target, { remember: true, confirmationId: request.confirmationId }), {
-                code: "WRITE_CONFIRMATION_INVALID"
-            });
+            throwsCode(
+                () => grants.authorize(target, { remember: true, confirmationId: request.confirmationId }),
+                "WRITE_CONFIRMATION_INVALID"
+            );
             assert.strictEqual(grants.authorize(target, { confirmationId: request.confirmationId }).authorized, true);
             assert.strictEqual((await execution.execute(session, "active-sampling", target)).results[0].verified, true);
             for (const [field, value] of [
@@ -100,16 +102,12 @@ function makePlan(overrides = {}) {
             ]) {
                 const original = session.options[field];
                 session.options[field] = value;
-                await assert.rejects(execution.execute(session, "active-sampling", target), {
-                    code: "WRITE_CONNECTION_CHANGED"
-                });
+                await rejectsCode(execution.execute(session, "active-sampling", target), "WRITE_CONNECTION_CHANGED");
                 session.options[field] = original;
             }
             assert.strictEqual(writes, 1);
             session.capabilities = { write: false };
-            await assert.rejects(execution.execute(session, "active-sampling", target), {
-                code: "BACKEND_UNSUPPORTED"
-            });
+            await rejectsCode(execution.execute(session, "active-sampling", target), "BACKEND_UNSUPPORTED");
             assert.strictEqual(writes, 1);
             delete session.capabilities;
             host._sampling.running = false;
@@ -131,9 +129,7 @@ function makePlan(overrides = {}) {
             const id = grants.authorize(target).response.confirmationId;
             session.options.endpoint = "tcp:other:3333";
             const changed = makePlan({ connection: execution.sessionConnection(session) });
-            assert.throws(() => grants.authorize(changed, { confirmationId: id }), {
-                code: "WRITE_CONFIRMATION_INVALID"
-            });
+            throwsCode(() => grants.authorize(changed, { confirmationId: id }), "WRITE_CONFIRMATION_INVALID");
             host.debugLaunch.managedServer = session;
             assert.deepStrictEqual(execution.sessionConnection(host._debugBridge), changed.connection);
             host.debugLaunch.managedGroup = {};
@@ -147,41 +143,36 @@ function makePlan(overrides = {}) {
 
     const requested = auth.authorize(plan);
     assert.strictEqual(requested.authorized, false);
-    assert.strictEqual(requested.response.confirmationRequired, true);
-    assert.strictEqual(requested.response.confirmationId, "confirm-1");
-    assert.strictEqual(requested.response.items[0].name, "kp");
-    assert.strictEqual(requested.response.items[0].address, "0x20000000");
+    assertFields(requested.response, { confirmationRequired: true, confirmationId: "confirm-1" });
+    assertFields(requested.response.items[0], { name: "kp", address: "0x20000000" });
 
     const once = auth.authorize(plan, { confirmationId: "confirm-1" });
     assert.deepStrictEqual(once, { authorized: true, mode: "once", remember: false });
-    assert.throws(
-        () => auth.authorize(plan, { confirmationId: "confirm-1" }),
-        (error) => error.code === "WRITE_CONFIRMATION_INVALID"
-    );
+    throwsCode(() => auth.authorize(plan, { confirmationId: "confirm-1" }), "WRITE_CONFIRMATION_INVALID");
 
     const changedElf = auth.authorize(plan).response.confirmationId;
-    assert.throws(
+    throwsCode(
         () => auth.authorize(makePlan({ sha256: "different" }), { confirmationId: changedElf }),
-        (error) => error.code === "ELF_CHANGED_DURING_WRITE_CONFIRMATION"
+        "ELF_CHANGED_DURING_WRITE_CONFIRMATION"
     );
     const changedValue = auth.authorize(plan).response.confirmationId;
     const changedProbe = auth.authorize(plan).response.confirmationId;
-    assert.throws(
+    throwsCode(
         () =>
             auth.authorize(makePlan({ connection: { ...plan.connection, probeSerial: "5678" } }), {
                 confirmationId: changedProbe
             }),
-        { code: "WRITE_CONFIRMATION_INVALID" }
+        "WRITE_CONFIRMATION_INVALID"
     );
-    assert.throws(
+    throwsCode(
         () => auth.authorize(makePlan({ bytes: [0, 0, 128, 63], value: 1 }), { confirmationId: changedValue }),
-        (error) => error.code === "WRITE_CONFIRMATION_INVALID"
+        "WRITE_CONFIRMATION_INVALID"
     );
     const core0 = makePlan({ connection: { ...plan.connection, numberOfProcessors: 2, targetProcessor: 0 } });
     const core1 = makePlan({ connection: { ...core0.connection, targetProcessor: 1 } });
     const changedCore = auth.authorize(core0).response.confirmationId;
     assert.notStrictEqual(fingerprintWritePlan(core0), fingerprintWritePlan(core1));
-    assert.throws(() => auth.authorize(core1, { confirmationId: changedCore }), { code: "WRITE_CONFIRMATION_INVALID" });
+    throwsCode(() => auth.authorize(core1, { confirmationId: changedCore }), "WRITE_CONFIRMATION_INVALID");
 
     const native = makePlan({
         connection: { kind: "probe-rs", probe: "usb-probe", target: "registered-chip", sessionId: "first" }
@@ -189,24 +180,18 @@ function makePlan(overrides = {}) {
     const reconnected = makePlan({ connection: { ...native.connection, sessionId: "second" } });
     const nativeConfirmation = auth.authorize(native).response.confirmationId;
     assert.notStrictEqual(fingerprintWritePlan(native), fingerprintWritePlan(reconnected));
-    assert.throws(() => auth.authorize(reconnected, { confirmationId: nativeConfirmation }), {
-        code: "WRITE_CONFIRMATION_INVALID"
-    });
+    throwsCode(() => auth.authorize(reconnected, { confirmationId: nativeConfirmation }), "WRITE_CONFIRMATION_INVALID");
 
     const expired = auth.authorize(plan).response.confirmationId;
     now += 5001;
-    assert.throws(
-        () => auth.authorize(plan, { confirmationId: expired }),
-        (error) => error.code === "WRITE_CONFIRMATION_INVALID"
-    );
+    throwsCode(() => auth.authorize(plan, { confirmationId: expired }), "WRITE_CONFIRMATION_INVALID");
 
     const rememberedId = auth.authorize(plan).response.confirmationId;
     const remembered = auth.authorize(plan, { confirmationId: rememberedId, remember: true });
     assert.deepStrictEqual(remembered, { authorized: true, mode: "workspace", remember: true });
     await auth.trustWorkspace(plan);
     const trustedStatus = auth.status(plan);
-    assert.strictEqual(trustedStatus.trusted, true);
-    assert.strictEqual(trustedStatus.scope, "workspace");
+    assertFields(trustedStatus, { trusted: true, scope: "workspace" });
     assert.ok(trustedStatus.trustedExpiresAt, "trusted status must expose the expiry timestamp");
     assert.deepStrictEqual(auth.authorize(makePlan({ bytes: [1, 2, 3, 4] })), {
         authorized: true,
@@ -219,7 +204,7 @@ function makePlan(overrides = {}) {
     assert.strictEqual(auth.status().trusted, false, "status without current ELF must not claim trust");
     assert.strictEqual(auth.isTrusted(makePlan({ connection: { ...plan.connection, probeSerial: "5678" } })), false);
     assert.strictEqual(auth.isTrusted({ elfResult: { elf: {} } }), false);
-    await assert.rejects(() => auth.trustWorkspace({}), { code: "WRITE_CONFIRMATION_INVALID" });
+    await rejectsCode(() => auth.trustWorkspace({}), "WRITE_CONFIRMATION_INVALID");
     const savedTrust = values.get("agent.writeTrusted");
     assert.strictEqual(savedTrust.elfSha256, plan.elfResult.elf.sha256);
     await storage.update("agent.writeTrusted", now);
@@ -272,17 +257,18 @@ function makePlan(overrides = {}) {
             const plan1 = makePlan({ connection: sessionConn({ sessionId: "session-1" }) });
             const plan2 = makePlan({ connection: sessionConn({ sessionId: "session-2" }) });
             // Missing probe/target fails closed even if sessionId is present.
-            assert.throws(
+            throwsCode(
                 () => nativeAuth.authorize(makePlan({ connection: { kind: "probe-rs", sessionId: "only-id" } })),
-                { code: "WRITE_CONNECTION_REQUIRED" }
+                "WRITE_CONNECTION_REQUIRED"
             );
             const pending = nativeAuth.authorize(plan1);
             assert.strictEqual(pending.authorized, false);
             assert.deepStrictEqual(pending.response.choices, ["once", "workspace"]);
             // Pending one-time confirmation stays bound to the originating session.
-            assert.throws(() => nativeAuth.authorize(plan2, { confirmationId: pending.response.confirmationId }), {
-                code: "WRITE_CONFIRMATION_INVALID"
-            });
+            throwsCode(
+                () => nativeAuth.authorize(plan2, { confirmationId: pending.response.confirmationId }),
+                "WRITE_CONFIRMATION_INVALID"
+            );
             const secondRequest = nativeAuth.authorize(plan1);
             const approved = nativeAuth.authorize(plan1, {
                 confirmationId: secondRequest.response.confirmationId,
@@ -320,13 +306,12 @@ function makePlan(overrides = {}) {
         openocd: "/tools/openocd"
     };
     const flashRequest = flash.authorize(flashPlan);
-    assert.strictEqual(flashRequest.confirmationRequired, true);
-    assert.strictEqual(flashRequest.confirmationId, "flash-confirm");
+    assertFields(flashRequest, { confirmationRequired: true, confirmationId: "flash-confirm" });
     assert.strictEqual(flash.authorize(flashPlan, "flash-confirm").authorized, true);
     const changedFlash = flash.authorize(flashPlan).confirmationId;
-    assert.throws(
+    throwsCode(
         () => flash.authorize({ ...flashPlan, target: "nrf52.cfg" }, changedFlash),
-        (error) => error.code === "FLASH_CONFIRMATION_INVALID"
+        "FLASH_CONFIRMATION_INVALID"
     );
     console.log("Write authorization tests passed");
 })().catch((error) => {

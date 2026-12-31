@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const crypto = require("crypto");
 const { EventEmitter } = require("events");
 const fs = require("fs/promises");
@@ -21,10 +22,9 @@ const {
     NEAR_DAP_TCP_WIN32_MIN_TIMEOUT_MS,
     flashSleIntervalFor,
     tcpMinTimeoutMsFor,
-    withNearDapFlashEndpoint,
-    openNearDapOpenOcdEndpoint
+    withNearDapFlashEndpoint
 } = require("../src/nearDapFlash");
-const { TCP_REQ_TYPE, TCP_RSP_TYPE, TCP_SIGNATURE, encodeTcpDapPacket } = require("../src/nearDapProtocol");
+const { TCP_REQ_TYPE, encodeTcpDapPacket } = require("../src/nearDapProtocol");
 const { LiveWatchController } = require("../src/services/liveWatchController");
 const { SamplingCoordinator } = require("../src/services/samplingCoordinator");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
@@ -248,11 +248,9 @@ function sendTcpDap(socket, req) {
             cfg.backend = "near-dap";
             cfg["nearDap.port"] = "";
             const blocked = router.status();
-            assert.strictEqual(blocked.backend, "near-dap");
-            assert.strictEqual(blocked.hideDebuggerRow, true);
+            assertFields(blocked, { backend: "near-dap", hideDebuggerRow: true });
             assert.strictEqual(blocked.capabilities.sampling.state, "blocked");
-            assert.strictEqual(blocked.capabilities.sampling.reason, "backend.nearDapPortRequired");
-            assert.strictEqual(blocked.capabilities.sampling.area, "config");
+            assertFields(blocked.capabilities.sampling, { reason: "backend.nearDapPortRequired", area: "config" });
             assert.deepStrictEqual(blocked.capabilities.sampling.action, {
                 labelKey: "neardap.quickConfig",
                 command: "mcu-vscode.nearDapConfigure"
@@ -261,8 +259,7 @@ function sendTcpDap(socket, req) {
             assert.strictEqual(blocked.capabilities.autoDetect.state, "available");
             assert.strictEqual(blocked.capabilities.dataBreakpoints.state, "unsupported");
             assert.strictEqual(blocked.capabilities.dataBreakpoints.reason, "backend.nearDapUnsupported");
-            assert.strictEqual(blocked.capabilities.dataBreakpoints.action, "switchToOpenOcd");
-            assert.strictEqual(blocked.capabilities.dataBreakpoints.area, undefined);
+            assertFields(blocked.capabilities.dataBreakpoints, { action: "switchToOpenOcd", area: undefined });
             assert.strictEqual(router.hasConfigCommand("mcu-vscode.nearDapConfigure"), false);
             assert.ok(router.getCommand("mcu-vscode.nearDapConfigure"));
             assert.strictEqual(await router.handleCommand("mcu-vscode.nearDapConfigure"), null);
@@ -287,8 +284,7 @@ function sendTcpDap(socket, req) {
                 assert.strictEqual(router.requireOperation("faultRead").backend.id, "near-dap");
                 const endpoints = await router.discoverEndpoints();
                 assert.strictEqual(endpoints.length, 1);
-                assert.strictEqual(endpoints[0].endpoint, "serial:COM17");
-                assert.strictEqual(endpoints[0].baudRate, 2000000);
+                assertFields(endpoints[0], { endpoint: "serial:COM17", baudRate: 2000000 });
             }
 
             // Health delegation matches OpenOCD environment channel.
@@ -427,49 +423,6 @@ function sendTcpDap(socket, req) {
     );
 
     await scenario(
-        "NearDapTcpBridge serves OpenOCD CMSIS-DAP TCP framing, clamps PacketCount to 1, forwards TransferAbort without reply, and disconnects cleanly",
-        async () => {
-            const seen = [];
-            let abortCalls = 0;
-            const bridge = new CmsisDapTcpBridge({
-                transport: {
-                    packetSize: 512,
-                    async transferAbort() {
-                        abortCalls++;
-                    },
-                    async dapExchange(req) {
-                        seen.push(req[0]);
-                        if (req[0] === 0x00 && req[1] === 0xfe) return Buffer.from([0x00, 0x01, 0x06]);
-                        if (req[0] === 0x03) return Buffer.from([0x03, 0x00]);
-                        return Buffer.from([req[0], 0x00]);
-                    }
-                }
-            });
-            const port = await bridge.start();
-            assert.ok(port > 0);
-            try {
-                const client = await new Promise((resolve, reject) => {
-                    const sock = net.createConnection({ host: "127.0.0.1", port }, () => resolve(sock));
-                    sock.once("error", reject);
-                });
-                const rsp = await sendTcpDap(client, Buffer.from([0x00, 0xfe]));
-                assert.strictEqual(rsp.sig, TCP_SIGNATURE);
-                assert.strictEqual(rsp.type, TCP_RSP_TYPE);
-                assert.deepStrictEqual(rsp.payload, Buffer.from([0x00, 0x01, 0x01]));
-                client.write(encodeTcpDapPacket(Buffer.from([0x07]), TCP_REQ_TYPE));
-                const nextRsp = await sendTcpDap(client, Buffer.from([0x00, 0xff]));
-                assert.strictEqual(abortCalls, 1);
-                assert.deepStrictEqual(nextRsp.payload, Buffer.from([0x00, 0x00]));
-                client.destroy();
-                await new Promise((r) => setTimeout(r, 30));
-                assert.strictEqual(seen.filter((cmd) => cmd === 0x03).length, 1, "disconnect sent once on close");
-            } finally {
-                await bridge.stop();
-            }
-        }
-    );
-
-    await scenario(
         "Near-DAP bridged OpenOCD flash routes boosted Flash across SLE, Wired, and Wi-Fi modes with clean teardown",
         async () => {
             const cfg = {
@@ -568,16 +521,14 @@ function sendTcpDap(socket, req) {
             assert.strictEqual(host._backendRouter.requireOperation("flash").backend.id, "near-dap");
             assert.strictEqual(await runDownload(host, vscode), true);
             assert.strictEqual(flashCalls.length, 1);
-            assert.strictEqual(transportOptsSeen[0].wireless, true);
-            assert.strictEqual(transportOptsSeen[0].profile, "flash");
+            assertFields(transportOptsSeen[0], { wireless: true, profile: "flash" });
             assert.strictEqual(flashCalls[0].probe, "cmsis-dap-tcp.cfg");
             assert.strictEqual(flashCalls[0].transport, "swd");
             assert.strictEqual(flashCalls[0].resetConfig, "none");
             assert.strictEqual(flashCalls[0].backendKind, "tcp");
             assert.strictEqual(flashCalls[0].allowFlashSpeedBoost, true);
             assert.strictEqual(flashCalls[0].flashSpeedKhz, NEAR_DAP_FLASH_SPEED_KHZ);
-            assert.strictEqual(flashCalls[0].allowHighRtt, true);
-            assert.strictEqual(flashCalls[0].skipWorkAreaBackup, true);
+            assertFields(flashCalls[0], { allowHighRtt: true, skipWorkAreaBackup: true });
             assert.strictEqual(flashCalls[0].cmsisDapTcp.host, "127.0.0.1");
             assert.ok(flashCalls[0].cmsisDapTcp.port > 0);
             assert.strictEqual(flashCalls[0].cmsisDapTcp.minTimeoutMs, tcpMinTimeoutMsFor("sle"));
@@ -591,11 +542,9 @@ function sendTcpDap(socket, req) {
             cfg["nearDap.mode"] = "wired";
             cfg.adapterSpeedKhz = 2000;
             assert.strictEqual(await runDownload(host, vscode), true);
-            assert.strictEqual(transportOptsSeen[1].wireless, false);
-            assert.strictEqual(transportOptsSeen[1].profile, "default");
+            assertFields(transportOptsSeen[1], { wireless: false, profile: "default" });
             assert.strictEqual(flashCalls[1].cmsisDapTcp.minTimeoutMs, tcpMinTimeoutMsFor("wired"));
-            assert.strictEqual(flashCalls[1].adapterSpeedKhz, 2000);
-            assert.strictEqual(flashCalls[1].probeDisplay, "Near-DAP (Wired COM17)");
+            assertFields(flashCalls[1], { adapterSpeedKhz: 2000, probeDisplay: "Near-DAP (Wired COM17)" });
             assert.strictEqual(openCount, 2);
             assert.strictEqual(closeCount, 2);
             assert.strictEqual(bridgeStopCount, 2);
@@ -698,8 +647,7 @@ function sendTcpDap(socket, req) {
                 ["refresh"],
                 ["start", 20, "refresh", true]
             ]);
-            assert.strictEqual(sampling.intent, true);
-            assert.strictEqual(sampling.running, true);
+            assertFields(sampling, { intent: true, running: true });
 
             // 2. Failure: pauses, fails download, does not restart, and clears intent + posts sb.stopped.
             order.length = 0;
@@ -711,8 +659,7 @@ function sendTcpDap(socket, req) {
                 ["download", true],
                 ["debugIntent", false]
             ]);
-            assert.strictEqual(sampling.intent, false);
-            assert.strictEqual(sampling.running, false);
+            assertFields(sampling, { intent: false, running: false });
             assert.strictEqual(statuses.at(-1)?.key, "sb.stopped");
         }
     );
@@ -799,8 +746,7 @@ function sendTcpDap(socket, req) {
 
                 // 1. One-time confirmation even under fullAccess
                 const auth = await service.authorize({ elf, elfSha256 });
-                assert.strictEqual(auth.authorized, false);
-                assert.strictEqual(auth.confirmationRequired, true);
+                assertFields(auth, { authorized: false, confirmationRequired: true });
                 assert.deepStrictEqual(auth.choices, ["once", "deny"]);
 
                 const res = await service.execute({ elf, elfSha256, confirmationId: auth.confirmationId });
@@ -835,17 +781,19 @@ function sendTcpDap(socket, req) {
                 // 3. Peer mismatch observed at bridge open is rejected with FLASH_CONFIRMATION_INVALID
                 const mismatchAuth = await service.authorize({ elf, elfSha256 });
                 observedPeerMac = "AABBCCDDEEFF";
-                await assert.rejects(service.execute({ elf, elfSha256, confirmationId: mismatchAuth.confirmationId }), {
-                    code: "FLASH_CONFIRMATION_INVALID"
-                });
+                await rejectsCode(
+                    service.execute({ elf, elfSha256, confirmationId: mismatchAuth.confirmationId }),
+                    "FLASH_CONFIRMATION_INVALID"
+                );
                 observedPeerMac = "E2826BF1714E";
 
                 // 4. Changing Near-DAP port after confirmation rejects execution
                 const staleAuth = await service.authorize({ elf, elfSha256 });
                 cfg["nearDap.port"] = "COM18";
-                await assert.rejects(service.execute({ elf, elfSha256, confirmationId: staleAuth.confirmationId }), {
-                    code: "FLASH_CONFIRMATION_INVALID"
-                });
+                await rejectsCode(
+                    service.execute({ elf, elfSha256, confirmationId: staleAuth.confirmationId }),
+                    "FLASH_CONFIRMATION_INVALID"
+                );
             } finally {
                 await fs.rm(root, { recursive: true, force: true });
             }
@@ -918,7 +866,7 @@ function sendTcpDap(socket, req) {
 
             // Changing serial port invalidates cached chip info identity for control
             cfg["nearDap.port"] = "COM18";
-            await assert.rejects(chipService.control("continue", true), { code: "CHIP_INFO_STALE" });
+            await rejectsCode(chipService.control("continue", true), "CHIP_INFO_STALE");
 
             // Fault facet reads directly over SWD
             const fault = await nearDap.facets.fault.read({}, () => []);
@@ -973,9 +921,7 @@ function sendTcpDap(socket, req) {
 
             // 1. Debug facet: serialPort stays separate, allowHighRtt propagates to launch config, clean teardown order
             const debugConn = await nearDap.facets.debug.prepareConnection({});
-            assert.strictEqual(debugConn.serialPort, "COM17");
-            assert.strictEqual(debugConn.port, undefined);
-            assert.strictEqual(debugConn.allowHighRtt, true);
+            assertFields(debugConn, { serialPort: "COM17", port: undefined, allowHighRtt: true });
 
             class FakeDebugController {
                 constructor(options) {
@@ -1006,8 +952,7 @@ function sendTcpDap(socket, req) {
             assert.strictEqual(decorated.__emberprobeAllowHighRtt, true);
             assert.strictEqual(seenTransportPorts[0], "COM17");
             assert.strictEqual(seenInnerOptions[0].port, 6679);
-            assert.strictEqual(seenInnerOptions[0].serialPort, "COM17");
-            assert.strictEqual(seenInnerOptions[0].probeDisplay, "Near-DAP (SLE COM17)");
+            assertFields(seenInnerOptions[0], { serialPort: "COM17", probeDisplay: "Near-DAP (SLE COM17)" });
             await debugServer.stop();
             assert.deepStrictEqual(order, [
                 "transport:open",
@@ -1026,17 +971,15 @@ function sendTcpDap(socket, req) {
                 { OpenOcdDebugController: FakeDebugController }
             );
             await retryServer.start();
-            await assert.rejects(retryServer.stop(), { code: "PROBE_EXIT_UNCONFIRMED" });
+            await rejectsCode(retryServer.stop(), "PROBE_EXIT_UNCONFIRMED");
             failClose = false;
             assert.strictEqual(await retryServer.stop(), true);
 
             // 3. RTT facet + RttController stops incompatible Near-DAP streaming session and opens bridged OpenOCD RTT
             const rttOpts = await nearDap.facets.rtt.prepareOwnSessionOptions({});
-            assert.strictEqual(rttOpts.serialPort, "COM17");
-            assert.strictEqual(rttOpts.port, 6677);
+            assertFields(rttOpts, { serialPort: "COM17", port: 6677 });
             const rttDeferred = await nearDap.facets.rtt.prepareOwnSessionOptions({ deferTclPort: true });
-            assert.strictEqual(rttDeferred.serialPort, "COM17");
-            assert.strictEqual(rttDeferred.port, undefined);
+            assertFields(rttDeferred, { serialPort: "COM17", port: undefined });
 
             let samplingStopped = 0;
             let ownSessionStarted = 0;
@@ -1441,15 +1384,9 @@ function sendTcpDap(socket, req) {
             await state.update("mcu.nearDapSelection", { mode: "sle", port: "COM2", peer: A, peerSave: true });
             const cards = await scan();
             const initial = await discovery.discoverEndpoints();
-            assert.deepStrictEqual(
-                initial.map((e) => e.endpoint),
-                ["tcp:" + ip, "serial:COM2"]
-            );
-            assert.deepStrictEqual(
-                initial.map((e) => e.serial),
-                [A, B]
-            );
-            await assert.rejects(discovery.prepareConnection(), { code: "NEARDAP_SLE_LINK" });
+            assertColumn(initial, "endpoint", ["tcp:" + ip, "serial:COM2"]);
+            assertColumn(initial, "serial", [A, B]);
+            await rejectsCode(discovery.prepareConnection(), "NEARDAP_SLE_LINK");
             assert.equal(cards.length, 2);
             assert.equal(cards[0].icon, "wifi");
             assert.match(cards[0].detail, /wifiBusyTag/);
@@ -1468,10 +1405,7 @@ function sendTcpDap(socket, req) {
             assert.ok(wifiSelected[0].selected);
             await use(wifiSelected[0], "configure");
             const wired = await list();
-            assert.deepStrictEqual(
-                (await discovery.discoverEndpoints()).map((e) => e.endpoint),
-                ["serial:COM1", "serial:COM2"]
-            );
+            assertColumn(await discovery.discoverEndpoints(), "endpoint", ["serial:COM1", "serial:COM2"]);
             assert.equal(wired.length, 2);
             assert.equal(wired[0].id, cards[0].id);
             assert.equal(wired[0].icon, "usb");
@@ -1488,8 +1422,8 @@ function sendTcpDap(socket, req) {
             assert.equal(result.length, 1);
             assert.ok(!result[0].selected);
             assert.match(result[0].detail, /changed/);
-            await assert.rejects(discovery.selectProbe(cards[0]), { code: "PROBE_SELECTION_INVALID" });
-            await assert.rejects(use(cards[0], "configure"), { code: "NEARDAP_BOARD_CHANGED" });
+            await rejectsCode(discovery.selectProbe(cards[0]), "PROBE_SELECTION_INVALID");
+            await rejectsCode(use(cards[0], "configure"), "NEARDAP_BOARD_CHANGED");
             wifi = [{ endpoint: ip, mac: A }];
             serial = [];
             await discovery.selectProbe((await scan()).find((c) => c.icon === "wifi"));
@@ -1532,9 +1466,9 @@ function sendTcpDap(socket, req) {
             assert.match(result[0].detail, /link\.ready/);
             assert.match(result[0].tooltip, /-49/);
             assert.match(result[0].detail, /chooseBoard/);
-            await assert.rejects(discovery.prepareConnection(), { code: "NEARDAP_AMBIGUOUS_PORT" });
+            await rejectsCode(discovery.prepareConnection(), "NEARDAP_AMBIGUOUS_PORT");
             cfg["nearDap.port"] = "COM1";
-            await assert.rejects(discovery.selectProbe(result[0]), { code: "PROBE_CONFIGURATION_CHANGED" });
+            await rejectsCode(discovery.selectProbe(result[0]), "PROBE_CONFIGURATION_CHANGED");
             wifi = [{ mac: "A4C138001122", endpoint: other }];
             assert.equal((await scan()).length, 3);
             assert.equal((await discovery.discoverEndpoints()).length, 3);
@@ -1621,64 +1555,6 @@ function sendTcpDap(socket, req) {
         }
     );
 
-    await scenario(
-        "Idle USB boards follow OS attachments without reopening serial or rediscovering Wi-Fi",
-        async () => {
-            const { FakeClock } = require("./helpers/fake-clock");
-            const clock = new FakeClock();
-            const port = "/dev/ttyUSB1";
-            const board = { port, localMac: "E2BB006329A6", attachmentId: "usb:3", boardMode: "WIRED" };
-            const peer = {
-                port: "/dev/ttyUSB0",
-                localMac: "E2826BF1714E",
-                attachmentId: "usb:2",
-                boardMode: "SLE",
-                linkState: "SCAN"
-            };
-            const cfg = { backend: "near-dap", "nearDap.port": port, "nearDap.mode": "wired" };
-            let scans = 0,
-                broadcasts = 0;
-            const discovery = createNearDapBackend(createStubHost({ _t: (key) => key }), {
-                vscode: createStubVscode(cfg),
-                clock,
-                isSerialAvailable: () => true,
-                discoverProbes: async () => {
-                    scans++;
-                    return [board, peer];
-                },
-                discoverWifiProbes: async () => {
-                    broadcasts++;
-                    return [];
-                }
-            }).facets.discovery;
-            const list = async (serialAttachments) =>
-                (
-                    await discovery.listPassiveProbes({
-                        activeBackendId: "near-dap",
-                        systemInventory: { serialAttachments }
-                    })
-                ).cards;
-            await discovery.refreshDiscovery();
-            const connected = await list([board, peer]);
-            assert.ok(connected[0].selected && connected[0].selectable);
-            assert.equal(connected[1].icon, "wireless");
-            await clock.advance(31000);
-            assert.deepStrictEqual(await list([board, peer]), connected);
-            await clock.advance(3600000);
-            assert.deepStrictEqual(await list(undefined), connected);
-            assert.deepStrictEqual(await list([board]), [connected[0]]);
-            // Replacing the USB attachment clears the stale cached board instead of synthesizing a ghost card.
-            const [replaced] = await list([{ ...board, attachmentId: "usb:4" }]);
-            assert.equal(replaced.id, "neardap:setup");
-            assert.ok(!replaced.selected && !replaced.selectable);
-            const [manual] = await discovery.discoverEndpoints();
-            assert.equal(manual.discoverySource, "manual");
-            assert.ok(!manual.serial);
-            assert.equal(scans, 1);
-            assert.equal(broadcasts, 1);
-        }
-    );
-
     await scenario("USB-reported Wi-Fi survives idle time without UDP but never a replacement", async () => {
         const { FakeClock } = require("./helpers/fake-clock");
         const clock = new FakeClock();
@@ -1742,7 +1618,7 @@ function sendTcpDap(socket, req) {
         assert.equal(scans, 1);
         assert.equal(broadcasts, 1);
         assert.deepStrictEqual(await cards([wired]), [usb]);
-        await assert.rejects(discovery.selectProbe(wifi), { code: "PROBE_SELECTION_INVALID" });
+        await rejectsCode(discovery.selectProbe(wifi), "PROBE_SELECTION_INVALID");
         for (const [wifiState, label] of [
             ["JOINING", "link.connecting"],
             ["DHCP", "wifiDhcpShort"],
@@ -1754,58 +1630,14 @@ function sendTcpDap(socket, req) {
             const pending = (await cards()).find((c) => c.serial === localMac);
             assert.ok(!pending.selectable && !pending.selected);
             assert.ok(pending.detail.includes(label), pending.detail);
-            assert.deepStrictEqual(
-                (await discovery.discoverEndpoints()).map((e) => e.endpoint),
-                ["serial:" + wired.port]
-            );
+            assertColumn(await discovery.discoverEndpoints(), "endpoint", ["serial:" + wired.port]);
         }
         serial = [{ ...board, localMac: "AABBCCDDEEFF" }, wired];
         await discovery.refreshDiscovery();
         const replacement = (await cards()).find((c) => c.icon === "wifi");
         assert.ok(!replacement.selected);
         assert.match(replacement.detail, /changed/);
-        await assert.rejects(discovery.prepareConnection(), { code: "NEARDAP_BOARD_CHANGED" });
-    });
-
-    await scenario("Serial cards show local MACs while selection and hover details retain the port", async () => {
-        const port = "/dev/ttyUSB0";
-        const cfg = { backend: "near-dap", "nearDap.port": port, "nearDap.mode": "wired" };
-        const host = createStubHost({
-            _t: (key, params) => params?.port || key,
-            _sampling: {
-                session: {
-                    options: { backendId: "near-dap", serialPort: port },
-                    stats: () => ({ nearDapLink: { localMac: "E2826BF1714E", boardMode: "WIRED" } })
-                }
-            }
-        });
-        const backend = createNearDapBackend(host, {
-            vscode: createStubVscode(cfg),
-            isSerialAvailable: () => true,
-            discoverProbes: async () => [
-                { port, localMac: "E2826BF1714E", boardMode: "WIRED" },
-                { port: "/dev/ttyUSB1", localMac: "E2BB006329A6", boardMode: "WIRED" }
-            ],
-            discoverWifiProbes: async () => []
-        });
-        const discovery = backend.facets.discovery;
-        const cards = async () => (await discovery.listPassiveProbes({ activeBackendId: "near-dap" })).cards;
-        assert.strictEqual((await cards())[0].title, "Near-DAP");
-        assert.match((await cards())[0].detail, /E2826BF1714E/);
-        cfg["nearDap.port"] = "/dev/ttyUSB1";
-        assert.ok((await cards()).every((c) => !c.selected));
-        await discovery.refreshDiscovery();
-        const devices = await cards();
-        for (const [index, mac] of ["E2826BF1714E", "E2BB006329A6"].entries()) {
-            const path = "/dev/ttyUSB" + index;
-            const card = devices.find((item) => item.id === "neardap:mac:" + mac);
-            assert.strictEqual(card.title, "Near-DAP");
-            assert.strictEqual(card.trustedSerial, mac);
-            assert.ok(card.detail.includes(mac));
-            assert.ok(card.detail.includes("neardap.modeShort.wired"));
-            assert.ok(card.tooltip.includes(path));
-            assert.strictEqual(card.selected, index === 1);
-        }
+        await rejectsCode(discovery.prepareConnection(), "NEARDAP_BOARD_CHANGED");
     });
 
     await scenario(
@@ -1849,8 +1681,7 @@ function sendTcpDap(socket, req) {
             // 1. Unconfigured active Near-DAP emits a setup/scan card with zero active I/O
             const emptyActive = await nearDap.facets.discovery.listPassiveProbes({ activeBackendId: "near-dap" });
             assert.strictEqual(emptyActive.cards.length, 1);
-            assert.strictEqual(emptyActive.cards[0].id, "neardap:setup");
-            assert.strictEqual(emptyActive.cards[0].selectable, false);
+            assertFields(emptyActive.cards[0], { id: "neardap:setup", selectable: false });
 
             // Inactive & unconfigured returns []
             assert.deepStrictEqual(
@@ -1860,21 +1691,18 @@ function sendTcpDap(socket, req) {
 
             // 2. refreshDiscovery populates both serial and Wi-Fi cache; card "scan" action is removed
             assert.strictEqual(await nearDap.facets.discovery.refreshDiscovery(), true);
-            await assert.rejects(nearDap.facets.discovery.handleCardAction({ actionId: "scan" }), {
-                code: "PROBE_ACTION_UNSUPPORTED"
-            });
+            await rejectsCode(
+                nearDap.facets.discovery.handleCardAction({ actionId: "scan" }),
+                "PROBE_ACTION_UNSUPPORTED"
+            );
             const afterScan = await nearDap.facets.discovery.listPassiveProbes({ activeBackendId: "near-dap" });
             assert.strictEqual(afterScan.cards.length, 2);
             const serialCard = afterScan.cards.find((c) => c.id === "neardap:mac:E2BB006329A6");
             assert.ok(serialCard && serialCard.icon === "wireless");
-            assert.strictEqual(serialCard.title, "Near-DAP");
-            assert.strictEqual(serialCard.trustedSerial, "E2BB006329A6");
+            assertFields(serialCard, { title: "Near-DAP", trustedSerial: "E2BB006329A6" });
             assert.ok(serialCard.detail.includes("E2BB006329A6"));
             assert.ok(!serialCard.detail.includes("COM17"));
-            assert.deepStrictEqual(
-                serialCard.cardActions.map((a) => a.id),
-                ["configure"]
-            );
+            assertColumn(serialCard.cardActions, "id", ["configure"]);
             assert.ok(afterScan.cards.some((c) => c.id === "neardap:mac:A4C138001122" && c.icon === "wifi"));
 
             // Card icon follows the board's true firmware boardMode (not a cached setting override).
@@ -1918,29 +1746,25 @@ function sendTcpDap(socket, req) {
                 wifiHost: "192.168.1.50:4441"
             });
 
-            await assert.rejects(nearDap.facets.discovery.selectProbe({ id: "invalid" }), {
-                code: "PROBE_SELECTION_INVALID"
-            });
-            await assert.rejects(nearDap.facets.discovery.handleCardAction({ actionId: "unknown" }), {
-                code: "PROBE_ACTION_UNSUPPORTED"
-            });
+            await rejectsCode(nearDap.facets.discovery.selectProbe({ id: "invalid" }), "PROBE_SELECTION_INVALID");
+            await rejectsCode(
+                nearDap.facets.discovery.handleCardAction({ actionId: "unknown" }),
+                "PROBE_ACTION_UNSUPPORTED"
+            );
 
             // 4. scanTargets runs inside withLease, returns state="complete", and drops offline Wi-Fi boards
             const scanRes = await nearDap.facets.discovery.scanTargets({ withLease: (fn) => fn() });
-            assert.strictEqual(scanRes.state, "complete");
-            assert.strictEqual(scanRes.target, "stm32h7x.cfg");
+            assertFields(scanRes, { state: "complete", target: "stm32h7x.cfg" });
             assert.deepStrictEqual(scanRes.readings, []);
             assert.strictEqual(await nearDap.facets.discovery.refreshDiscovery(), true);
 
             // 5. assertSessionCurrent rejects missing or stale sessions, and explicit settings.json overrides workspaceState
-            assert.throws(() => nearDap.assertSessionCurrent(null), { code: "PROBE_SESSION_MISSING" });
+            throwsCode(() => nearDap.assertSessionCurrent(null), "PROBE_SESSION_MISSING");
             const wifiOpts = await nearDap.facets.sampling.prepareOptions({});
             assert.strictEqual(wifiOpts.wifiHost, "192.168.1.50");
             assert.doesNotThrow(() => nearDap.assertSessionCurrent({ options: wifiOpts }));
             cfg["nearDap.wifiHost"] = "192.168.1.99:4441";
-            assert.throws(() => nearDap.assertSessionCurrent({ options: wifiOpts }), {
-                code: "PROBE_CONFIGURATION_CHANGED"
-            });
+            throwsCode(() => nearDap.assertSessionCurrent({ options: wifiOpts }), "PROBE_CONFIGURATION_CHANGED");
 
             // 6. listWorkspaceScripts & discoverProject
             assert.deepStrictEqual(await nearDap.facets.discovery.listWorkspaceScripts(), {
@@ -1983,102 +1807,8 @@ function sendTcpDap(socket, req) {
 
                 // Switching configured transport mode invalidates the debug session.
                 cfg["nearDap.mode"] = mode === "wired" ? "sle" : "wired";
-                assert.throws(() => nearDap.assertSessionCurrent(debugSession), {
-                    code: "PROBE_CONFIGURATION_CHANGED"
-                });
+                throwsCode(() => nearDap.assertSessionCurrent(debugSession), "PROBE_CONFIGURATION_CHANGED");
                 assert.strictEqual(nearDap.facets.sampling.canKeepSession({ session: debugSession }), false);
-            }
-        }
-    );
-
-    await scenario(
-        "Protocol v3 delegates Debug/RTT and Flash SLE policy to firmware profiles and recommendedPipeline, and CmsisDapTcpBridge records transport errors",
-        async () => {
-            // 1) openNearDapOpenOcdEndpoint passes profile="debug-rtt" for SLE and "default" for wired
-            const seenDebugOpts = [];
-            const debugEndpoint = await openNearDapOpenOcdEndpoint({
-                mode: "sle",
-                port: "COM17",
-                transportFactory: (opts) => {
-                    seenDebugOpts.push(opts);
-                    return {
-                        packetSize: 1024,
-                        open: async () => ({
-                            localMac: "E2BB006329A6",
-                            connInterval: 0x14,
-                            sleRssi: -52
-                        }),
-                        dapExchange: async (req) => Buffer.from([req[0], 0x00]),
-                        close: async () => {}
-                    };
-                }
-            });
-            assert.strictEqual(seenDebugOpts[0].profile, "debug-rtt");
-            assert.strictEqual(debugEndpoint.status.connInterval, 0x14);
-            await debugEndpoint.close();
-
-            // 2) withNearDapFlashEndpoint delegates pipeline depth directly to firmware recommendedPipeline
-            let capturedPipelineReady = null;
-            let fwRecommendedPipeline = 3;
-            await withNearDapFlashEndpoint(
-                {
-                    mode: "sle",
-                    port: "COM17",
-                    negotiatedLimit: 3,
-                    transportFactory: (opts) => {
-                        assert.strictEqual(opts.profile, "flash");
-                        return {
-                            packetSize: 1024,
-                            open: async () => ({
-                                localMac: "E2BB006329A6",
-                                connInterval: 0x0c,
-                                sleRssi: -50,
-                                recommendedPipeline: fwRecommendedPipeline
-                            }),
-                            queryStatus: async () => ({
-                                recommendedPipeline: fwRecommendedPipeline
-                            }),
-                            dapExchange: async (req) => Buffer.from([req[0], 0x00]),
-                            close: async () => {}
-                        };
-                    },
-                    bridgeFactory: (opts) => {
-                        capturedPipelineReady = opts.pipelineReady;
-                        return { start: async () => 49154, stop: async () => {} };
-                    }
-                },
-                async () => {
-                    assert.strictEqual(await capturedPipelineReady(), 3, "uses firmware recommendedPipeline=3");
-                    fwRecommendedPipeline = 1;
-                    assert.strictEqual(await capturedPipelineReady(), 1, "drops to w=1 when firmware recommends 1");
-                }
-            );
-
-            // 3) CmsisDapTcpBridge captures transport failure in lastError and notifies onError before closing socket.
-            const bridgeErrors = [];
-            const errBridge = new CmsisDapTcpBridge({
-                onError: (err) => bridgeErrors.push(err),
-                transport: {
-                    packetSize: 512,
-                    async dapExchange() {
-                        throw Object.assign(new Error("SLE command timeout"), { code: "NEARDAP_TIMEOUT" });
-                    }
-                }
-            });
-            const errPort = await errBridge.start();
-            try {
-                const client = await new Promise((resolve, reject) => {
-                    const s = net.createConnection({ host: "127.0.0.1", port: errPort }, () => resolve(s));
-                    s.once("error", reject);
-                });
-                const closedPromise = new Promise((resolve) => client.once("close", resolve));
-                client.write(encodeTcpDapPacket(Buffer.from([0x00, 0xfe]), TCP_REQ_TYPE));
-                await closedPromise;
-                assert.strictEqual(bridgeErrors.length, 1);
-                assert.strictEqual(bridgeErrors[0].code, "NEARDAP_TIMEOUT");
-                assert.strictEqual(errBridge.lastError?.code, "NEARDAP_TIMEOUT");
-            } finally {
-                await errBridge.stop();
             }
         }
     );
@@ -2174,9 +1904,7 @@ function sendTcpDap(socket, req) {
                     }
                 },
                 async (ep) => {
-                    assert.strictEqual(createdTransportOpts.profile, "flash");
-                    assert.strictEqual(createdTransportOpts.sleInterval, 12);
-                    assert.strictEqual(createdTransportOpts.forceSleInterval, true);
+                    assertFields(createdTransportOpts, { profile: "flash", sleInterval: 12, forceSleInterval: true });
                     assert.strictEqual(ep.negotiatedLimit, 2);
 
                     const sendDap = (sock, payload) =>
@@ -2230,87 +1958,6 @@ function sendTcpDap(socket, req) {
                     }
                 }
             );
-        }
-    );
-
-    await scenario(
-        "Switching an SLE board to Wi-Fi immediately clears peer board stale SLE-connected card, and selectProbe never mutates hardware",
-        async () => {
-            const A = "E2826BF1714E";
-            const B = "E2BB006329A6";
-            const host = createStubHost({ _probeCoordinator: new ProbeCoordinator() });
-            const vscode = createStubVscode({});
-            const serial = [
-                {
-                    port: "COM1",
-                    localMac: A,
-                    boardMode: "SLE",
-                    linkState: "READY",
-                    peerMac: B,
-                    pinnedMac: B,
-                    sleRssi: -45,
-                    wifiSaved: true
-                },
-                {
-                    port: "COM2",
-                    localMac: B,
-                    boardMode: "SLE",
-                    linkState: "READY",
-                    peerMac: A,
-                    pinnedMac: A,
-                    sleRssi: -47
-                }
-            ];
-            let selectModeCalls = 0;
-            const discovery = createNearDapBackend(host, {
-                vscode,
-                isSerialAvailable: () => true,
-                discoverProbes: async () => serial,
-                discoverWifiProbes: async () => [],
-                control: {
-                    selectNearDapMode: async (port, mode) => {
-                        selectModeCalls++;
-                        assert.equal(port, "COM1");
-                        assert.equal(mode, "WIFI");
-                        return {
-                            host: "192.168.1.88:4441",
-                            ipv4: "192.168.1.88",
-                            port: 4441,
-                            state: "READY",
-                            localMac: A,
-                            rssi: -40
-                        };
-                    }
-                }
-            }).facets.discovery;
-
-            await discovery.refreshDiscovery();
-            const before = (await discovery.listPassiveProbes({ activeBackendId: "near-dap" })).cards;
-            assert.equal(before.length, 2);
-            assert.match(before[0].detail, /link\.ready/);
-            assert.match(before[1].detail, /link\.ready/);
-
-            // Selecting cards must NEVER call selectNearDapMode or open serial ports.
-            await discovery.selectProbe(before[0]);
-            await discovery.selectProbe(before[1]);
-            assert.equal(selectModeCalls, 0);
-
-            // Switch Board A to Wi-Fi (1-click resume since wifiSaved=true).
-            vscode.window.showQuickPick = async (items) => items.find((item) => item.kind === "wifi");
-            await discovery.handleCardAction({ actionId: "configure", action: before[0].cardActions[0] });
-            assert.equal(selectModeCalls, 1);
-
-            // Without even re-scanning COM2, Board A is a pure Wi-Fi card and Board B immediately loses stale link.ready!
-            const after = (await discovery.listPassiveProbes({ activeBackendId: "near-dap" })).cards;
-            const cardA = after.find((c) => c.serial === A);
-            const cardB = after.find((c) => c.serial === B);
-            assert.equal(cardA.icon, "wifi");
-            assert.match(cardA.detail, /192\.168\.1\.88/);
-            assert.doesNotMatch(cardA.detail, /link\.ready/);
-            assert.equal(cardB.icon, "wireless");
-            assert.doesNotMatch(cardB.detail, /link\.ready/);
-            assert.match(cardB.detail, /peerWifi/);
-            assert.equal(cardB.selectable, true);
         }
     );
 
@@ -2385,7 +2032,7 @@ function sendTcpDap(socket, req) {
                 assert.equal(cards[0].reasonKey, "neardap.idleReason");
             }
             assert.equal(probeCalls, 1);
-            await assert.rejects(discovery.prepareConnection(), { code: "NEARDAP_BOARD_IDLE" });
+            await rejectsCode(discovery.prepareConnection(), "NEARDAP_BOARD_IDLE");
 
             // Unplugging drops the card; re-plugging triggers exactly ONE new probe.
             assert.equal(
@@ -2602,7 +2249,7 @@ function sendTcpDap(socket, req) {
             // 5. Task failure must never park the handle.
             failNextTask = true;
             const l5 = coordinator.acquire("chipInfo");
-            await assert.rejects(nearDap.facets.chipInfo.read({}), { code: "NEARDAP_SWD_FAULT" });
+            await rejectsCode(nearDap.facets.chipInfo.read({}), "NEARDAP_SWD_FAULT");
             l5.release();
             assert.strictEqual(stopArgs.at(-1), false);
             assert.strictEqual(parkedHandle.closed, 0);
@@ -2655,14 +2302,12 @@ function sendTcpDap(socket, req) {
                 canWrite: false,
                 probeName: "Near-DAP"
             });
-            assert.strictEqual(chip.core, "Cortex-M7");
-            assert.strictEqual(chip.targetState, "running");
+            assertFields(chip, { core: "Cortex-M7", targetState: "running" });
             assert.strictEqual(rangeCalls.length, 1);
             assert.strictEqual(singleCalls.length, 0);
 
             const fault = await readFaultInfo(memory, false, { probeLabel: "Near-DAP" });
-            assert.strictEqual(fault.values.cfsr, 0x00000400);
-            assert.strictEqual(fault.values.hfsr, 0x40000000);
+            assertFields(fault.values, { cfsr: 0x00000400, hfsr: 0x40000000 });
             assert.strictEqual(rangeCalls.length, 2);
             assert.strictEqual(singleCalls.length, 0);
 

@@ -4,6 +4,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertFields } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -292,13 +293,9 @@ const named = (report, status) => report.steps.filter((step) => step.status === 
             assert.deepStrictEqual(named(report, "failed"), []);
             assert.strictEqual(report.passed, true);
             assert.deepStrictEqual(report.completedPhases, PHASES);
-            assert.strictEqual(fake.state.gain, 1);
-            assert.strictEqual(fake.state.psc, 7);
-            assert.strictEqual(fake.state.debug, "none");
-            assert.strictEqual(fake.state.sampling, false);
+            assertFields(fake.state, { gain: 1, psc: 7, debug: "none", sampling: false });
             assert.strictEqual(fake.state.remembered, false, "the run leaves no remembered permission");
-            assert.strictEqual(fake.state.flashed, 1);
-            assert.strictEqual(fake.state.verified, 2);
+            assertFields(fake.state, { flashed: 1, verified: 2 });
             assert.strictEqual(report.server.name, "emberprobe");
             assert.ok(!JSON.stringify(report).includes('"id-'), "the report contains a confirmation ID");
             // These tools have separate software tests. The board baseline leaves editor panels, settings and RTT
@@ -364,8 +361,7 @@ const named = (report, status) => report.steps.filter((step) => step.status === 
             const fake = board({ fullAccess: true });
             const report = await run(fake);
             assert.strictEqual(report.passed, false);
-            assert.strictEqual(fake.state.gain, 1);
-            assert.strictEqual(fake.state.flashed, 0);
+            assertFields(fake.state, { gain: 1, flashed: 0 });
         });
 
         await scenario("Record a skip when the plan offers one-time approval only", async () => {

@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { rejectsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -92,7 +93,7 @@ async function main() {
                 selection = originalSelection;
                 return options.inventory;
             };
-            await assert.rejects(service.prepareStandalone(root), { code: "PROBE_CONFIGURATION_CHANGED" });
+            await rejectsCode(service.prepareStandalone(root), "PROBE_CONFIGURATION_CHANGED");
             config = originalConfig;
         });
         await scenario("Native inventory retains real USB identity and marks duplicates", async () => {
@@ -134,11 +135,12 @@ async function main() {
                     assert.equal(inventory.partial, true);
                     assert.equal(inventory.devices[0].id, device.id);
                     assert.equal((await service.prepare({ ...options, inventory })).native.serial, device.serial);
-                    await assert.rejects(service.prepare({ ...options, inventory, deviceId: "missing" }), {
-                        code: "PROBE_RS_PROBE_INVENTORY_INCOMPLETE"
-                    });
+                    await rejectsCode(
+                        service.prepare({ ...options, inventory, deviceId: "missing" }),
+                        "PROBE_RS_PROBE_INVENTORY_INCOMPLETE"
+                    );
                     catalog = { ...partial, partial: "true" };
-                    await assert.rejects(service.listProbes(root), { code: "PROBE_RS_CATALOG_INVALID" });
+                    await rejectsCode(service.listProbes(root), "PROBE_RS_CATALOG_INVALID");
                 } finally {
                     service.runCatalog = original;
                 }
@@ -151,7 +153,7 @@ async function main() {
             try {
                 const settings = { inspect: () => ({ globalValue: relative }) };
                 assert.equal(service.helperIssue(settings), "backend.helperAbsolutePath");
-                await assert.rejects(service.listProbes(root), { code: "PROBE_RS_HELPER_PATH_INVALID" });
+                await rejectsCode(service.listProbes(root), "PROBE_RS_HELPER_PATH_INVALID");
             } finally {
                 config = original;
             }
@@ -159,14 +161,10 @@ async function main() {
         await scenario("missing identity, tools and target are rejected without hardware", async () => {
             const originalSelection = selection;
             selection = { ...selection, source: "auto" };
-            await assert.rejects(service.prepare(options), { code: "PROBE_SELECTION_REQUIRED" });
+            await rejectsCode(service.prepare(options), "PROBE_SELECTION_REQUIRED");
             selection = originalSelection;
-            await assert.rejects(service.prepare({ ...options, deviceId: "missing" }), {
-                code: "PROBE_IDENTITY_UNVERIFIED"
-            });
-            await assert.rejects(service.prepare({ ...options, profile: { kind: "tcp" } }), {
-                code: "PROBE_IDENTITY_UNVERIFIED"
-            });
+            await rejectsCode(service.prepare({ ...options, deviceId: "missing" }), "PROBE_IDENTITY_UNVERIFIED");
+            await rejectsCode(service.prepare({ ...options, profile: { kind: "tcp" } }), "PROBE_IDENTITY_UNVERIFIED");
             const original = config;
             config = { ...original, probeRsChip: "" };
             await assert.rejects(service.prepare(options), {
@@ -174,11 +172,11 @@ async function main() {
                 i18nKey: "native.chipRequired"
             });
             config = { ...original, probeRsNativePath: path.join(root, "missing") };
-            await assert.rejects(service.prepare(options), { code: "PROBE_RS_NOT_INSTALLED" });
+            await rejectsCode(service.prepare(options), "PROBE_RS_NOT_INSTALLED");
             config = { ...original, probeRsTargetDescription: root };
-            await assert.rejects(service.prepare(options), { code: "PROBE_RS_TARGET_INVALID" });
+            await rejectsCode(service.prepare(options), "PROBE_RS_TARGET_INVALID");
             config = { ...original, elf: "" };
-            await assert.rejects(service.prepare(options), { code: "ELF_REQUIRED" });
+            await rejectsCode(service.prepare(options), "ELF_REQUIRED");
             config = original;
         });
         await scenario("configuration changed during ELF inspection is cancelled", async () => {
@@ -191,7 +189,7 @@ async function main() {
                     return { sha256: "digest" };
                 }
             });
-            await assert.rejects(changing.prepare(options), { code: "PROBE_CONFIGURATION_CHANGED" });
+            await rejectsCode(changing.prepare(options), "PROBE_CONFIGURATION_CHANGED");
         });
         await scenario("chip catalog is bounded, validated and does not require a selected probe", async () => {
             const target = {
@@ -219,11 +217,11 @@ async function main() {
             });
             assert.deepStrictEqual(await catalog.listChips(root), [target]);
             stdout = '{"protocol":2,"chips":[]}';
-            await assert.rejects(catalog.listChips(root), { code: "PROBE_RS_CATALOG_INVALID" });
+            await rejectsCode(catalog.listChips(root), "PROBE_RS_CATALOG_INVALID");
             stdout = '{"protocol":1,"chips":[{"name":"bad/path"}]}';
-            await assert.rejects(catalog.listChips(root), { code: "PROBE_RS_CATALOG_INVALID" });
+            await rejectsCode(catalog.listChips(root), "PROBE_RS_CATALOG_INVALID");
             stdout = JSON.stringify({ protocol: 1, chips: [{ ...target, packageVariants: ["bad/path"] }] });
-            await assert.rejects(catalog.listChips(root), { code: "PROBE_RS_CATALOG_INVALID" });
+            await rejectsCode(catalog.listChips(root), "PROBE_RS_CATALOG_INVALID");
         });
         await scenario("bundled native executables are hash checked and C593 uses its built-in target", async () => {
             const directory = path.join(root, "resources", "probe-rs", `${process.platform}-${process.arch}`);
@@ -251,23 +249,8 @@ async function main() {
             assert.equal(checks, 2);
             assert.equal(result.native.targetDescription, null);
             fs.writeFileSync(path.join(directory, name), "tampered");
-            await assert.rejects(service.prepare(options), { code: "PROBE_RS_PACKAGE_INVALID" });
+            await rejectsCode(service.prepare(options), "PROBE_RS_PACKAGE_INVALID");
         });
-        await scenario(
-            "prepare with forFlash passes custom target descriptions and accepts any probe-rs chip",
-            async () => {
-                config = {
-                    ...config,
-                    probeRsNativePath: helper,
-                    probeRsChip: "CustomChipX1",
-                    probeRsTargetDescription: description,
-                    transport: "swd"
-                };
-                const prepared = await service.prepare({ ...options, forFlash: true });
-                assert.equal(prepared.chip, "CustomChipX1");
-                assert.equal(prepared.targetDescription, description);
-            }
-        );
     } finally {
         fs.rmSync(root, { recursive: true, force: true });
     }

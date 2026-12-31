@@ -2,7 +2,7 @@
 
 const assert = require("assert");
 const runtime = require("../src/webview/runtime");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 
 assert.deepStrictEqual(runtime.uniqueShortVariableNames(["app::group::counter", "plant.value"]), [
@@ -33,8 +33,7 @@ const motor = (name, address) => ({
     isComposite: true,
     compositeLayout: { kind: "struct", members: [{ name: "Ref", offset: 0, byteSize: 4, watchType: "f32" }] }
 });
-const view = render(getModernWebviewContent({}, "en"));
-try {
+withView(getModernWebviewContent({}, "en"), (view) => {
     view.send({
         type: "availableVariables",
         symbols: [...symbols, motor("motor_lf", 0x20000010), motor("motor_rf", 0x20000014)]
@@ -82,7 +81,5 @@ try {
     view.send({ type: "liveSample", samples: [{ name: "dbg_lb_ref", value: -10 }] });
     assert.strictEqual(Number(slider("dbg_lb_ref").min), -1134.4);
     view.assertHealthy();
-} finally {
-    view.close();
-}
+});
 console.log("Write card unique labels and slider bound widening passed");

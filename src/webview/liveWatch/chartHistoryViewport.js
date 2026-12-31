@@ -223,6 +223,7 @@
                     item: part.item || state.watch[idx],
                     idx,
                     arr,
+                    immutableRange: true,
                     ...(detail ? { visibleCount: part.visibleCount } : {})
                 });
             };

@@ -71,7 +71,7 @@ const mcpTools = {
 };
 
 // Copy says what the visitor gets, not how to operate it or how it works; facts still follow docs/guide/.
-// `chapters` runs in the order of use. A chapter's id defaults to its recording in website/capture/scenes.js.
+// `chapters` runs in the order of use. A chapter uses its id as the default key in assets/media/timeline.json.
 const content = {
     zh: {
         htmlLang: "zh-CN",
@@ -90,7 +90,6 @@ const content = {
         installHeading: "正在打开 VS Code",
         installLead: "正在打开 VS Code 中的 EmberProbe 扩展，不能自动打开时可点击按钮继续。",
         installCommandHint: "也可在 VS Code 中输入命令安装：",
-        tour: "打开引导教程",
         heroAlt: "EmberProbe 界面：侧栏实时读写 C++ 变量，波形图显示 PID 成员与采样历史",
         player: { pause: "暂停", play: "播放", enlarge: "放大", exit: "退出放大" },
         chapters: [
@@ -398,23 +397,7 @@ const content = {
         source: "源代码",
         releases: "版本更新",
         issues: "问题反馈",
-        license: "MIT 许可证",
-        demoTitle: "EmberProbe 引导教程",
-        simulation: "模拟环境，不连接硬件",
-        back: "返回官网",
-        reset: "重新开始",
-        tourTitle: "引导教程",
-        tourExit: "退出教程",
-        tourResume: "继续教程",
-        tourPreparing: "正在准备模拟环境",
-        tourSkip: "跳过此步",
-        tourNext: "下一步",
-        tourNextChapter: "下一章",
-        tourChapterDone: "本章完成。",
-        tourAllDone: "全部章节已完成。退出教程后可以继续在编辑器中操作。",
-        mobileHint: "引导教程需要 900 像素以上的窗口宽度。",
-        mobileLink: "在首页查看操作录屏",
-        noScript: "引导教程需要启用 JavaScript。"
+        license: "MIT 许可证"
     },
     en: {
         htmlLang: "en",
@@ -433,7 +416,6 @@ const content = {
         installHeading: "Opening VS Code",
         installLead: "Opening EmberProbe in VS Code. If it does not open automatically, use the buttons below.",
         installCommandHint: "Or run in VS Code Quick Open (Ctrl+P):",
-        tour: "Open the guided tour",
         heroAlt:
             "EmberProbe: live C++ variable reads and writes in the sidebar, with PID members and sampling history in the waveform view",
         player: { pause: "Pause", play: "Play", enlarge: "Enlarge", exit: "Exit enlarged view" },
@@ -849,23 +831,7 @@ const content = {
         source: "Source",
         releases: "Releases",
         issues: "Issues",
-        license: "MIT License",
-        demoTitle: "EmberProbe guided tour",
-        simulation: "Simulation only. No hardware connection.",
-        back: "Back to website",
-        reset: "Start over",
-        tourTitle: "Guided tour",
-        tourExit: "Exit tour",
-        tourResume: "Resume tour",
-        tourPreparing: "Preparing the simulation",
-        tourSkip: "Skip this step",
-        tourNext: "Next",
-        tourNextChapter: "Next chapter",
-        tourChapterDone: "Chapter complete.",
-        tourAllDone: "All chapters are complete. Exit the tour to keep using the editor.",
-        mobileHint: "The guided tour needs a window at least 900 pixels wide.",
-        mobileLink: "See the recordings on the home page",
-        noScript: "Enable JavaScript to use the guided tour."
+        license: "MIT License"
     }
 };
 

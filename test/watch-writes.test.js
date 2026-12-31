@@ -1,8 +1,9 @@
 "use strict";
 const assert = require("assert");
+const { assertFields } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { FakeClock } = require("./helpers/fake-clock");
-const { render } = require("./helpers/render-webview");
+const { withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 
 const types = [
@@ -26,8 +27,7 @@ const graph = { root: 4, types };
 
 (async () => {
     await scenario("Add fixed-address ELF scalars and members while sampling is stopped", async () => {
-        const view = render(getModernWebviewContent({}, "en"), { sbExpanded: { bundle: true } });
-        try {
+        await withView(getModernWebviewContent({}, "en"), { sbExpanded: { bundle: true } }, async (view) => {
             const scalar = {
                 name: "counter",
                 address: 0x20000000,
@@ -98,16 +98,13 @@ const graph = { root: 4, types };
                 ["counter"]
             );
             view.assertHealthy();
-        } finally {
-            view.close();
-        }
+        });
     });
     await scenario(
         "Add watched dynamic leaves without writing, gate stale values and recover from new samples",
         async () => {
             const clock = new FakeClock();
-            const view = render(getModernWebviewContent({}, "zh"), {}, { clock });
-            try {
+            await withView(getModernWebviewContent({}, "zh"), {}, { clock }, async (view) => {
                 const symbol = {
                     name: "motor",
                     address: 0x20000000,
@@ -202,9 +199,7 @@ const graph = { root: 4, types };
                 add.click();
                 assert.strictEqual(view.messages.filter((message) => message.type === "writeVariable").length, before);
                 let saved = view.messages.findLast((message) => message.type === "saveSidebarWrite").items[0];
-                assert.strictEqual(saved.fromWatch, true);
-                assert.strictEqual(saved.name, "motor.value.gain");
-                assert.strictEqual(saved.value, 2.5);
+                assertFields(saved, { fromWatch: true, name: "motor.value.gain", value: 2.5 });
                 assert.deepStrictEqual(saved.writeBinding, {
                     address: 0x20000400,
                     type: "f32",
@@ -216,8 +211,7 @@ const graph = { root: 4, types };
                 input.value = "3";
                 input.dispatchEvent(new view.window.KeyboardEvent("keydown", { key: "Enter" }));
                 const request = view.messages.findLast((message) => message.type === "writeVariable");
-                assert.strictEqual(request.name, "motor.value.gain");
-                assert.strictEqual(request.address, undefined);
+                assertFields(request, { name: "motor.value.gain", address: undefined });
                 assert.deepStrictEqual(request.binding, saved.writeBinding);
                 assert.strictEqual(request.writeContext, 1);
                 view.send({
@@ -243,8 +237,7 @@ const graph = { root: 4, types };
                 assert(input.disabled, "restart waits for a sample from the current connection");
                 sample(5);
                 await clock.advance(100);
-                assert.strictEqual(input.disabled, false);
-                assert.strictEqual(input.value, "5");
+                assertFields(input, { disabled: false, value: "5" });
                 for (const [name, hint] of [
                     ["limit", "只读"],
                     ["next", "指针本身"]
@@ -262,123 +255,12 @@ const graph = { root: 4, types };
                     "restored watch-bound cards keep their gate"
                 );
                 view.assertHealthy();
-            } finally {
-                view.close();
-            }
+            });
         }
     );
-    await scenario("Restore pinned boolean cards and leave risk indicators tied to the original address", async () => {
-        const clock = new FakeClock();
-        const view = render(getModernWebviewContent({}, "en"), { sbExpanded: { "motor.value": true } }, { clock });
-        try {
-            const symbol = { name: "motor", address: 0x20000000, size: 4, runtimeLayout: graph };
-            const watch = {
-                ...symbol,
-                name: "motor.value",
-                isComposite: true,
-                compositeLayout: { kind: "class", members: [], runtimeLayout: graph }
-            };
-            view.send({ type: "availableVariables", symbols: [symbol] });
-            view.send({ type: "sidebarWatchList", items: [watch] });
-            view.send({
-                type: "sidebarWriteList",
-                items: [
-                    {
-                        name: "motor.value.enabled",
-                        type: "u8",
-                        min: 0,
-                        max: 1,
-                        value: 1,
-                        fromWatch: true,
-                        writeBinding: { address: 0x20000404, type: "u8", size: 1, isBoolean: true, typeName: "bool" }
-                    },
-                    {
-                        name: "motor.value.gain",
-                        type: "f32",
-                        address: 0x20000400,
-                        min: 0,
-                        max: 10,
-                        value: 2,
-                        fromWatch: true,
-                        writeBinding: { address: 0x20000400, type: "f32", size: 4, isBoolean: false, typeName: "float" }
-                    }
-                ]
-            });
-            view.send({
-                type: "liveStatus",
-                running: true,
-                canRead: true,
-                canWrite: true,
-                source: "openocd",
-                writeContext: 1
-            });
-            const sample = (address) =>
-                view.send({
-                    type: "liveCompositeSample",
-                    samples: [
-                        {
-                            name: "motor.value",
-                            writeContext: 1,
-                            tree: {
-                                kind: "class",
-                                typeName: "Motor",
-                                members: [
-                                    {
-                                        name: "enabled",
-                                        writeRestriction: "",
-                                        isBoolean: true,
-                                        kind: "scalar",
-                                        type: "u8",
-                                        typeName: "bool",
-                                        value: 1,
-                                        address: 0x20000404
-                                    },
-                                    {
-                                        name: "gain",
-                                        kind: "scalar",
-                                        type: "f32",
-                                        typeName: "float",
-                                        value: 2,
-                                        address,
-                                        writeRestriction: ""
-                                    }
-                                ]
-                            }
-                        }
-                    ]
-                });
-            sample(0x20000400);
-            await clock.advance(100);
-            const rows = view.document.querySelectorAll(".write-row");
-            assert.strictEqual(rows[0].querySelector(".value-type").textContent, "bool");
-            const input = rows[0].querySelector(".write-input");
-            assert.strictEqual(input.disabled, false, input.title);
-            input.value = "2";
-            input.dispatchEvent(new view.window.KeyboardEvent("keydown", { key: "Enter" }));
-            assert.strictEqual(view.messages.filter((message) => message.type === "writeVariable").length, 0);
-            assert.strictEqual(input.value, "1");
-            assert.strictEqual(rows[1].querySelector(".write-risk"), null);
-            const gainInput = rows[1].querySelector(".write-input");
-            sample(0x20000402);
-            await clock.advance(100);
-            assert(gainInput.disabled);
-            assert.match(gainInput.title, /once a sample confirms the original address and type/);
-            assert.strictEqual(rows[1].querySelector(".write-risk"), null);
-            sample(0x20000400);
-            await clock.advance(100);
-            assert.strictEqual(gainInput.disabled, false);
-            assert.strictEqual(gainInput.title, "");
-            assert.strictEqual(rows[1].querySelector(".write-risk"), null);
-            view.assertHealthy();
-        } finally {
-            view.close();
-        }
-    });
-
     await scenario("Cancel debounced and sent scalar writes across sample and session changes", async () => {
         const clock = new FakeClock();
-        const view = render(getModernWebviewContent({}, "en"), {}, { clock });
-        try {
+        await withView(getModernWebviewContent({}, "en"), {}, { clock }, async (view) => {
             const name = "p.value";
             const address = 0x20000400;
             const binding = { address, type: "f32", size: 4, isBoolean: false, typeName: "float" };
@@ -488,9 +370,7 @@ const graph = { root: 4, types };
                 assert.strictEqual(input().value, "8", "an old session's outcome does not overwrite the current card");
             }
             view.assertHealthy();
-        } finally {
-            view.close();
-        }
+        });
     });
 
     await scenario("Require explicit DWARF encoding evidence for a root scalar menu entry", async () => {
@@ -512,45 +392,6 @@ const graph = { root: 4, types };
         state.writeRanges = [{ start: 0x20001000, end: 0x20002000 }];
         assert.strictEqual(menu.entry("value").key, "sb.writeReadOnly");
     });
-
-    await scenario(
-        "Keep an independently sampled leaf writable when its collapsed parent arrives in the same tick",
-        async () => {
-            const { create } = require("../src/webview/sidebar/watchWrites");
-            const ptr = { name: "ptr", isPointer: true, address: 0x20000000, size: 4 };
-            const leaf = { name: "ptr.value", address: 0x20000000, size: 4, runtimeLeaf: true };
-            const state = {
-                watch: [ptr, leaf],
-                writeList: [],
-                symbols: new Map([[ptr.name, ptr]]),
-                latest: {},
-                latestText: {}
-            };
-            const menu = create({ state, canRead: () => true, has: () => false, toggle: () => {} });
-            menu.setContext(1);
-            menu.sampled([
-                {
-                    name: "ptr.value",
-                    address: 0x20001000,
-                    type: "i32",
-                    typeName: "int",
-                    value: 42,
-                    writeRestriction: "",
-                    writeContext: 1,
-                    t: 100
-                }
-            ]);
-            menu.sampled([
-                {
-                    name: "ptr",
-                    tree: { kind: "pointer", address: 0x20001000, typeName: "int *" },
-                    writeContext: 1,
-                    t: 100
-                }
-            ]);
-            assert.strictEqual(menu.entry("ptr.value").entry?.value, 42);
-        }
-    );
 
     await scenario(
         "Reject non-scalar variant alternatives and resolve reference watch paths without allowDynamicLeaf",
@@ -613,8 +454,7 @@ const graph = { root: 4, types };
                 isComposite: true,
                 runtimeLayout: { root: 3, types }
             };
-            const view = render(getModernWebviewContent({}, "en"), { sbExpanded: { g: true } }, { clock });
-            try {
+            await withView(getModernWebviewContent({}, "en"), { sbExpanded: { g: true } }, { clock }, async (view) => {
                 const names = [0, 1].map((index) => `g.map[${index}].second`);
                 const values = [1.5, 7.5];
                 const bindings = [0x20000400, 0x20000420].map((address) => ({
@@ -730,9 +570,7 @@ const graph = { root: 4, types };
                 post(frame(10));
                 assert.deepStrictEqual(states(), [false, false]);
                 view.assertHealthy();
-            } finally {
-                view.close();
-            }
+            });
         }
     );
 

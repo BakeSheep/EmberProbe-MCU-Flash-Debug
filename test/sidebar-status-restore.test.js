@@ -2,7 +2,7 @@
 
 const assert = require("assert");
 const { getModernWebviewContent } = require("../src/modernView");
-const { render } = require("./helpers/render-webview");
+const { render, withView } = require("./helpers/render-webview");
 const { loadProvider } = require("./helpers/load-provider");
 
 const html = getModernWebviewContent({}, "en");
@@ -49,8 +49,7 @@ try {
     restored.close();
 }
 
-const failed = render(html, missing);
-try {
+withView(html, missing, (failed) => {
     assert.strictEqual(openocdShown(failed.document), true);
     failed.send({ type: "setLang", lang: "en" });
     failed.send({ type: "openocdStatus", state: "preparing", key: "oc.preparing" });
@@ -64,9 +63,7 @@ try {
         "explicit rechecks still show progress"
     );
     failed.assertHealthy();
-} finally {
-    failed.close();
-}
+});
 const Provider = loadProvider();
 const provider = Object.create(Provider.prototype);
 const environmentMessages = [],

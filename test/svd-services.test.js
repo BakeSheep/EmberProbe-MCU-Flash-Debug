@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
@@ -72,15 +73,12 @@ function zipBuffer(entries) {
     assert.strictEqual((await scanProjectAsync(boundedScan, 80, 3)).length, 3);
     await fs.promises.rm(boundedScan, { recursive: true, force: true });
     const identity = new DeviceIdentityService().resolve({ workspacePath: workspace, target: "stm32f4x.cfg" });
-    assert.strictEqual(identity.device, "STM32F407VGT6");
-    assert.strictEqual(identity.exact, true);
-    assert.strictEqual(identity.vendor, "STMicroelectronics");
+    assertFields(identity, { device: "STM32F407VGT6", exact: true, vendor: "STMicroelectronics" });
     const compatibleIdentity = new DeviceIdentityService().resolve({
         target: "stm32f4x.cfg",
         chipInfo: { chip: "GD32F407VG", authenticity: "compatible", compatVendor: "GigaDevice" }
     });
-    assert.strictEqual(compatibleIdentity.vendor, "GigaDevice");
-    assert.strictEqual(compatibleIdentity.compatible, true);
+    assertFields(compatibleIdentity, { vendor: "GigaDevice", compatible: true });
     assert.strictEqual(
         new DeviceIdentityService().resolve({
             target: "nordic/nrf52.cfg",
@@ -99,9 +97,9 @@ function zipBuffer(entries) {
         () => validateSvdBuffer(VALID_SVD, { device: "GD32F407VG", vendor: "GigaDevice" }),
         (error) => /MISMATCH/.test(error.code)
     );
-    assert.throws(
+    throwsCode(
         () => validateSvdBuffer(VALID_SVD, { device: "STM32F407VG", vendor: "GigaDevice" }),
-        (error) => error.code === "SVD_VENDOR_MISMATCH"
+        "SVD_VENDOR_MISMATCH"
     );
 
     const storage = await fs.promises.mkdtemp(path.join(os.tmpdir(), "emberprobe-library-"));
@@ -166,9 +164,9 @@ function zipBuffer(entries) {
             fs.truncateSync(file);
             return bytes;
         };
-        await assert.rejects(reader.resolveEntry(first.hash), { code: "SVD_CHANGED" });
+        await rejectsCode(reader.resolveEntry(first.hash), "SVD_CHANGED");
         delete reader.read;
-        await assert.rejects(reader.resolveEntry(first.hash), { code: "INVALID_SVD_ID" });
+        await rejectsCode(reader.resolveEntry(first.hash), "INVALID_SVD_ID");
         await library.importFile(source);
     });
 
@@ -180,9 +178,7 @@ function zipBuffer(entries) {
     ).package;
     const devices = collectDevices(hierarchy);
     assert.strictEqual(devices.length, 1);
-    assert.strictEqual(devices[0].device, "STM32F407VG");
-    assert.strictEqual(devices[0].svd, "SVD/STM32F40x.svd");
-    assert.strictEqual(devices[0].core, "CM4");
+    assertFields(devices[0], { device: "STM32F407VG", svd: "SVD/STM32F40x.svd", core: "CM4" });
     assert.strictEqual(
         collectLicenses(
             parseXml(
@@ -216,14 +212,8 @@ function zipBuffer(entries) {
         ).length,
         1
     );
-    assert.throws(
-        () => safeZipName("../escape.svd"),
-        (error) => error.code === "UNSAFE_PACK_PATH"
-    );
-    assert.throws(
-        () => safeZipName("/absolute.svd"),
-        (error) => error.code === "UNSAFE_PACK_PATH"
-    );
+    throwsCode(() => safeZipName("../escape.svd"), "UNSAFE_PACK_PATH");
+    throwsCode(() => safeZipName("/absolute.svd"), "UNSAFE_PACK_PATH");
     assert.strictEqual(safeZipName("SVD/"), "SVD/");
     assert.throws(
         () => safeZipName("SVD//device.svd"),
@@ -332,27 +322,24 @@ function zipBuffer(entries) {
         assert.strictEqual(requests.filter((url) => url === "/Keil.STM32F4xx_DFP.1.2.3.pack").length, 1);
         assert(progress.some((item) => Number.isFinite(item.percent)));
         assert((await requestBuffer(`${baseUrl}/redirect`, { allowHttpLocalhost: true })).buffer.length > 0);
-        await assert.rejects(
-            requestBuffer(`${baseUrl}/missing`, { allowHttpLocalhost: true }),
-            (error) => error.code === "HTTP_ERROR"
-        );
-        await assert.rejects(
+        await rejectsCode(requestBuffer(`${baseUrl}/missing`, { allowHttpLocalhost: true }), "HTTP_ERROR");
+        await rejectsCode(
             requestBuffer(`${baseUrl}/too-large`, { allowHttpLocalhost: true, maxBytes: 10 }),
-            (error) => error.code === "DOWNLOAD_TOO_LARGE"
+            "DOWNLOAD_TOO_LARGE"
         );
 
         const redirectedFile = path.join(storage, "redirected.xml");
         assert((await requestFile(`${baseUrl}/redirect`, redirectedFile, { allowHttpLocalhost: true })).received > 0);
-        await assert.rejects(
+        await rejectsCode(
             requestFile(`${baseUrl}/missing`, path.join(storage, "missing.bin"), { allowHttpLocalhost: true }),
-            (error) => error.code === "HTTP_ERROR"
+            "HTTP_ERROR"
         );
-        await assert.rejects(
+        await rejectsCode(
             requestFile(`${baseUrl}/too-large`, path.join(storage, "large.bin"), {
                 allowHttpLocalhost: true,
                 maxBytes: 10
             }),
-            (error) => error.code === "DOWNLOAD_TOO_LARGE"
+            "DOWNLOAD_TOO_LARGE"
         );
 
         const truncatedPath = path.join(storage, "truncated.pack");
@@ -361,12 +348,12 @@ function zipBuffer(entries) {
         await assert.rejects(requestFile(baseUrl + "/slow", storage, { allowHttpLocalhost: true }));
         await scenario("streamed download enforces its byte limit regardless of output file creation", async () => {
             const overflowPath = path.join(storage, "overflow.pack");
-            await assert.rejects(
+            await rejectsCode(
                 requestFile(baseUrl + "/slow", overflowPath, {
                     allowHttpLocalhost: true,
                     maxBytes: 1025
                 }),
-                (error) => error.code === "DOWNLOAD_TOO_LARGE"
+                "DOWNLOAD_TOO_LARGE"
             );
             // The pipeline can reject before the output stream opens its file, especially on Windows/Node 20.
             await fs.promises.rm(overflowPath, { force: true });
@@ -374,10 +361,7 @@ function zipBuffer(entries) {
 
         const packPath = path.join(storage, "test.pack");
         await fs.promises.writeFile(packPath, pack);
-        await assert.rejects(
-            extractPackEntry(packPath, "SVD/missing.svd"),
-            (error) => error.code === "SVD_NOT_IN_PACK"
-        );
+        await rejectsCode(extractPackEntry(packPath, "SVD/missing.svd"), "SVD_NOT_IN_PACK");
 
         const abort = new AbortController();
         const pending = requestBuffer(`${baseUrl}/slow`, {
@@ -386,7 +370,7 @@ function zipBuffer(entries) {
             maxBytes: 1024 * 1024
         });
         setTimeout(() => abort.abort(), 30);
-        await assert.rejects(pending, (error) => error.code === "DOWNLOAD_CANCELLED");
+        await rejectsCode(pending, "DOWNLOAD_CANCELLED");
         const fileAbort = new AbortController();
         const filePending = requestFile(`${baseUrl}/slow`, path.join(storage, "cancelled.pack"), {
             allowHttpLocalhost: true,
@@ -394,7 +378,7 @@ function zipBuffer(entries) {
             maxBytes: 1024 * 1024
         });
         setTimeout(() => fileAbort.abort(), 30);
-        await assert.rejects(filePending, (error) => error.code === "DOWNLOAD_CANCELLED");
+        await rejectsCode(filePending, "DOWNLOAD_CANCELLED");
         const discoverAbort = new AbortController();
         const discoverPending = new OfficialSvdService({
             indexUrl: `${baseUrl}/cancel-index.pidx`,
@@ -405,9 +389,9 @@ function zipBuffer(entries) {
             { signal: discoverAbort.signal }
         );
         setTimeout(() => discoverAbort.abort(), 30);
-        await assert.rejects(
+        await rejectsCode(
             discoverPending,
-            (error) => error.code === "DOWNLOAD_CANCELLED",
+            "DOWNLOAD_CANCELLED",
             "catalog/PDSC cancellation must not be swallowed and retried"
         );
         assert.throws(

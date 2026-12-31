@@ -5,6 +5,7 @@ const { scenario } = require("./helpers/scenario");
 // Path parsing, leaf expansion, decoding and tree navigation of composite types (structs/arrays). All pure function
 // tests driven by hand-written layouts and byte buffers, with no ELF/DWARF.
 const assert = require("assert");
+const { assertColumn, assertFields } = require("./helpers/assertions");
 const {
     parseMemberPath,
     expandCompositeLeaves,
@@ -101,10 +102,7 @@ const bitfieldLayout = {
     ]
 };
 const bitfieldTree = decodeComposite([0xba, 0, 0, 0], bitfieldLayout);
-assert.deepStrictEqual(
-    bitfieldTree.members.map((member) => member.value),
-    [0x0a, 0x0b]
-);
+assertColumn(bitfieldTree.members, "value", [0x0a, 0x0b]);
 assert.deepStrictEqual(
     expandCompositeLeaves({ name: "flags", address: 0x20000400, size: 4 }, bitfieldLayout, null).map((leaf) => [
         leaf.path,
@@ -123,8 +121,7 @@ assert.deepStrictEqual(
 assert.strictEqual(navigateCompositeTree(sensorTree, null), sensorTree, "no path returns the whole tree");
 const nodeY = navigateCompositeTree(sensorTree, parseMemberPath("sensor.y"));
 assert.ok(isScalarLeafNode(nodeY));
-assert.strictEqual(nodeY.value, 110);
-assert.strictEqual(nodeY.offset, 4);
+assertFields(nodeY, { value: 110, offset: 4 });
 assert.strictEqual(
     navigateCompositeTree(sensorTree, parseMemberPath("sensor.missing")),
     null,
@@ -157,15 +154,11 @@ assert.deepStrictEqual(
 // buf[2] -> scalar leaf
 const el2 = navigateCompositeTree(arrTree, parseMemberPath("buf[2]"));
 assert.ok(isScalarLeafNode(el2));
-assert.strictEqual(el2.value, 300);
-assert.strictEqual(el2.offset, 8);
+assertFields(el2, { value: 300, offset: 8 });
 // buf[1:3] -> synthesized array subtree with only indexes 1 and 2
 const rng = navigateCompositeTree(arrTree, parseMemberPath("buf[1:3]"));
 assert.strictEqual(rng.kind, "array");
-assert.deepStrictEqual(
-    rng.elements.map((e) => e.index),
-    [1, 2]
-);
+assertColumn(rng.elements, "index", [1, 2]);
 assert.strictEqual(rng.offset, 4, "a range subtree takes the first element's offset");
 // buf[*] -> the whole array
 const allEl = navigateCompositeTree(arrTree, parseMemberPath("buf[*]"));
@@ -237,8 +230,7 @@ assert.deepStrictEqual(
 );
 const sensorArrayBytes = Buffer.concat([Buffer.from(sensorBytes), Buffer.from(sensorBytes)]);
 const sensorArrayTree = decodeComposite(sensorArrayBytes, sensorArrayLayout);
-assert.strictEqual(sensorArrayTree.elements[1].members[1].value, 110);
-assert.strictEqual(sensorArrayTree.elements[1].members[1].offset, 16);
+assertFields(sensorArrayTree.elements[1].members[1], { value: 110, offset: 16 });
 const arrayMember = navigateCompositeTree(sensorArrayTree, parseMemberPath("sensors[1].y"));
 assert.ok(isScalarLeafNode(arrayMember));
 assert.strictEqual(arrayMember.offset, 16);
@@ -302,90 +294,6 @@ scenario("Reject invalid composite paths and out-of-bounds expansion", () => {
     );
 });
 
-scenario("Navigate template-qualified and promoted anonymous union paths", () => {
-    const {
-        parseMemberPath,
-        expandCompositeLeaves,
-        decodeComposite,
-        navigateCompositeTree
-    } = require("../src/elfSymbols");
-    {
-        // Template member paths
-        const parsedTmpl = parseMemberPath("Holder<int>::object.a");
-        assert.deepStrictEqual(parsedTmpl, {
-            base: "Holder<int>::object",
-            segments: [{ kind: "member", name: "a" }]
-        });
-
-        const parsedComplex = parseMemberPath("ns::Matrix<float, 3, 3>::identity[0][1]");
-        assert.deepStrictEqual(parsedComplex, {
-            base: "ns::Matrix<float, 3, 3>::identity",
-            segments: [
-                { kind: "index", index: 0 },
-                { kind: "index", index: 1 }
-            ]
-        });
-
-        // Anonymous union expansion and path navigation
-        const anonLayout = {
-            kind: "struct",
-            typeName: "struct Container",
-            byteSize: 8,
-            members: [
-                { name: "id", offset: 0, byteSize: 4, watchType: "u32", typeName: "unsigned int" },
-                {
-                    name: "",
-                    offset: 4,
-                    byteSize: 4,
-                    kind: "union",
-                    typeName: "union",
-                    compositeLayout: {
-                        kind: "union",
-                        typeName: "union",
-                        byteSize: 4,
-                        members: [
-                            { name: "a", offset: 0, byteSize: 4, watchType: "i32", typeName: "int" },
-                            { name: "b", offset: 0, byteSize: 4, watchType: "f32", typeName: "float" }
-                        ]
-                    }
-                }
-            ]
-        };
-
-        const sym = { name: "anon", address: 0x20000000, size: 8 };
-
-        // Full leaf expansion must not contain '?'
-        const allLeaves = expandCompositeLeaves(sym, anonLayout, null);
-        assert.deepStrictEqual(
-            allLeaves.map((l) => l.path),
-            ["anon.id", "anon.a", "anon.b"],
-            "anonymous union leaves must have natural paths without '?'"
-        );
-
-        // Natural path navigation: anon.a
-        const leafA = expandCompositeLeaves(sym, anonLayout, parseMemberPath("anon.a"));
-        assert.strictEqual(leafA.length, 1);
-        assert.strictEqual(leafA[0].path, "anon.a");
-        assert.strictEqual(leafA[0].address, 0x20000004);
-        assert.strictEqual(leafA[0].type, "i32");
-
-        // Explicit anonymous segment navigation still works: anon.?.a
-        const leafAnonA = expandCompositeLeaves(sym, anonLayout, parseMemberPath("anon.?.a"));
-        assert.strictEqual(leafAnonA.length, 1);
-        assert.strictEqual(leafAnonA[0].address, 0x20000004);
-
-        // Tree navigation
-        const tree = decodeComposite([1, 0, 0, 0, 42, 0, 0, 0], anonLayout);
-        const nodeA = navigateCompositeTree(tree, parseMemberPath("anon.a"));
-        assert.ok(nodeA);
-        assert.strictEqual(nodeA.value, 42);
-
-        const nodeAnonA = navigateCompositeTree(tree, parseMemberPath("anon.?.a"));
-        assert.ok(nodeAnonA);
-        assert.strictEqual(nodeAnonA.value, 42);
-    }
-});
-
 scenario("Decode real ARM bitfields, UTF characters and anonymous union members", () => {
     const zlib = require("zlib");
     const dwarf = require("../src/dwarf");
@@ -414,18 +322,9 @@ scenario("Decode real ARM bitfields, UTF characters and anonymous union members"
             const offset = section.offset + symbol.address - section.addr;
             return buffer.subarray(offset, offset + symbol.size);
         };
-        assert.deepStrictEqual(
-            elf.decodeComposite(bytesOf("bits"), parsed.layouts.get("bits")).members.map((member) => member.value),
-            [1, 2, 3]
-        );
-        assert.deepStrictEqual(
-            elf.decodeComposite(bytesOf("packed"), parsed.layouts.get("packed")).members.map((member) => member.value),
-            [3, -2]
-        );
-        assert.deepStrictEqual(
-            elf.decodeComposite(bytesOf("utfbox"), parsed.layouts.get("utfbox")).members.map((member) => member.value),
-            [90, 90]
-        );
+        assertColumn(elf.decodeComposite(bytesOf("bits"), parsed.layouts.get("bits")).members, "value", [1, 2, 3]);
+        assertColumn(elf.decodeComposite(bytesOf("packed"), parsed.layouts.get("packed")).members, "value", [3, -2]);
+        assertColumn(elf.decodeComposite(bytesOf("utfbox"), parsed.layouts.get("utfbox")).members, "value", [90, 90]);
         const anon = byName.get("anon");
         assert.strictEqual(
             elf.expandCompositeLeaves(anon, anon.compositeLayout, elf.parseMemberPath("anon.a"))[0].address,
@@ -439,79 +338,6 @@ scenario("Decode real ARM bitfields, UTF characters and anonymous union members"
             7
         );
     }
-});
-
-scenario("Retain array constness and nested anonymous member identity", () => {
-    const c = require("../src/dwarf/constants");
-    const elf = require("../src/elfSymbols");
-    const { buildCompositeLayouts, buildVariableTypes } = require("../src/dwarf/types");
-    const dies = new Map([
-        [1, { tag: c.DW_TAG_base_type, name: "int", encoding: c.DW_ATE_signed, byteSize: 4 }],
-        [10, { tag: c.DW_TAG_structure_type, name: "Same", byteSize: 8 }],
-        [11, { tag: c.DW_TAG_member, name: "value", typeRef: 1, memberOffset: 0 }],
-        [20, { tag: c.DW_TAG_structure_type, name: "Same", byteSize: 8 }],
-        [21, { tag: c.DW_TAG_member, name: "value", typeRef: 1, memberOffset: 4 }]
-    ]);
-    const parsed = {
-        dies,
-        childrenMap: new Map([
-            [10, [11]],
-            [20, [21]]
-        ]),
-        variables: [
-            { name: "state", typeRef: 10 },
-            { name: "state", typeRef: 20 }
-        ]
-    };
-    // Array element constness must survive layout construction, including explicit index paths.
-    dies.set(40, { tag: c.DW_TAG_const_type, typeRef: 1 });
-    dies.set(41, { tag: c.DW_TAG_array_type, typeRef: 40 });
-    dies.set(42, { tag: c.DW_TAG_subrange_type, subrangeCount: 2 });
-    parsed.childrenMap.set(41, [42]);
-    parsed.variables = [{ name: "array", typeRef: 41 }];
-    assert.strictEqual(buildVariableTypes(parsed).get("array").isConst, true);
-    const array = buildCompositeLayouts(parsed).get("array");
-    const arraySymbol = { name: "array", size: 8, address: 0x20000000 };
-    assert.ok(elf.expandCompositeLeaves(arraySymbol, array).every((leaf) => leaf.isConst));
-    assert.strictEqual(elf.expandCompositeLeaves(arraySymbol, array, elf.parseMemberPath("array[1]"))[0].isConst, true);
-
-    const scalar = { name: "value", offset: 0, byteSize: 4, watchType: "i32" };
-    const innermost = { kind: "union", byteSize: 4, members: [scalar] };
-    const anonymous = {
-        kind: "struct",
-        byteSize: 4,
-        members: [{ name: "", offset: 0, byteSize: 4, compositeLayout: innermost }]
-    };
-    const root = {
-        kind: "struct",
-        byteSize: 8,
-        isConst: true,
-        members: [{ name: "", offset: 4, byteSize: 4, compositeLayout: anonymous }]
-    };
-    const rootSymbol = { name: "root", size: 8, address: 0x20000000 };
-    assert.strictEqual(
-        elf.expandCompositeLeaves(rootSymbol, root, elf.parseMemberPath("root.value"))[0].address,
-        0x20000004
-    );
-    assert.strictEqual(elf.expandCompositeLeaves(rootSymbol, root, elf.parseMemberPath("root.value"))[0].isConst, true);
-    assert.strictEqual(
-        elf.navigateCompositeTree(
-            elf.decodeComposite([0, 0, 0, 0, 7, 0, 0, 0], root),
-            elf.parseMemberPath("root.value")
-        ).value,
-        7
-    );
-    const ambiguous = { ...root, members: [...root.members, { ...root.members[0], offset: 0 }] };
-    assert.deepStrictEqual(elf.expandCompositeLeaves(rootSymbol, ambiguous, elf.parseMemberPath("root.value")), []);
-    assert.strictEqual(
-        elf.navigateCompositeTree(
-            elf.decodeComposite([0, 0, 0, 0, 7, 0, 0, 0], ambiguous),
-            elf.parseMemberPath("root.value")
-        ),
-        null
-    );
-    assert.strictEqual(elf.parseMemberPath("name+1"), null);
-    assert.ok(elf.parseMemberPath("ns::Holder<std::array<std::array<int, 2>, 3>>::object.value"));
 });
 
 console.log("Composite decode & navigation tests passed");

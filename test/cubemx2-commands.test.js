@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertColumn, throwsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { QUERY, MUTATING, MAX_OPERATIONS, commandArgs, operationList } = require("../src/services/cubemx2Commands");
 
@@ -82,20 +83,15 @@ const { QUERY, MUTATING, MAX_OPERATIONS, commandArgs, operationList } = require(
             { command: "peripherals list" },
             { command: "peripherals description", args: { peripheral: "USART1", cpn: "STM32C593RET6" } }
         ]);
-        assert.deepStrictEqual(
-            list.map((item) => [item.command, item.usesProject]),
-            [
-                ["peripherals list", true],
-                ["peripherals description", false]
-            ]
-        );
+        assertColumn(list, "usesProject", [true, false]);
+        assertColumn(list, "command", ["peripherals list", "peripherals description"]);
         const described = describeCommands();
         const descEntry = described.query.find((entry) => entry.command === "peripherals description");
         assert.strictEqual(descEntry?.usesProject, false);
         assert.strictEqual(described.query.find((entry) => entry.command === "peripherals list")?.usesProject, true);
         assert.ok(described.mutating.some((entry) => entry.command === "peripherals enable"));
         for (const value of [[], {}, Array(MAX_OPERATIONS + 1).fill({ command: "peripherals list" })])
-            assert.throws(() => operationList(value), { code: "CUBEMX2_OPERATION_INVALID" });
+            throwsCode(() => operationList(value), "CUBEMX2_OPERATION_INVALID");
         for (const command of [...Object.keys(QUERY), ...Object.keys(MUTATING)])
             assert.doesNotMatch(command, /generate|save|create|delete|pack-manager|enable-middleware|enable-utility/);
         for (const schema of [...Object.values(QUERY), ...Object.values(MUTATING)])

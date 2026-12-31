@@ -2,7 +2,7 @@
 const assert = require("assert");
 const { JSDOM } = require("jsdom");
 const { scenario } = require("./helpers/scenario");
-const { render } = require("./helpers/render-webview");
+const { render, withView } = require("./helpers/render-webview");
 const { getModernWebviewContent } = require("../src/modernView");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 const { getRttPanelContent } = require("../src/rttPanelView");
@@ -81,8 +81,7 @@ function wheel(page, target, options = {}) {
         ["waveform", getLiveWatchContent({ panelId: 1 }, "en"), "chart"]
     ]) {
         scenario(`${name} gates local zoom, captures before controls and preserves page state`, () => {
-            const page = render(html);
-            try {
+            withView(html, (page) => {
                 const target = page.document.getElementById(targetId),
                     root = page.document.documentElement;
                 let received = 0;
@@ -117,24 +116,18 @@ function wheel(page, target, options = {}) {
                 if (name === "sidebar") page.document.getElementById("langToggle").click();
                 else page.document.getElementById("sideToggle").click();
                 assert.strictEqual(page.getState().pageZoom, 0.5, "other state saves preserve zoom");
-                const restored = render(html, page.getState());
-                try {
+                withView(html, page.getState(), (restored) => {
                     restored.assertHealthy();
                     assert.strictEqual(restored.document.documentElement.style.zoom, "0.5");
-                } finally {
-                    restored.close();
-                }
+                });
                 page.assertHealthy();
-            } finally {
-                page.close();
-            }
+            });
         });
     }
 
     scenario("rttPanel scales xterm fontSize without CSS zoom distortion and preserves page state", () => {
         const html = getRttPanelContent("en");
-        const page = render(html);
-        try {
+        withView(html, (page) => {
             const target = page.document.getElementById("output"),
                 root = page.document.documentElement;
             const status = {
@@ -190,21 +183,16 @@ function wheel(page, target, options = {}) {
             assert.strictEqual(page.getState().pageZoom, 0.5, "other state saves preserve zoom");
             assert.strictEqual(activeFontSize(), 7, "newly mounted channel inherits scaled font size");
 
-            const restored = render(html, page.getState());
-            try {
+            withView(html, page.getState(), (restored) => {
                 restored.send(status);
                 restored.assertHealthy();
                 assert.strictEqual(restored.document.documentElement.style.zoom, "");
                 const restoredState = restored.window.eval("state");
                 assert.strictEqual(restoredState.pageZoom.factor, 0.5);
                 assert.strictEqual(restoredState.channels.get(1).terminal.terminal.options.fontSize, 7);
-            } finally {
-                restored.close();
-            }
+            });
             page.assertHealthy();
-        } finally {
-            page.close();
-        }
+        });
     });
 
     scenario("Wheel units, small deltas, platform modifiers, independent pages and disposal", () => {

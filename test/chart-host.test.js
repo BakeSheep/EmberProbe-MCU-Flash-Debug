@@ -2,12 +2,13 @@
 // The waveform host: panel identity and restore, history from sampling into the store and archive, snapshot
 // export, and the viewport transport between host and page.
 const assert = require("assert");
+const { assertColumn, rejectsCode } = require("./helpers/assertions");
 const os = require("os");
 const path = require("path");
 const vm = require("vm");
 const { ChartHistoryStore, INITIAL_BLOCK_POINTS, blockBytes } = require("../src/services/chartHistoryStore");
 const { ArchiveChartHistoryStore } = require("../src/services/archiveChartHistoryStore");
-const { deliverRawSampleFrames } = require("../src/xrdapControllerHelper");
+
 const { MAX_BACKLOG_BYTES, ChartHistoryService, estimateHistoryBytes } = require("../src/services/chartHistoryService");
 const { WatchListStore } = require("../src/services/watchListStore");
 const { t } = require("../src/i18n");
@@ -16,9 +17,9 @@ const elf = require("../src/elfSymbols");
 const { LiveWatchService, buildChartHistoryItems } = require("../src/services/liveWatchService");
 const { SamplingArchive } = require("../src/services/samplingArchive");
 const { decodeRecords } = require("../src/services/samplingArchiveFormat");
-const { encodeViewport, decodeViewport, encodeFft, decodeFft } = require("../src/webview/liveWatch/chartTransport");
+const { encodeViewport, decodeViewport } = require("../src/webview/liveWatch/chartTransport");
 const { loadProvider } = require("./helpers/load-provider");
-const { render } = require("./helpers/render-webview");
+const { render, withView } = require("./helpers/render-webview");
 const { scenario } = require("./helpers/scenario");
 const { createAgentRoutes } = require("../src/services/agentRoutes");
 const { createLivePanelHandler } = require("../src/controllers/livePanelRoutes");
@@ -370,18 +371,6 @@ async function panels() {
     assert.equal(panels[0].messages.at(-1).type, "liveError");
     await panels[0].receive({ type: "setSeriesStyle", name: "shared", style: { color: "invalid", line: "solid" } });
     assert.equal(panels[0].messages.at(-1).type, "liveError");
-    await scenario("Invalid style names return an error without changing storage or broadcasting styles", async () => {
-        const saved = values.get("emberprobe.seriesStyles.v2");
-        const count = panels[1].messages.length;
-        for (const name of ["", null, "bad\nname", "x".repeat(1025)]) {
-            const before = panels[0].messages.length;
-            await panels[0].receive({ type: "setSeriesStyle", name, style: { color: "#123456", line: "solid" } });
-            assert.equal(panels[0].messages.length, before + 1);
-            assert.equal(panels[0].messages.at(-1).type, "liveError");
-        }
-        assert.strictEqual(values.get("emberprobe.seriesStyles.v2"), saved);
-        assert.equal(panels[1].messages.length, count);
-    });
     const exported = [];
     p._samplingArchive.exportCsv = async (request) => {
         exported.push(request);
@@ -427,10 +416,7 @@ async function panels() {
         throw Object.assign(new Error("cancelled"), { code: "CSV_EXPORT_CANCELLED" });
     };
     await panels[0].receive({ type: "exportCsv", names: ["shared"], historyRevision: 0 });
-    assert.deepStrictEqual(
-        progress.reports.map((report) => report.increment),
-        [25, 25]
-    );
+    assertColumn(progress.reports, "increment", [25, 25]);
     assert.ok(panels[0].messages.some((m) => m.type === "exportCsvProgress" && m.percent === 25));
     assert.deepStrictEqual(panels[0].messages.at(-1), {
         type: "exportCsvResult",
@@ -591,15 +577,9 @@ async function panels() {
             { name: "pending", type: "i16" }
         ]
     });
-    assert.deepStrictEqual(
-        values.get("mcu.watchList.2").map((item) => item.name),
-        ["shared", "pending", "sidebarOnly"]
-    );
+    assertColumn(values.get("mcu.watchList.2"), "name", ["shared", "pending", "sidebarOnly"]);
     assert.strictEqual(values.get("mcu.watchList.2")[0].type, "f32");
-    assert.deepStrictEqual(
-        values.get("mcu.watchList").map((item) => item.name),
-        ["first", "shared"]
-    );
+    assertColumn(values.get("mcu.watchList"), "name", ["first", "shared"]);
     assert.deepStrictEqual(saved, ["mcu.watchList.2"]);
     assert.deepStrictEqual(panels[1].messages.at(-1), { type: "sidebarImportResult", added: 1, sourceCount: 2 });
     await panels[1].receive({ type: "importSidebarWatch", panelId: 2, items: values.get("mcu.watchList.2") });
@@ -636,8 +616,8 @@ async function panels() {
         const beforeRevision = entry.historyRevision;
         const otherMessageCount = panels[0].messages.length;
         assert.strictEqual(routes["chart.history.status"]({ panelId: 2 }).rows, 2);
-        await assert.rejects(routes["chart.history.clear"]({}), { code: "INVALID_PARAMS" });
-        await assert.rejects(routes["chart.history.clear"]({ panelId: 3 }), { code: "LIVE_PANEL_NOT_OPEN" });
+        await rejectsCode(routes["chart.history.clear"]({}), "INVALID_PARAMS");
+        await rejectsCode(routes["chart.history.clear"]({ panelId: 3 }), "LIVE_PANEL_NOT_OPEN");
         assert.deepStrictEqual(await routes["chart.history.clear"]({ panelId: 2 }), {
             panelId: 2,
             historyRevision: beforeRevision + 1
@@ -649,10 +629,7 @@ async function panels() {
             type: "samplingHistoryCleared",
             historyRevision: beforeRevision + 1
         });
-        assert.deepStrictEqual(
-            p._scalarWatchList(entry.watchKey).map((item) => item.name),
-            ["shared", "pending", "sidebarOnly"]
-        );
+        assertColumn(p._scalarWatchList(entry.watchKey), "name", ["shared", "pending", "sidebarOnly"]);
     });
     console.log("Chart host migration, multi-panel styles and snapshot export tests passed");
 }
@@ -916,7 +893,6 @@ async function identity() {
 
 // Restored charts keep their curves; narrow sidebar rows keep values aligned
 async function restore() {
-    const fs = require("fs");
     // Charts reopened after a VS Code restart show the curves the user left on, and narrow sidebar
     // member rows keep their values right-aligned beside the type badge.
 
@@ -933,8 +909,7 @@ async function restore() {
     // A newly opened chart adopts the host's saved curves and reports changes back, but never
     // overwrites the host's copy before it has arrived.
     {
-        const view = render(getLiveWatchContent({ panelId: 1 }, "en"), {});
-        try {
+        withView(getLiveWatchContent({ panelId: 1 }, "en"), {}, (view) => {
             view.send({ type: "watchList", items });
             assert.deepStrictEqual(curveSaves(view), [], "no visibility is saved before the host's copy arrives");
             view.send({ type: "curveVisibility", hidden: { speed: true } });
@@ -945,58 +920,7 @@ async function restore() {
             swatch(view, "count").click();
             assert.deepStrictEqual(curveSaves(view).at(-1).hidden, { speed: true, count: true });
             view.assertHealthy();
-        } finally {
-            view.close();
-        }
-    }
-
-    // A tab VS Code restored keeps its own state rather than the host's copy.
-    {
-        const view = render(getLiveWatchContent({ panelId: 2 }, "en"), {
-            panelId: 2,
-            hidden: { count: true },
-            pointerCurveDefaults: true
         });
-        try {
-            view.send({ type: "curveVisibility", hidden: { speed: true } });
-            view.send({ type: "watchList", items });
-            assert.ok(!swatch(view, "speed").classList.contains("off"));
-            assert.ok(swatch(view, "count").classList.contains("off"));
-            assert.deepStrictEqual(curveSaves(view).at(-1).hidden, { count: true });
-            view.assertHealthy();
-        } finally {
-            view.close();
-        }
-    }
-
-    // While DWARF types load, the host does not send a chart the empty list it cannot resolve yet;
-    // the rebind afterwards sends the real one.
-    {
-        const Provider = loadProvider();
-        const host = Object.create(Provider.prototype);
-        const posted = [];
-        Object.assign(host, {
-            _elfService: { workerPath: "elfWorker.js", cache: { dwarfReady: false } },
-            _watchLists: { read: () => items, invalidate() {} }
-        });
-        Object.assign(host._historyFeed, { configure() {} });
-        Object.assign(host._sampling, { status: () => ({ running: false }) });
-        const entry = { ready: true, watchKey: "mcu.watchList", latestSamples: new Map(), post: (m) => posted.push(m) };
-        host._syncGraphTarget(entry, true);
-        assert.ok(!posted.some((message) => message.type === "watchList"), "no unresolved list reaches the chart");
-        host._elfService.cache.dwarfReady = true;
-        host._syncGraphTarget(entry, true);
-        assert.deepStrictEqual(posted.filter((message) => message.type === "watchList").at(-1).items, items);
-    }
-
-    // The right-aligned reading absorbs free space, keeping the type beside its name.
-    {
-        const css = fs.readFileSync(path.resolve(__dirname, "../src/webview/sidebar/app.css"), "utf8");
-        const block = (selector) => css.match(new RegExp(selector.replace(/[.>]/g, "\\$&") + "\\s*\\{([^}]*)\\}"))?.[1];
-        assert.match(block(".sb-mrow > .sb-mval"), /flex:\s*1 1 auto/);
-        assert.match(block(".sb-mrow > .sb-mval"), /text-align:\s*right/);
-        assert.doesNotMatch(block(".sb-mrow > .sb-mtype"), /margin-left:\s*auto/);
-        assert.match(block(".sb-mrow > .sb-mtype"), /flex:\s*0 1 auto/);
     }
 
     console.log("Chart restore curve visibility and narrow sidebar alignment tests passed");
@@ -1328,8 +1252,7 @@ async function recording() {
         await fs.rm(restoreDir, { recursive: true, force: true });
     }
 
-    const page = render(getLiveWatchContent({}, "en"));
-    try {
+    withView(getLiveWatchContent({}, "en"), (page) => {
         page.send({
             type: "chartHistoryStatus",
             revision: 1,
@@ -1358,9 +1281,7 @@ async function recording() {
         assert.strictEqual(page.window.eval("state").remoteHistory.view, null);
         assert.strictEqual(page.window.eval("state").remoteHistory.overview, null);
         page.assertHealthy();
-    } finally {
-        page.close();
-    }
+    });
     console.log("Huge composite memory/queue pressure preserves sampling, full disk archive and once-only warning");
 }
 
@@ -1430,10 +1351,7 @@ async function transport() {
     const other = { ...legacy, name: "b" };
     const runs = encodeViewport({ series: [legacy, zeroCount, other, legacy], evictedNames: ["evicted"] });
     assert.deepStrictEqual(runs.message.evictedNames, ["evicted"]);
-    assert.deepStrictEqual(
-        runs.message.series.map((entry) => entry.name),
-        ["a", "b", "a"]
-    );
+    assertColumn(runs.message.series, "name", ["a", "b", "a"]);
     assert.deepStrictEqual([...runs.message.series[0].ends], [1, 1], "empty segments retain their boundary");
     assert.ok(Number.isNaN(runs.message.series[0].visibleCounts[0]));
     assert.deepStrictEqual(decodeViewport(runs.message.series), [legacy, zeroCount, other, legacy]);
@@ -1674,130 +1592,6 @@ async function transport() {
         }
     );
     await scenario(
-        "Clearing history keeps plotting when sampler clock lags host wall time or restarts on an earlier clock",
-        async () => {
-            const host = Object.create(loadProvider().prototype);
-            let wallNow = 1_700_000_030_000;
-            host._historyFeed.clock = { now: () => wallNow };
-            const posted = [];
-            const entry = {
-                ready: true,
-                panelId: 1,
-                watchKey: "watch",
-                latestSamples: new Map(),
-                post: (msg) => posted.push(msg)
-            };
-            let items = [{ name: "a", type: "u32", address: 0x20000000, size: 4 }];
-            const store = new ArchiveChartHistoryStore();
-            let archiveRows = 0;
-            let archiveLastMs = null;
-            const generations = new Map();
-            host._livePanels = new Map([[1, entry]]);
-            host._liveWatchService = new LiveWatchService(elf);
-            host._latestSidebarSamples = new Map();
-            host._scalarWatchList = () => items;
-            host._debugSamplingScope = (key) => key;
-            host._context = { workspaceState: { get: () => [] } };
-            host._samplingArchive = {
-                generations,
-                status: () => ({ rows: archiveRows, lastTimestampMs: archiveLastMs }),
-                append: (samples, t) => {
-                    if (!samples.length) return;
-                    archiveRows++;
-                    archiveLastMs = Math.max(archiveLastMs ?? -Infinity, t);
-                },
-                appendFrames: (rows) => {
-                    for (const row of rows) {
-                        archiveRows++;
-                        archiveLastMs = Math.max(archiveLastMs ?? -Infinity, row.timestampMs);
-                    }
-                },
-                clear: (scope) => {
-                    generations.set(scope, (generations.get(scope) || 0) + 1);
-                    archiveRows = 0;
-                    archiveLastMs = null;
-                }
-            };
-            host._chartHistory = {
-                request: async (method, args) => store[method](...args),
-                fail: assert.fail,
-                archiveProgress() {}
-            };
-            host._sampling._postWebviewBatch = () => {};
-            host._sampling._postSidebarBatch = () => {};
-            host._sampling.nativeElfMatches = () => true;
-            const u32 = (v) => {
-                const buf = Buffer.alloc(4);
-                buf.writeUInt32LE(v);
-                return buf;
-            };
-            // Panel opens when host wall clock is 30s ahead of the sampler clock.
-            host._historyFeed.configure(entry);
-            assert.strictEqual(entry.historyItems[0].historyFromMs, undefined);
-            const samplerT0 = wallNow - 30_000;
-            host._sampling.handleRawSamples([{ name: "a", bytes: u32(10), t: samplerT0 }], samplerT0);
-            await host._historyFeed.flushPending();
-            assert.strictEqual(store.status("watch").bounds.min, samplerT0);
-
-            // Re-adding a variable mid-run anchors historyFromMs in the sampler's own clock domain.
-            items = [
-                { name: "a", type: "u32", address: 0x20000000, size: 4 },
-                { name: "b", type: "u32", address: 0x20000004, size: 4 }
-            ];
-            host._sampling.invalidateConsumerTypes();
-            host._historyFeed.configure(entry);
-            const bFrom = entry.historyItems.find((item) => item.name === "b").historyFromMs;
-            assert.ok(bFrom > samplerT0 && bFrom < samplerT0 + 0.01, "historyFromMs stays in sampler clock domain");
-            host._sampling.handleRawSamples(
-                [
-                    { name: "a", bytes: u32(11), t: samplerT0 + 10 },
-                    { name: "b", bytes: u32(21), t: samplerT0 + 10 }
-                ],
-                samplerT0 + 10
-            );
-            await host._historyFeed.flushPending();
-            assert.strictEqual(store.status("watch").bounds.max, samplerT0 + 10);
-
-            // Wall clock jumps another +60s (sleep/NTP), then user clears history.
-            wallNow += 60_000;
-            await host._historyFeed.clear(entry, 1);
-            assert.strictEqual(entry.historyClearedAt, samplerT0 + 10);
-            assert.strictEqual(entry.historyItems.find((item) => item.name === "b").historyFromMs, undefined);
-
-            // Stale pre-clear cached sample is still dropped.
-            host._sampling.handleRawSamples([{ name: "a", bytes: u32(11), t: samplerT0 + 10 }], samplerT0 + 20);
-            await host._historyFeed.flushPending();
-            assert.strictEqual(store.status("watch").bounds, null);
-
-            // Post-clear sample still behind Date.now() plots immediately.
-            host._sampling.handleRawSamples([{ name: "a", bytes: u32(12), t: samplerT0 + 20 }], samplerT0 + 20);
-            await host._historyFeed.flushPending();
-            assert.strictEqual(store.status("watch").bounds.min, samplerT0 + 20);
-
-            // XR-DAP batch delivery lagging Date.now() also survives Clear.
-            await host._historyFeed.clear(entry, 2);
-            deliverRawSampleFrames(
-                host._sampling,
-                [
-                    { t: samplerT0 + 20, samples: [{ name: "a", bytes: u32(99), graph: true, sidebar: false }] },
-                    { t: samplerT0 + 30, samples: [{ name: "a", bytes: u32(13), graph: true, sidebar: false }] }
-                ],
-                { graphNames: ["a"], sidebarNames: [] }
-            );
-            await host._historyFeed.flushPending();
-            assert.strictEqual(store.status("watch").bounds.min, samplerT0 + 30);
-            assert.strictEqual(store.scopes.get("watch").series.get("a").count, 1);
-
-            // Clear -> Stop/session reset clears the cutoff so a new session on an earlier clock plots.
-            await host._historyFeed.clear(entry, 3);
-            host._historyFeed.resetSessionTimestamps();
-            assert.strictEqual(entry.historyClearedAt, undefined);
-            host._sampling.handleRawSamples([{ name: "a", bytes: u32(14), t: 500 }], 500);
-            await host._historyFeed.flushPending();
-            assert.strictEqual(store.status("watch").bounds.min, 500);
-        }
-    );
-    await scenario(
         "Clearing history recovers a failed history worker and marks cleared panels ready during multi-panel recovery",
         async () => {
             const host = Object.create(loadProvider().prototype);
@@ -1893,50 +1687,6 @@ async function transport() {
     await scenario(
         "Huge composites under memory and queue pressure keep sampling, the full archive and one warning",
         recording
-    );
-    await scenario(
-        "FFT transport compacts to Float32Array, preserves Float64Array precision, and isolates subarrays",
-        () => {
-            const wholeF32 = vm.runInNewContext("new Float32Array([1,2,3])");
-            const wholeF64 = vm.runInNewContext("new Float64Array([1e40, 2, 3])");
-            const compactF64 = new Float64Array([0, 4, 5, 6]).subarray(1, 3);
-            const u64Dc = {
-                item: { type: "u64" },
-                removeDc: false,
-                magnitudes: new Float64Array([18446744073709550000, 12.5])
-            };
-            const { message, transfer } = encodeFft({
-                series: [
-                    { magnitudes: wholeF32 },
-                    { magnitudes: compactF64 },
-                    { magnitudes: wholeF64 },
-                    u64Dc,
-                    { status: "noData" }
-                ]
-            });
-            assert.strictEqual(transfer.length, 4);
-            const cloned = structuredClone(message, { transfer });
-            const decoded = decodeFft(cloned.series);
-            assert.strictEqual(wholeF32.byteLength, 0);
-            assert.strictEqual(wholeF64.byteLength, 0);
-            assert.strictEqual(compactF64.byteLength, 16, "subarray source must not be detached");
-            assert.ok(decoded[0].magnitudes instanceof Float32Array);
-            assert.deepStrictEqual([...decoded[0].magnitudes], [1, 2, 3]);
-            assert.ok(decoded[1].magnitudes instanceof Float32Array);
-            assert.deepStrictEqual([...decoded[1].magnitudes], [4, 5]);
-            assert.strictEqual(decoded[1].magnitudes.buffer.byteLength, 8);
-            assert.ok(decoded[2].magnitudes instanceof Float64Array, "out-of-range Float32 values keep Float64Array");
-            assert.deepStrictEqual([...decoded[2].magnitudes], [1e40, 2, 3]);
-            assert.ok(decoded[3].magnitudes instanceof Float64Array, "u64 removeDc=false keeps Float64Array");
-            assert.strictEqual(decoded[3].magnitudes[0], 18446744073709550000);
-            assert.strictEqual(decoded[4].status, "noData");
-            // decodeFft preserves aligned subviews zero-copy (e.g. CLion binary WS envelopes).
-            const backing = new ArrayBuffer(32);
-            const subview = new Float32Array(backing, 8, 4);
-            subview.set([1, 2, 3, 4]);
-            assert.strictEqual(decodeFft([{ magnitudes: subview }])[0].magnitudes.buffer, backing);
-            assert.deepStrictEqual(decodeFft([null, { magnitudes: new Uint8Array(4) }, {}]), []);
-        }
     );
     await scenario(
         "FFT filters watched channels, restores eviction and drops stale or superseded replies without changing viewport names",

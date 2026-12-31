@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { checkStream, fixtureDelta, parseFixtureStatus } = require("./helpers/rtt-stream");
 
@@ -17,12 +18,9 @@ const envelope = { firstSequence: 10, attempts: 5 };
 scenario("finite envelope finds leading, internal and trailing omissions", () => {
     const result = checkStream([line(11), line(13)], envelope);
     assert.deepStrictEqual([result.missingLeading, result.missingInternal, result.missingTrailing], [1, 1, 1]);
-    assert.strictEqual(result.missingLines, 3);
-    assert.strictEqual(result.internalGaps, 1);
-    assert.strictEqual(result.complete, false);
+    assertFields(result, { missingLines: 3, internalGaps: 1, complete: false });
     const empty = checkStream(Buffer.alloc(0), envelope);
-    assert.strictEqual(empty.missingLines, 5);
-    assert.strictEqual(empty.complete, false);
+    assertFields(empty, { missingLines: 5, complete: false });
     assert.strictEqual(checkStream(stream(10, 0), { firstSequence: 10, attempts: 0 }).complete, true);
 });
 
@@ -32,19 +30,12 @@ scenario("chunk boundaries preserve every byte and complete pattern", () => {
         [bytes.subarray(0, 1), bytes.subarray(1, 63), bytes.subarray(63, 66), bytes.subarray(66)],
         envelope
     );
-    assert.strictEqual(result.complete, true);
-    assert.strictEqual(result.rawBytes, 320);
-    assert.strictEqual(result.lines, 5);
-    assert.strictEqual(result.partialBytes, 0);
+    assertFields(result, { complete: true, rawBytes: 320, lines: 5, partialBytes: 0 });
 });
 
 scenario("unterminated 63-byte tail is never a full 64-byte line", () => {
     const result = checkStream(stream(10, 5).subarray(0, 319), envelope);
-    assert.strictEqual(result.lines, 4);
-    assert.strictEqual(result.partialBytes, 63);
-    assert.strictEqual(result.missingTrailing, 1);
-    assert.strictEqual(result.missingLines, 1);
-    assert.strictEqual(result.complete, false);
+    assertFields(result, { lines: 4, partialBytes: 63, missingTrailing: 1, missingLines: 1, complete: false });
     assert.strictEqual(checkStream(line(10).subarray(0, 63), { firstSequence: 10, attempts: 1 }).lines, 0);
 });
 
@@ -58,31 +49,21 @@ scenario("trim regression accounts for 64000 attempted, 16383 accepted and 47617
         [1000, 64000, 16383, 47617]
     );
     assert.deepStrictEqual([result.rawBytes, result.lines, result.partialBytes], [16383, 255, 63]);
-    assert.strictEqual(result.missingLines, 745);
-    assert.strictEqual(result.missingTrailing, 745);
-    assert.strictEqual(result.complete, false);
-    assert.strictEqual(result.internalGaps, 0); // A gap-free prefix does not establish a loss-free finite burst.
+    assertFields(result, { missingLines: 745, missingTrailing: 745, complete: false, internalGaps: 0 }); // A gap-free prefix does not establish a loss-free finite burst.
 });
 
 scenario("duplicates and backward resets cannot fill an envelope", () => {
     const result = checkStream([line(10), line(11), line(10), line(12), line(12)], envelope);
-    assert.strictEqual(result.duplicates, 2);
-    assert.strictEqual(result.resets, 1);
-    assert.strictEqual(result.missingLines, 2);
-    assert.strictEqual(result.complete, false);
+    assertFields(result, { duplicates: 2, resets: 1, missingLines: 2, complete: false });
     const outside = checkStream([stream(10, 5), line(15)], envelope);
-    assert.strictEqual(outside.outOfEnvelope, 1);
-    assert.strictEqual(outside.complete, false);
+    assertFields(outside, { outOfEnvelope: 1, complete: false });
 });
 
 scenario("uint32 sequence and pattern wrap match C arithmetic", () => {
     const result = checkStream(stream(0xfffffffe, 4), { firstSequence: 0xfffffffe, attempts: 4 });
-    assert.strictEqual(result.complete, true);
-    assert.strictEqual(result.resets, 0);
-    assert.strictEqual(result.last, 1);
+    assertFields(result, { complete: true, resets: 0, last: 1 });
     const gap = checkStream([line(0xfffffffe), line(0)], { firstSequence: 0xfffffffe, attempts: 3 });
-    assert.strictEqual(gap.internalGaps, 1);
-    assert.strictEqual(gap.missingInternal, 1);
+    assertFields(gap, { internalGaps: 1, missingInternal: 1 });
 });
 
 scenario("invalid pattern, width, header and binary bytes remain malformed raw records", () => {
@@ -91,9 +72,7 @@ scenario("invalid pattern, width, header and binary bytes remain malformed raw r
         bytes[column] = 0xff;
         const result = checkStream(bytes, { firstSequence: 10, attempts: 1 });
         assert.strictEqual(result.malformed, 1, `column ${column}`);
-        assert.strictEqual(result.lines, 0);
-        assert.strictEqual(result.rawBytes, 64);
-        assert.strictEqual(result.missingLines, 1);
+        assertFields(result, { lines: 0, rawBytes: 64, missingLines: 1 });
     }
     for (const bytes of [
         Buffer.from("unrelated\n"),
@@ -103,18 +82,13 @@ scenario("invalid pattern, width, header and binary bytes remain malformed raw r
         assert.strictEqual(checkStream(bytes).malformed, 1);
     }
     const binary = checkStream([Buffer.from([0xff, 0xfe]), line(10)]);
-    assert.strictEqual(binary.rawBytes, 66);
-    assert.strictEqual(binary.malformed, 1);
+    assertFields(binary, { rawBytes: 66, malformed: 1 });
 });
 
 scenario("partial trim records inside a capture are malformed until the next valid boundary", () => {
     const result = checkStream([line(10), line(11).subarray(0, 23), line(12), line(13), line(14)], envelope);
     assert.strictEqual(result.rawBytes, 279);
-    assert.strictEqual(result.lines, 3);
-    assert.strictEqual(result.malformed, 1);
-    assert.strictEqual(result.missingInternal, 2);
-    assert.strictEqual(result.partialBytes, 0);
-    assert.strictEqual(result.complete, false);
+    assertFields(result, { lines: 3, malformed: 1, missingInternal: 2, partialBytes: 0, complete: false });
 });
 
 scenario("unterminated firmware status never snapshots a partial counter", () => {
@@ -128,8 +102,7 @@ scenario("unterminated firmware status never snapshots a partial counter", () =>
 
 scenario("unbounded capture leaves finite loss unknown and validates its envelope", () => {
     const result = checkStream(line(10));
-    assert.strictEqual(result.missingLines, null);
-    assert.strictEqual(result.complete, false);
+    assertFields(result, { missingLines: null, complete: false });
     for (const invalid of [
         { firstSequence: -1, attempts: 2 },
         { firstSequence: 0x100000000, attempts: 2 },

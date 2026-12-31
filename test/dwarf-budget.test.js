@@ -2,6 +2,7 @@
 // DWARF parse budgets: compilation unit, abbreviation, DIE and compressed-section limits across the whole parse, and
 // the partial result they leave: complete units are kept and the unit that ran out is rolled back as a whole.
 const assert = require("assert");
+const { assertColumn, assertFields, throwsCode } = require("./helpers/assertions");
 const crypto = require("crypto");
 const { parseAbbrev } = require("../src/dwarf/binary");
 const { buildCompositeLayouts, buildVariableTypes, createCompositeLayoutResolver } = require("../src/dwarf/types");
@@ -21,8 +22,8 @@ async function limits() {
         return Buffer.from([1, 17, 0, ...Array(count).fill([1, 1]).flat(), ...(terminated ? [0, 0, 0] : [])]);
     }
     assert.strictEqual(parseAbbrev(abbreviation(1000), 0).get(1).attrs.length, 1000);
-    assert.throws(() => parseAbbrev(abbreviation(1001), 0), { code: "DWARF_BUDGET_EXCEEDED" });
-    assert.throws(() => parseAbbrev(abbreviation(1001, false), 0), { code: "DWARF_BUDGET_EXCEEDED" });
+    throwsCode(() => parseAbbrev(abbreviation(1001), 0), "DWARF_BUDGET_EXCEEDED");
+    throwsCode(() => parseAbbrev(abbreviation(1001, false), 0), "DWARF_BUDGET_EXCEEDED");
     assert.throws(() => parseAbbrev(abbreviation(1, false), 0), /Truncated/);
 
     function fixture(depth, width, variableCount = 1) {
@@ -65,7 +66,7 @@ async function limits() {
     );
     assert.strictEqual(buildCompositeLayouts(fixture(1, 2048)).size, 1);
     assert.strictEqual(buildCompositeLayouts(fixture(1, 1, 1025)).size, 1025);
-    assert.throws(() => buildCompositeLayouts(fixture(1, 16384)), { code: "DWARF_BUDGET_EXCEEDED" });
+    throwsCode(() => buildCompositeLayouts(fixture(1, 16384)), "DWARF_BUDGET_EXCEEDED");
     const mixed = fixture(1, 16384);
     mixed.dies.set(100000, { tag: c.DW_TAG_structure_type, name: "Small", byteSize: 4 });
     mixed.dies.set(100001, { tag: c.DW_TAG_member, name: "value", typeRef: 1, memberOffset: 0 });
@@ -203,9 +204,7 @@ async function limits() {
                 Buffer.from("28b52ffd00ff010000", "hex") // exponent must not wrap through a 32-bit shift
             ]) {
                 const { section, entry } = zstdSection(15, Buffer.concat([prefix, frame]));
-                assert.throws(() => _debugSectionData(section, entry, ".debug_info"), {
-                    code: "DWARF_BUDGET_EXCEEDED"
-                });
+                throwsCode(() => _debugSectionData(section, entry, ".debug_info"), "DWARF_BUDGET_EXCEEDED");
             }
         }
         assert.ok(
@@ -416,16 +415,10 @@ async function partialParse() {
         const full = parseDwarfInternal(fixture.elf);
         assert.deepStrictEqual(full.diagnostics, []);
         assert.strictEqual(full.partial, null);
-        assert.deepStrictEqual(
-            full.variables.map((variable) => variable.name),
-            ["v0", "v1", "v2", "v3"]
-        );
+        assertColumn(full.variables, "name", ["v0", "v1", "v2", "v3"]);
 
         const parsed = parseDwarfInternal(fixture.elf, { budgets: { dies: 20 } });
-        assert.deepStrictEqual(
-            parsed.variables.map((variable) => variable.name),
-            ["v0", "v1"]
-        );
+        assertColumn(parsed.variables, "name", ["v0", "v1"]);
         const [diagnostic] = partialOf(parsed);
         assert.strictEqual(parsed.diagnostics[0], diagnostic, "the partial notice leads the diagnostics");
         assert.strictEqual(partialOf(parsed).length, 1);
@@ -472,10 +465,7 @@ async function partialParse() {
 
         // Stopping on the unit terminator rolls back a unit whose variable and type were already stored.
         const late = parseDwarfInternal(fixture.elf, { budgets: { dies: 23 } });
-        assert.deepStrictEqual(
-            late.variables.map((variable) => variable.name),
-            ["v0", "v1"]
-        );
+        assertColumn(late.variables, "name", ["v0", "v1"]);
         assert.deepStrictEqual([...late.dies.keys()], [...full.dies.keys()].filter(kept));
         assert.strictEqual(buildVariableTypes(late).has("v2"), false);
     }
@@ -493,12 +483,7 @@ async function partialParse() {
             standardUnit(2)
         ]);
         const full = parseDwarfInternal(fixture.elf);
-        assert.deepStrictEqual(
-            buildCompositeLayouts(full)
-                .get("cross")
-                .members.map((member) => member.name),
-            ["a", "b"]
-        );
+        assertColumn(buildCompositeLayouts(full).get("cross").members, "name", ["a", "b"]);
         const parsed = parseDwarfInternal(fixture.elf, { budgets: { dies: 14 } });
         assert.deepStrictEqual(parsed.partial, {
             budget: "DIE",
@@ -519,10 +504,7 @@ async function partialParse() {
     {
         const fixture = buildInfo([0, 1, 2, 3].map(standardUnit));
         const units = parseDwarfInternal(fixture.elf, { budgets: { units: 3 } });
-        assert.deepStrictEqual(
-            units.variables.map((variable) => variable.name),
-            ["v0", "v1", "v2"]
-        );
+        assertColumn(units.variables, "name", ["v0", "v1", "v2"]);
         assert.deepStrictEqual(units.partial, {
             budget: "compilation unit",
             loadedUnits: 3,
@@ -534,8 +516,7 @@ async function partialParse() {
             const parsed = parseDwarfInternal(fixture.elf, { budgets });
             assert.strictEqual(parsed.dies.size, 0, "the first unit cannot load its abbreviations");
             assert.deepStrictEqual(parsed.variables, []);
-            assert.strictEqual(parsed.partial.loadedUnits, 0);
-            assert.strictEqual(parsed.partial.droppedUnits, 4);
+            assertFields(parsed.partial, { loadedUnits: 0, droppedUnits: 4 });
             assert.match(parsed.partial.budget, /abbreviation|attribute/);
         }
 
@@ -564,19 +545,16 @@ async function partialParse() {
             standardUnit(2)
         ]);
         const full = parseDwarfInternal(fixture.elf);
-        assert.deepStrictEqual(
-            full.variables.map((variable) => variable.name),
+        assertColumn(
+            full.variables,
+            "name",
             ["counter", "v1", "v2"],
             "the retry pass resolves the skipped abstract origin"
         );
         const parsed = parseDwarfInternal(fixture.elf, { budgets: { dies: 19 } });
-        assert.deepStrictEqual(
-            parsed.variables.map((variable) => variable.name),
-            ["counter", "v1"]
-        );
+        assertColumn(parsed.variables, "name", ["counter", "v1"]);
         assert.strictEqual(partialOf(parsed).length, 1);
-        assert.strictEqual(parsed.partial.loadedUnits, 2);
-        assert.strictEqual(parsed.partial.droppedUnits, 1);
+        assertFields(parsed.partial, { loadedUnits: 2, droppedUnits: 1 });
     }
 
     // The partial notice is localized from the parser message as well as from its i18n key.

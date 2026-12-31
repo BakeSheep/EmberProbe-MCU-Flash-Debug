@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const { waitFor } = require("./helpers/wait");
 const { FakeClock } = require("./helpers/fake-clock");
@@ -104,7 +105,7 @@ function fixture(rootType = 1) {
             { name: "__StackTop", value: f.base + 4096 }
         ];
         f.result.memory = parseElfSections(buildMemoryElf(sections, stack));
-        await assert.rejects(f.plan("motor->gain"), { code: "WRITE_NOT_ALLOWED" });
+        await rejectsCode(f.plan("motor->gain"), "WRITE_NOT_ALLOWED");
         f.result.memory = parseElfSections(
             buildMemoryElf(sections, [
                 ...stack,
@@ -126,7 +127,7 @@ function fixture(rootType = 1) {
         const serial = JSON.parse(JSON.stringify(plan.runtimeChecks));
         await verifyWritePreconditions(serial, f.read);
         f.word(f.base + 1028, f.base + 1200);
-        await assert.rejects(verifyWritePreconditions(serial, f.read), { code: "WRITE_TARGET_CHANGED" });
+        await rejectsCode(verifyWritePreconditions(serial, f.read), "WRITE_TARGET_CHANGED");
         assert.strictEqual((await f.plan("motor->next->gain")).items[0].address, f.base + 1200);
         const array = fixture(8);
         assert.strictEqual((await array.plan("motor.value[3]")).items[0].address, array.base + 1036);
@@ -137,7 +138,7 @@ function fixture(rootType = 1) {
     await scenario(
         "Keep const, internal fields, bitfields, pointer storage and unknown encodings read-only",
         async () => {
-            await assert.rejects(fixture(5).plan("motor->gain"), { code: "WRITE_NOT_ALLOWED" });
+            await rejectsCode(fixture(5).plan("motor->gain"), "WRITE_NOT_ALLOWED");
             assert.strictEqual(
                 (await fixture(6).plan("motor->gain")).items[0].value,
                 75,
@@ -146,35 +147,35 @@ function fixture(rootType = 1) {
             for (const property of [{ memberRole: "internal" }, { bitSize: 1 }]) {
                 const f = fixture();
                 Object.assign(f.types[2].fields[0], property);
-                await assert.rejects(f.plan("motor->gain"), { code: "WRITE_NOT_ALLOWED" });
+                await rejectsCode(f.plan("motor->gain"), "WRITE_NOT_ALLOWED");
             }
             const f = fixture();
             const direct = fixture(4);
             direct.symbol.size = 12;
-            await assert.rejects(direct.plan("motor.gain"), { code: "WRITE_NOT_ALLOWED" });
-            await assert.rejects(f.plan("motor->next"), { code: "WRITE_NOT_ALLOWED" });
-            await assert.rejects(f.plan("motor->enabled", 3), { code: "INVALID_WRITE_VALUE" });
+            await rejectsCode(direct.plan("motor.gain"), "WRITE_NOT_ALLOWED");
+            await rejectsCode(f.plan("motor->next"), "WRITE_NOT_ALLOWED");
+            await rejectsCode(f.plan("motor->enabled", 3), "INVALID_WRITE_VALUE");
             assert.deepStrictEqual((await f.plan("motor->enabled", true)).items[0].bytes, [1]);
             f.types[0].enumEncodingInferred = true;
-            await assert.rejects(f.plan("motor->gain"), { code: "WRITE_TYPE_UNKNOWN" });
+            await rejectsCode(f.plan("motor->gain"), "WRITE_TYPE_UNKNOWN");
             delete f.types[0].enumEncodingInferred;
             f.types[0].watchType = "";
-            await assert.rejects(f.plan("motor->gain"), { code: "WRITE_TYPE_UNKNOWN" });
+            await rejectsCode(f.plan("motor->gain"), "WRITE_TYPE_UNKNOWN");
             f.types[0].watchType = "f32";
             f.types[2].kind = "union";
-            await assert.rejects(f.plan("motor->gain"), { code: "WRITE_NOT_ALLOWED" });
+            await rejectsCode(f.plan("motor->gain"), "WRITE_NOT_ALLOWED");
         }
     );
 
     await scenario("Reject null, unmapped, read-only, moving and stale targets without writing", async () => {
         const f = fixture();
         f.word(f.base, 0);
-        await assert.rejects(f.plan("motor->gain"), { code: "LIVE_NULL_POINTER" });
+        await rejectsCode(f.plan("motor->gain"), "LIVE_NULL_POINTER");
         f.word(f.base, 0x40000000);
         await assert.rejects(f.plan("motor->gain"));
         f.result.memory.sections.push({ addr: 0x08000000, size: 256, flags: 2 });
         f.word(f.base, 0x08000000);
-        await assert.rejects(f.plan("motor->gain"), { code: "WRITE_NOT_ALLOWED" });
+        await rejectsCode(f.plan("motor->gain"), "WRITE_NOT_ALLOWED");
         f.word(f.base, f.base + 1024);
         let calls = 0;
         await assert.rejects(
@@ -186,18 +187,18 @@ function fixture(rootType = 1) {
             (error) => error.code === "WRITE_TARGET_CHANGED" && error.details.written === false
         );
         f.word(f.base, f.base + 1024);
-        await assert.rejects(
+        await rejectsCode(
             f.plan("motor->gain", 3, f.read, () => {
                 throw Object.assign(new Error("stale"), { code: "ELF_CHANGED" });
             }),
-            { code: "ELF_CHANGED" }
+            "ELF_CHANGED"
         );
-        await assert.rejects(
+        await rejectsCode(
             f.plan("motor->gain", 3, async (address, size) => {
                 f.clock.time += 1001;
                 return f.read(address, size);
             }),
-            { code: "LIVE_READ_BUDGET_EXCEEDED" }
+            "LIVE_READ_BUDGET_EXCEEDED"
         );
     });
 
@@ -208,10 +209,10 @@ function fixture(rootType = 1) {
         const plan = await f.plan("motor[2]");
         assert.strictEqual(plan.items[0].address, f.base + 1032);
         assert.strictEqual(plan.runtimeChecks.length, 3);
-        await assert.rejects(f.plan("motor[3]"), { code: "WRITE_NOT_ALLOWED" });
-        await assert.rejects(f.plan("motor._M_start"), { code: "WRITE_NOT_ALLOWED" });
+        await rejectsCode(f.plan("motor[3]"), "WRITE_NOT_ALLOWED");
+        await rejectsCode(f.plan("motor._M_start"), "WRITE_NOT_ALLOWED");
         f.word(f.base + 4, f.base + 1024);
-        await assert.rejects(verifyWritePreconditions(plan.runtimeChecks, f.read), { code: "WRITE_TARGET_CHANGED" });
+        await rejectsCode(verifyWritePreconditions(plan.runtimeChecks, f.read), "WRITE_TARGET_CHANGED");
     });
 
     await scenario("Bind address descriptors to authorization and enforce bounded non-overlapping checks", async () => {
@@ -229,21 +230,20 @@ function fixture(rootType = 1) {
         const pending = auth.authorize(plan).response;
         const changed = { ...plan, runtimeChecks: [{ address: f.base, bytes: [1, 2, 3, 4] }] };
         assert.notStrictEqual(fingerprintWritePlan(plan), fingerprintWritePlan(changed));
-        assert.throws(() => auth.authorize(changed, { confirmationId: pending.confirmationId }), {
-            code: "WRITE_CONFIRMATION_INVALID"
-        });
-        assert.throws(() => validateWritePreconditions([{ address: f.base + 1024, bytes: [0] }], plan.items), {
-            code: "WRITE_NOT_ALLOWED"
-        });
-        assert.throws(() => validateWritePreconditions([{ address: -1, bytes: [0] }], []), {
-            code: "INVALID_WRITE_PLAN"
-        });
-        assert.throws(() => validateWritePreconditions([{ address: f.base, bytes: [256] }], []), {
-            code: "INVALID_WRITE_PLAN"
-        });
-        assert.throws(() => validateWritePreconditions(plan.runtimeChecks, Array(32).fill(plan.items[0])), {
-            code: "LIVE_WRITE_BUDGET_EXCEEDED"
-        });
+        throwsCode(
+            () => auth.authorize(changed, { confirmationId: pending.confirmationId }),
+            "WRITE_CONFIRMATION_INVALID"
+        );
+        throwsCode(
+            () => validateWritePreconditions([{ address: f.base + 1024, bytes: [0] }], plan.items),
+            "WRITE_NOT_ALLOWED"
+        );
+        throwsCode(() => validateWritePreconditions([{ address: -1, bytes: [0] }], []), "INVALID_WRITE_PLAN");
+        throwsCode(() => validateWritePreconditions([{ address: f.base, bytes: [256] }], []), "INVALID_WRITE_PLAN");
+        throwsCode(
+            () => validateWritePreconditions(plan.runtimeChecks, Array(32).fill(plan.items[0])),
+            "LIVE_WRITE_BUDGET_EXCEEDED"
+        );
     });
 
     await scenario("Check descriptors inside the Tcl write transaction and report post-write relocation", async () => {
@@ -265,9 +265,7 @@ function fixture(rootType = 1) {
         await session.writeAndVerify(plan.items, 5000, plan.runtimeChecks);
         assert.strictEqual(decodeValue(await f.read(f.base + 1024, 4), "f32"), 75);
         f.word(f.base, f.base + 1200);
-        await assert.rejects(session.writeAndVerify(plan.items, 5000, plan.runtimeChecks), {
-            code: "WRITE_TARGET_CHANGED"
-        });
+        await rejectsCode(session.writeAndVerify(plan.items, 5000, plan.runtimeChecks), "WRITE_TARGET_CHANGED");
         assert.strictEqual(writes, 1);
         f.word(f.base, f.base + 1024);
         session.writer.writeBytes = async () => {
@@ -352,15 +350,16 @@ function fixture(rootType = 1) {
         assert.strictEqual(result.results[0].verified, true);
         const next = await execution.writeAgentVariables({ values });
         f.word(f.base, f.base + 1200);
-        await assert.rejects(execution.writeAgentVariables({ values, confirmationId: next.confirmationId }), {
-            code: "WRITE_CONFIRMATION_INVALID"
-        });
+        await rejectsCode(
+            execution.writeAgentVariables({ values, confirmationId: next.confirmationId }),
+            "WRITE_CONFIRMATION_INVALID"
+        );
         assert.strictEqual(writes, 1);
         f.word(f.base, f.base + 1024);
         host.debugLaunch.managedGroup = {};
         host._debugBridge.assertUniqueSession = () => ({ id: "core-a", configuration: { executable: "other.elf" } });
         host._context = { workspaceState: { get: () => "selected.elf" } };
-        await assert.rejects(execution.writeAgentVariables({ values }), { code: "DEBUG_ELF_SESSION_MISMATCH" });
+        await rejectsCode(execution.writeAgentVariables({ values }), "DEBUG_ELF_SESSION_MISMATCH");
         assert.strictEqual(writes, 1);
     });
 
@@ -428,9 +427,7 @@ function fixture(rootType = 1) {
         );
         bridge.read = sessionRead;
         f.word(f.base, f.base + 1200);
-        await assert.rejects(bridge.writeAndVerify(plan.items, 5000, plan.runtimeChecks), {
-            code: "WRITE_TARGET_CHANGED"
-        });
+        await rejectsCode(bridge.writeAndVerify(plan.items, 5000, plan.runtimeChecks), "WRITE_TARGET_CHANGED");
         assert.strictEqual(writes, 1);
         f.word(f.base, f.base + 1024);
         const original = session.customRequest;
@@ -479,7 +476,7 @@ function fixture(rootType = 1) {
             return f.read(address, size);
         });
         assert.strictEqual(reads, 2, "gaps between descriptors must not be bridged");
-        assert.throws(
+        throwsCode(
             () =>
                 validateWritePreconditions(
                     [
@@ -488,7 +485,7 @@ function fixture(rootType = 1) {
                     ],
                     []
                 ),
-            { code: "INVALID_WRITE_PLAN" }
+            "INVALID_WRITE_PLAN"
         );
     });
 
@@ -631,8 +628,7 @@ function fixture(rootType = 1) {
             runtimeLeaf: false
         });
         const derivedMember = tree.members.find((member) => member.name === "base");
-        assert.strictEqual(scalar.type, "u8");
-        assert.strictEqual(scalar.writeRestriction, "");
+        assertFields(scalar, { type: "u8", writeRestriction: "" });
         assert.strictEqual(derivedMember.address, scalar.address);
         assert.strictEqual((await f.plan(restored.name, 1)).items[0].address, scalar.address);
 
@@ -640,11 +636,11 @@ function fixture(rootType = 1) {
         assert.strictEqual((await f.plan("motor.value.value")).items[0].address, f.base + 1408);
 
         setGraph(constUnique);
-        await assert.rejects(f.plan("motor.value.value"), { code: "WRITE_NOT_ALLOWED" });
-        await assert.rejects(f.plan("motor.value.base"), { code: "WRITE_NOT_ALLOWED" });
+        await rejectsCode(f.plan("motor.value.value"), "WRITE_NOT_ALLOWED");
+        await rejectsCode(f.plan("motor.value.base"), "WRITE_NOT_ALLOWED");
 
         setGraph(constBaseRef);
-        await assert.rejects(f.plan("motor.value"), { code: "WRITE_NOT_ALLOWED" });
+        await rejectsCode(f.plan("motor.value"), "WRITE_NOT_ALLOWED");
     });
 
     await scenario(
@@ -723,9 +719,10 @@ function fixture(rootType = 1) {
                 }
             };
             const execution = new WriteExecution(host, { vscode: {} });
-            await assert.rejects(execution.writeAgentVariables({ values: [{ name: "motor->gain", value: "" }] }), {
-                code: "INVALID_WRITE_VALUE"
-            });
+            await rejectsCode(
+                execution.writeAgentVariables({ values: [{ name: "motor->gain", value: "" }] }),
+                "INVALID_WRITE_VALUE"
+            );
             assert.strictEqual(probeCalls, 0);
 
             const unconfirmedAuth = new WriteAuthorization({ get: () => null });
@@ -746,9 +743,10 @@ function fixture(rootType = 1) {
 
             host.debugLaunch.managedServer = { capabilities: { runtimeRead: false } };
             host._debugBridge = { agentStatus: () => ({ state: "running" }) };
-            await assert.rejects(execution.writeAgentVariables({ values: [{ name: "motor->gain", value: 99 }] }), {
-                code: "DEBUG_RUNTIME_READ_UNSUPPORTED"
-            });
+            await rejectsCode(
+                execution.writeAgentVariables({ values: [{ name: "motor->gain", value: 99 }] }),
+                "DEBUG_RUNTIME_READ_UNSUPPORTED"
+            );
         }
     );
 
@@ -767,8 +765,8 @@ function fixture(rootType = 1) {
                 fields: [{ name: "?", offset: 0, type: union }]
             }) - 1;
         f.types[2].fields.push({ name: "?", offset: 0, type: wrapper });
-        await assert.rejects(f.plan("motor->ambiguous"), { code: "WRITE_NOT_ALLOWED" });
-        await assert.rejects(f.plan("motor.value.?.?.ambiguous"), { code: "WRITE_NOT_ALLOWED" });
+        await rejectsCode(f.plan("motor->ambiguous"), "WRITE_NOT_ALLOWED");
+        await rejectsCode(f.plan("motor.value.?.?.ambiguous"), "WRITE_NOT_ALLOWED");
         assert.strictEqual((await f.plan("motor->gain")).items[0].address, f.base + 1024);
     });
 
@@ -799,9 +797,10 @@ function fixture(rootType = 1) {
         bridge.snapshotReady = true;
         await f.clock.advance(5);
         await rejected;
-        await assert.rejects(bridge.writeAndVerify(plan.items, 5000, plan.runtimeChecks, expectedStopEpoch), {
-            code: "WRITE_TARGET_CHANGED"
-        });
+        await rejectsCode(
+            bridge.writeAndVerify(plan.items, 5000, plan.runtimeChecks, expectedStopEpoch),
+            "WRITE_TARGET_CHANGED"
+        );
         assert.strictEqual(writes, 0);
         assert.strictEqual(bridge.writing, false);
         bridge.dispose();
@@ -995,7 +994,7 @@ function fixture(rootType = 1) {
                     execution.queueUiWrite(name, 12.5, opts),
                     (error) => error.code === "WRITE_TARGET_CHANGED" && error.details.written === false
                 );
-            await assert.rejects(execution.queueUiWrite(name, 12.5), { code: "WRITE_NOT_ALLOWED" });
+            await rejectsCode(execution.queueUiWrite(name, 12.5), "WRITE_NOT_ALLOWED");
             f.word(f.base, f.base + 1200);
             await rejected(options);
             f.word(f.base, f.base + 1024);
@@ -1018,8 +1017,7 @@ function fixture(rootType = 1) {
             assert.deepStrictEqual(commands, []);
             session.writeAndVerify = write;
             const completed = await execution.queueUiWrite(name, 12.5, { ...current, owner: requestOwner, seq: 3 });
-            assert.strictEqual(completed.results[0].readBack, 12.5);
-            assert.strictEqual(completed.results[0].verified, true);
+            assertFields(completed.results[0], { readBack: 12.5, verified: true });
             assert.strictEqual(commands.length, 1);
         }
     );
@@ -1094,8 +1092,8 @@ function fixture(rootType = 1) {
             await started;
             const skipped = execution.queueUiWrite("motor->gain", 2);
             const latest = execution.queueUiWrite("motor->gain", 3);
-            const failedFirst = assert.rejects(first, { code: "WRITE_TARGET_CHANGED" });
-            const failedLatest = assert.rejects(latest, { code: "WRITE_TARGET_CHANGED" });
+            const failedFirst = rejectsCode(first, "WRITE_TARGET_CHANGED");
+            const failedLatest = rejectsCode(latest, "WRITE_TARGET_CHANGED");
             rejectWrite(
                 Object.assign(new Error("Dynamic pointer changed during the first write"), {
                     code: "WRITE_TARGET_CHANGED",

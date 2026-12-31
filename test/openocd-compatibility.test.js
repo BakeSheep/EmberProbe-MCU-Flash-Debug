@@ -2,6 +2,7 @@
 const { minimalElf } = require("./helpers/elf-fixture");
 
 const assert = require("assert");
+const { rejectsCode, throwsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -89,16 +90,15 @@ const { probeCandidates, probeFromText } = require("../src/hardware/probeDetecti
         const params = { ...plan, elf: supplied, elfSha256: plan.elf.sha256 };
         let confirmationId = authorization.authorize(plan).confirmationId;
         assert.strictEqual((await service.execute({ ...params, confirmationId })).verified, true);
-        await assert.rejects(service.execute({ ...params, confirmationId }), { code: "FLASH_CONFIRMATION_INVALID" });
+        await rejectsCode(service.execute({ ...params, confirmationId }), "FLASH_CONFIRMATION_INVALID");
         confirmationId = authorization.authorize(plan).confirmationId;
-        await assert.rejects(service.execute({ ...params, confirmationId, transport: "jtag" }), {
-            code: "FLASH_CONFIRMATION_INVALID"
-        });
+        await rejectsCode(
+            service.execute({ ...params, confirmationId, transport: "jtag" }),
+            "FLASH_CONFIRMATION_INVALID"
+        );
         confirmationId = authorization.authorize(plan).confirmationId;
         fs.writeFileSync(elf, minimalElf("changed"));
-        await assert.rejects(service.execute({ ...params, confirmationId }), {
-            code: "ELF_CHANGED_DURING_FLASH_CONFIRMATION"
-        });
+        await rejectsCode(service.execute({ ...params, confirmationId }), "ELF_CHANGED_DURING_FLASH_CONFIRMATION");
         assert.strictEqual(runs, 1);
 
         const binary = path.join(root, "bin", process.platform === "win32" ? "openocd.exe" : "openocd");
@@ -134,9 +134,7 @@ const { probeCandidates, probeFromText } = require("../src/hardware/probeDetecti
                 assert(args.indexOf(`transport select ${transport}`) < args.indexOf(resolved.targetPath));
             }
         }
-        assert.throws(() => launch.buildOpenOcdConfigArgs(resolved, "swd; shutdown"), {
-            code: "OPENOCD_TRANSPORT_INVALID"
-        });
+        throwsCode(() => launch.buildOpenOcdConfigArgs(resolved, "swd; shutdown"), "OPENOCD_TRANSPORT_INVALID");
         for (const rtos of [
             "",
             "auto",
@@ -159,7 +157,7 @@ const { probeCandidates, probeFromText } = require("../src/hardware/probeDetecti
         assert.strictEqual(launch.normalizeRtos(undefined), "");
         assert.strictEqual(launch.normalizeRtos(null), "");
         for (const bad of ["freertos", "FreeRTOs", "Chibios", "mqx; shutdown", "hwthread", "rtkernel", 4, {}])
-            assert.throws(() => launch.normalizeRtos(bad), { code: "OPENOCD_RTOS_INVALID" });
+            throwsCode(() => launch.normalizeRtos(bad), "OPENOCD_RTOS_INVALID");
         assert.deepStrictEqual(launch.buildOpenOcdRtosArgs(""), [], "an empty RTOS emits no OpenOCD argument");
         const rtosArgs = launch.buildOpenOcdRtosArgs("FreeRTOS");
         assert(
@@ -170,22 +168,19 @@ const { probeCandidates, probeFromText } = require("../src/hardware/probeDetecti
         assert(rtosArgs[1].includes("[target current]"), "RTOS is configured on the current target only");
         assert(rtosArgs[1].endsWith("configure -rtos FreeRTOS"));
         assert(rtosArgs[1].includes('error "EmberProbe: no current target'), "a missing target must fail loudly");
-        assert.throws(() => launch.buildOpenOcdRtosArgs("FreeRTOs"), { code: "OPENOCD_RTOS_INVALID" });
+        throwsCode(() => launch.buildOpenOcdRtosArgs("FreeRTOs"), "OPENOCD_RTOS_INVALID");
         assert(launch.buildOpenOcdRtosArgs("none")[1].includes("configure -rtos none"));
-        assert.throws(() => launch.resolveOpenOcdLaunch(root, "jlink.cfg", "stm32f4x.cfg"), {
-            code: "OPENOCD_NOT_FOUND"
-        });
-        assert.throws(() => launch.resolveOpenOcdLaunch(binary, "missing.cfg", "stm32f4x.cfg"), {
-            code: "OPENOCD_CONFIG_NOT_FOUND"
-        });
+        throwsCode(() => launch.resolveOpenOcdLaunch(root, "jlink.cfg", "stm32f4x.cfg"), "OPENOCD_NOT_FOUND");
+        throwsCode(
+            () => launch.resolveOpenOcdLaunch(binary, "missing.cfg", "stm32f4x.cfg"),
+            "OPENOCD_CONFIG_NOT_FOUND"
+        );
         const directory = path.join(root, "shadow");
         fs.mkdirSync(path.join(directory, path.basename(binary)), { recursive: true });
         process.env.PATH = [directory, path.dirname(binary)].join(path.delimiter);
         assert.strictEqual(launch.resolveExecutablePath("openocd"), fs.realpathSync(binary));
         if (process.platform === "win32") {
-            assert.throws(() => launch.resolveExecutablePath("openocd.cmd"), {
-                code: "OPENOCD_EXECUTABLE_UNSUPPORTED"
-            });
+            throwsCode(() => launch.resolveExecutablePath("openocd.cmd"), "OPENOCD_EXECUTABLE_UNSUPPORTED");
             assert.strictEqual(
                 (await common.probeOpenOcdCompatibility("openocd.bat")).code,
                 "OPENOCD_EXECUTABLE_UNSUPPORTED"
@@ -193,9 +188,7 @@ const { probeCandidates, probeFromText } = require("../src/hardware/probeDetecti
         }
         fs.unlinkSync(path.join(scripts, "interface", "jlink.cfg"));
         fs.rmdirSync(path.join(scripts, "interface"));
-        assert.throws(() => launch.resolveOpenOcdLaunch(binary, "jlink.cfg", "stm32f4x.cfg"), {
-            code: "OPENOCD_CONFIG_NOT_FOUND"
-        });
+        throwsCode(() => launch.resolveOpenOcdLaunch(binary, "jlink.cfg", "stm32f4x.cfg"), "OPENOCD_CONFIG_NOT_FOUND");
     } finally {
         if (oldPath === undefined) delete process.env.PATH;
         else process.env.PATH = oldPath;

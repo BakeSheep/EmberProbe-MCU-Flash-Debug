@@ -3,6 +3,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { rejectsCode, throwsCode } = require("./helpers/assertions");
 const { resolveProbeConnection } = require("../src/hardware/probeConnection");
 const { resolveInterfaceTransport, prepareProbeConnection } = require("../src/hardware/probePreflight");
 const { detectProbe } = require("../src/hardware/probeDetection");
@@ -123,16 +124,14 @@ async function main() {
     const offline = resolveProbeConnection(cached, { available: false, devices: [] });
     assert.strictEqual(offline.adapterSerial, offline.probeSerial);
     assert.strictEqual(offline.selection.inventory, "unconfirmed");
-    assert.throws(() => resolveProbeConnection(cached, { ...inventory, devices: [] }), {
-        code: "PROBE_SELECTED_NOT_FOUND"
-    });
-    assert.throws(
+    throwsCode(() => resolveProbeConnection(cached, { ...inventory, devices: [] }), "PROBE_SELECTED_NOT_FOUND");
+    throwsCode(
         () =>
             resolveProbeConnection(cached, {
                 ...inventory,
                 devices: [...inventory.devices, ...inventory.devices]
             }),
-        { code: "PROBE_IDENTITY_AMBIGUOUS" }
+        "PROBE_IDENTITY_AMBIGUOUS"
     );
     // The remembered exact serial is enforced by OpenOCD even beside a serial-less probe.
     const besideAnonymous = resolveProbeConnection(cached, {
@@ -156,20 +155,20 @@ async function main() {
     };
     assert.strictEqual(await resolveInterfaceTransport(launch, "swd", query), "swd");
     assert.strictEqual(await resolveInterfaceTransport(launch, "auto", async () => "EP_TRANSPORT=jtag\n"), "jtag");
-    await assert.rejects(resolveInterfaceTransport(launch, "hla_swd", query), { code: "OPENOCD_TRANSPORT_INVALID" });
-    await assert.rejects(
+    await rejectsCode(resolveInterfaceTransport(launch, "hla_swd", query), "OPENOCD_TRANSPORT_INVALID");
+    await rejectsCode(
         resolveInterfaceTransport(launch, "swd", async () => {
             throw new Error("JTAG-only script");
         }),
-        { code: "OPENOCD_TRANSPORT_INVALID" }
+        "OPENOCD_TRANSPORT_INVALID"
     );
-    await assert.rejects(
+    await rejectsCode(
         resolveInterfaceTransport(launch, "swd", async () => "EP_TRANSPORT=jtag"),
-        { code: "PROBE_CAPABILITY_UNKNOWN" }
+        "PROBE_CAPABILITY_UNKNOWN"
     );
-    await assert.rejects(
+    await rejectsCode(
         resolveInterfaceTransport(launch, "auto", async () => "unknown output"),
-        { code: "PROBE_CAPABILITY_UNKNOWN" }
+        "PROBE_CAPABILITY_UNKNOWN"
     );
     const dependencies = {
         resolveLaunch: () => launch,
@@ -205,9 +204,7 @@ async function main() {
         cancelled.sampleEpoch++;
         return [1, 2, 3, 4];
     };
-    await assert.rejects(cancelled._readItems(items, 0, { epoch: cancelled.sampleEpoch }), {
-        code: "LIVE_READ_CANCELLED"
-    });
+    await rejectsCode(cancelled._readItems(items, 0, { epoch: cancelled.sampleEpoch }), "LIVE_READ_CANCELLED");
     assert.strictEqual(confirmations, 1);
 
     await scenario("Reuse sysfs discovery and preserve ambiguity across adapter families", async () => {

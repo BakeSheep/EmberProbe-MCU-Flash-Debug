@@ -1,10 +1,10 @@
 # CLion 开发与验证
 
-CLion 2026.3（263）插件由 Kotlin 宿主管理独立的 Node.js 进程。JCEF 展示侧栏、RTT 终端和 Live Watch，XDebugger 使用内置 DAP 适配器。插件 ID 为 `com.bakesheep.emberprobe`，插件和运行时沿用根目录 package.json 中的基础版本号。
+插件支持 CLion 2026.1（261）及以上版本。Kotlin 宿主管理独立的 Node.js 进程。JCEF 展示侧栏、RTT 终端和 Live Watch，XDebugger 使用内置 DAP 适配器。插件 ID 为 `com.bakesheep.emberprobe`，插件和运行时沿用根目录 package.json 中的基础版本号。
 
 ## 本地构建
 
-使用 Node.js 24、JDK 25、CMake 和 Ninja。在仓库根目录运行以下命令。可设置 `CLION_HOME` 指向 CLion 安装根目录（包含 product-info.json），未设置时 Gradle 使用 gradle.properties 固定的版本。Windows 使用 `clion\plugin\gradlew.bat`。
+使用 Node.js 24、JDK 25、CMake 和 Ninja。在仓库根目录运行以下命令。Gradle 默认使用 CLion 2026.1 SDK、Java 21 工具链和 Kotlin 2.3 API 编译。缺少 JDK 21 时，Gradle 可自动下载。Windows 使用 `clion\plugin\gradlew.bat`。
 
 ```bash
 npm ci
@@ -12,6 +12,8 @@ npm run bundle
 node clion/host/test/run.js
 clion/plugin/gradlew -p clion/plugin test buildPlugin verifyPluginStructure verifyPlugin
 ```
+
+`verifyPlugin` 用同一个插件包检查编译所用的 CLion 和 `additionalClionVersions` 列出的版本，默认覆盖 2026.1、2026.2、2026.3.0.3。完整检查需为三个 IDE 及其下载缓存预留空间。使用本地安装时，将 `CLION_HOME` 或 `-PlocalIdePath` 指向包含 `product-info.json` 的 2026.1 安装目录，并用 `-PadditionalClionVersions=/path/to/2026.2,/path/to/2026.3.0.3` 指定其余版本。仅验证当前 SDK 可传入 `-PadditionalClionVersions=`。
 
 在 CLion 的 Settings → Plugins → Install Plugin from Disk 中选择 `clion/plugin/build/distributions/emberprobe-clion-<版本>.zip`。插件使用 PATH 中的 Node.js 18 或更新版本，也可在 Settings → Tools → EmberProbe 指定 Node.js 和开发用运行时的绝对路径。修改后通过 Tools → EmberProbe → Restart EmberProbe Sidecar 重启。
 

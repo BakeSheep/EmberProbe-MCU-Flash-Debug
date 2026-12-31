@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields, rejectsCode } = require("./helpers/assertions");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -136,16 +137,12 @@ class FunctionBreakpoint {
         assert.strictEqual(paused.threadId, 7);
         assert.strictEqual(service.status().reason, "pause");
         const stepped = await service.control({ action: "stepOver" });
-        assert.strictEqual(stepped.status.state, "paused");
-        assert.strictEqual(stepped.status.reason, "step");
+        assertFields(stepped.status, { state: "paused", reason: "step" });
         await service.control({ action: "stepIn" });
         await service.control({ action: "stepOut" });
         const continued = await service.control({ action: "continue" });
         assert.strictEqual(continued.status.state, "running");
-        await assert.rejects(
-            () => service.control({ action: "continue" }),
-            (error) => error.code === "TARGET_NOT_PAUSED"
-        );
+        await rejectsCode(() => service.control({ action: "continue" }), "TARGET_NOT_PAUSED");
         const restarted = await service.control({ action: "restart" });
         assert.strictEqual(restarted.status.state, "running");
         assert(requests.some((item) => item.command === "restart"));
@@ -156,8 +153,7 @@ class FunctionBreakpoint {
         await service.updateBreakpoints({ action: "add", type: "function", function: "main" });
         assert.strictEqual(breakpoints.length, 2);
         const listed = await service.listBreakpoints();
-        assert.strictEqual(listed.breakpoints[0].line, 4);
-        assert.strictEqual(listed.breakpoints[0].verified, true);
+        assertFields(listed.breakpoints[0], { line: 4, verified: true });
         assert.strictEqual(listed.breakpoints[1].function, "main");
         await service.updateBreakpoints({ action: "disable", type: "source", file: source, line: 4 });
         assert.strictEqual(breakpoints.find((item) => item.location).enabled, false);
@@ -165,9 +161,9 @@ class FunctionBreakpoint {
         assert.strictEqual(breakpoints.find((item) => item.location).enabled, true);
         await service.updateBreakpoints({ action: "remove", type: "function", function: "main" });
         assert.strictEqual(breakpoints.length, 1);
-        await assert.rejects(
+        await rejectsCode(
             () => service.updateBreakpoints({ action: "add", type: "source", file: "../outside.c", line: 1 }),
-            (error) => error.code === "BREAKPOINT_PATH_OUTSIDE_WORKSPACE"
+            "BREAKPOINT_PATH_OUTSIDE_WORKSPACE"
         );
         {
             // VS Code reports c:\… for a breakpoint the Agent asked for as C:\…; only the drive letter folds.
@@ -234,7 +230,7 @@ class FunctionBreakpoint {
                 warnings: [{ code: "ELF_TARGET_MISMATCH" }]
             })
         });
-        await assert.rejects(attachService.start({ attach: "yes" }), { code: "INVALID_DEBUG_START" });
+        await rejectsCode(attachService.start({ attach: "yes" }), "INVALID_DEBUG_START");
         assert.strictEqual(startOptions.length, 0);
         const attached = await attachService.start({ attach: true });
         assert.deepStrictEqual(startOptions, [{ attach: true }]);
@@ -283,10 +279,7 @@ class FunctionBreakpoint {
             debugBridge: conflict,
             workspaceProvider: () => root
         });
-        await assert.rejects(
-            () => conflictService.control({ action: "pause" }),
-            (error) => error.code === "DEBUG_SESSION_CONFLICT"
-        );
+        await rejectsCode(() => conflictService.control({ action: "pause" }), "DEBUG_SESSION_CONFLICT");
         conflict.dispose();
 
         const eventFirstBridge = new DebugSessionBridge({ onStatus() {}, controlTimeoutMs: 30 });
@@ -437,10 +430,7 @@ class FunctionBreakpoint {
         });
         assert.strictEqual(rtosBridge.threadId, null, "a task-exit event clears the cached id");
         tasks = [];
-        await assert.rejects(
-            () => rtosBridge.control("stepOver"),
-            (error) => error.code === "DEBUG_THREAD_NOT_FOUND"
-        );
+        await rejectsCode(() => rtosBridge.control("stepOver"), "DEBUG_THREAD_NOT_FOUND");
         // The stopped task wins over a lower live id.
         tasks = [
             { id: 3, name: "low" },
@@ -452,10 +442,7 @@ class FunctionBreakpoint {
             body: { reason: "breakpoint", threadId: 9 }
         });
         const pinnedBeforeRejected = pinned.length;
-        await assert.rejects(
-            () => rtosBridge.control("stepOver", 7),
-            (error) => error.code === "DEBUG_TASK_EXITED"
-        );
+        await rejectsCode(() => rtosBridge.control("stepOver", 7), "DEBUG_TASK_EXITED");
         assert.strictEqual(pinned.length, pinnedBeforeRejected, "an explicit exited task must not step another task");
         const before = threadQueries;
         assert.strictEqual((await rtosBridge.control("stepOver")).threadId, 9);

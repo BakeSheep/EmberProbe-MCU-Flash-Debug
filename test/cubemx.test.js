@@ -3,6 +3,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const { waitFor } = require("./helpers/wait");
 const { loadModule } = require("./helpers/load-module");
 const fs = require("fs/promises");
@@ -78,10 +79,10 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
             const full = new CubeMxAuthorization(memory(), { fullAccess: () => fullAccess });
             assert.deepStrictEqual(full.request(plan), { confirmationRequired: false, mode: "full" });
             assert.doesNotThrow(() => full.authorize(plan));
-            assert.throws(() => full.authorize(plan, "stale-id"), { code: "CUBEMX_CONFIRMATION_INVALID" });
+            throwsCode(() => full.authorize(plan, "stale-id"), "CUBEMX_CONFIRMATION_INVALID");
             fullAccess = false;
             assert.strictEqual(full.request(plan).confirmationRequired, true);
-            assert.throws(() => full.authorize(plan), { code: "CUBEMX_CONFIRMATION_INVALID" });
+            throwsCode(() => full.authorize(plan), "CUBEMX_CONFIRMATION_INVALID");
         });
 
         assert.strictEqual(parseIoc(content)["USART2.BaudRate"], "9600");
@@ -278,7 +279,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
         assert(promoted.generated);
         assert.strictEqual(await fs.readFile(path.join(project, "main.c"), "utf8"), "baud=57600;\n");
         assert(!promoted.changes.some((entry) => entry.file.startsWith("demo" + path.sep)));
-        await assert.rejects(fs.stat(path.join(project, "demo")), { code: "ENOENT" });
+        await rejectsCode(fs.stat(path.join(project, "demo")), "ENOENT");
         await fs.writeFile(path.join(project, "main.c"), "hand edit");
         await rejects(() => service.execute(), "CUBEMX_BASELINE_DRIFT");
         assert.strictEqual(await fs.readFile(path.join(project, "main.c"), "utf8"), "hand edit");
@@ -424,6 +425,36 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
         assert.strictEqual(await workspaceIoc(v, ioc2), ioc2);
         await rejects(() => workspaceIoc(v, path.join(project, "app.c")), "INVALID_FILE_TYPE");
         await rejects(() => workspaceIoc(v, path.join(project, "missing.ioc2")), "FILE_NOT_FOUND");
+        assert.strictEqual(state.get("mcu.iocPath"), undefined);
+        assert.strictEqual(await ui.detectIoc(), ioc);
+        const discoverProject = () => ui.detectIoc({ interactive: false });
+        v.workspace.findFiles = async (glob) => {
+            assert.ok(glob.includes("ioc2"));
+            return [{ fsPath: ioc }, { fsPath: ioc2 }];
+        };
+        assert.strictEqual(await discoverProject(), ioc, "keep an existing selection");
+        picked = undefined;
+        assert.strictEqual(await ui.detectIoc(), "");
+        assert.strictEqual(state.get("mcu.iocPath"), ioc);
+        picked = { value: "" };
+        await ui.selectIoc();
+        assert.strictEqual(state.get("mcu.iocPath"), "");
+        const pick = v.window.showQuickPick;
+        v.window.showQuickPick = () => assert.fail("background discovery must not prompt");
+        assert.strictEqual(await discoverProject(), "", "ambiguous projects require a user choice");
+        assert.strictEqual(state.get("mcu.iocPath"), "");
+        v.window.showQuickPick = async (items) => items.find((item) => item.value === ioc2);
+        await ui.selectIoc();
+        assert.strictEqual(state.get("mcu.iocPath"), ioc2);
+        await state.update("mcu.iocPath", "");
+        v.workspace.findFiles = async () => {
+            await state.update("mcu.iocPath", ioc);
+            return [{ fsPath: ioc2 }];
+        };
+        assert.strictEqual(await discoverProject(), ioc, "manual selection wins while discovery is pending");
+        assert.strictEqual(state.get("mcu.iocPath"), ioc);
+        v.window.showQuickPick = pick;
+        v.workspace.findFiles = async () => [{ fsPath: ioc }];
         await fs.rm(ioc2);
         // A deleted configured iocPath maps to CUBEMX_IOC_MISSING rather than raw ENOENT.
         const staleService = new CubeMxService({
@@ -434,59 +465,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
             run: fakeRun
         });
         await rejects(() => staleService.inspect({ summary: true }), "CUBEMX_IOC_MISSING");
-        assert.strictEqual(state.get("mcu.iocPath"), undefined);
-        assert.strictEqual(await ui.detectIoc(), ioc);
-        v.workspace.findFiles = async () => [{ fsPath: ioc }, { fsPath: ioc }];
-        picked = undefined;
-        assert.strictEqual(await ui.detectIoc(), "");
-        assert.strictEqual(state.get("mcu.iocPath"), ioc);
-        picked = { value: "" };
-        await ui.selectIoc();
-        assert.strictEqual(state.get("mcu.iocPath"), "");
-        picked = { value: ioc };
-        await ui.selectIoc();
-        assert.strictEqual(state.get("mcu.iocPath"), ioc);
         settings.set("cubemxPath", tool.executable);
-        await scenario("Select and auto-configure CubeMX2 projects without overwriting a manual choice", async () => {
-            const findFiles = v.workspace.findFiles;
-            const quickPick = v.window.showQuickPick;
-            const project2 = path.join(project, "board.ioc2");
-            await fs.writeFile(project2, '["Project Description"]\n');
-            let prompts = 0;
-            v.window.showQuickPick = async (items) => {
-                prompts++;
-                return items.find((item) => item.value === project2);
-            };
-            v.workspace.findFiles = async (glob) => {
-                assert(glob.includes("ioc2"));
-                return [{ fsPath: project2 }, { fsPath: tool.executable }];
-            };
-            await state.update("mcu.iocPath", "");
-            assert.strictEqual(await ui.detectIoc({ interactive: false }), project2);
-            assert.strictEqual(state.get("mcu.iocPath"), project2);
-            assert.strictEqual(prompts, 0);
-            v.workspace.findFiles = async () => [{ fsPath: ioc }, { fsPath: project2 }];
-            assert.strictEqual(await ui.detectIoc({ interactive: false }), project2, "keep a valid selection");
-            assert.strictEqual(await ui.detectIoc({ preferSelected: true }), project2);
-            assert.strictEqual(prompts, 0);
-            await state.update("mcu.iocPath", "");
-            assert.strictEqual(await ui.detectIoc({ interactive: false }), "", "ambiguous projects need a user choice");
-            assert.strictEqual(prompts, 0);
-            assert.strictEqual(await ui.detectIoc(), project2);
-            assert.strictEqual(prompts, 1);
-            await state.update("mcu.iocPath", "");
-            await ui.selectIoc();
-            assert.strictEqual(state.get("mcu.iocPath"), project2, "manual picker includes .ioc2");
-            await state.update("mcu.iocPath", "");
-            v.workspace.findFiles = async () => {
-                await state.update("mcu.iocPath", ioc);
-                return [{ fsPath: project2 }];
-            };
-            assert.strictEqual(await ui.detectIoc({ interactive: false }), ioc, "a concurrent user choice wins");
-            v.workspace.findFiles = findFiles;
-            v.window.showQuickPick = quickPick;
-            await fs.rm(project2);
-        });
         if (process.platform === "win32") {
             assert.strictEqual((await ui.detect()).executable, tool.executable);
             settings.set("cubemxPath", path.join(root, "bad.exe"));
@@ -502,7 +481,10 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
             let discovered = cube2Tool;
             let onDiscover = () => {};
             const { CubeMxConfiguration: Configuration } = loadModule("src/services/cubemxConfiguration.js", {
-                "./cubemxEnvironment": { ...require("../src/services/cubemxEnvironment"), discover: async () => tool },
+                "./cubemxEnvironment": {
+                    ...require("../src/services/cubemxEnvironment"),
+                    discover: async () => tool
+                },
                 "./cubemx2Environment": {
                     ...cube2,
                     discover: async (options) => {
@@ -554,8 +536,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
             assert.strictEqual((await configuration.refresh()).executable, tool.executable);
             assert.strictEqual(paths.get("mcu.preference.cubemxPath"), tool.executable);
             assert.strictEqual(paths.get("mcu.preference.cubemx2Path"), cube2Path);
-            assert.strictEqual(configuration.status, "cubemx.ready");
-            assert.strictEqual(configuration.status2, "cubemx2.ready");
+            assertFields(configuration, { status: "cubemx.ready", status2: "cubemx2.ready" });
             assert.deepStrictEqual(writes, []);
             writes.length = 0;
             await configuration.detect("cubemx2");
@@ -593,8 +574,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
         const spawn =
             (mode, output, exitCode = 0) =>
             (_executable, argv, options) => {
-                assert.strictEqual(options.shell, false);
-                assert.strictEqual(options.windowsHide, true);
+                assertFields(options, { shell: false, windowsHide: true });
                 assert(argv.includes("-q"));
                 const child = new EventEmitter();
                 child.stdout = new EventEmitter();
@@ -759,7 +739,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
             }
         );
         const scriptPath = path.join(runnerDir, ".emberprobe-cubemx-script.txt");
-        await assert.rejects(fs.stat(scriptPath), { code: "ENOENT" }, "generation must await script cleanup");
+        await rejectsCode(fs.stat(scriptPath), "ENOENT", "generation must await script cleanup");
         for (const errorFirst of [true, false]) {
             const completion = runCubeMx(tool, runnerDir, "demo.ioc", {
                 spawn: () => {
@@ -778,7 +758,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
             });
             if (errorFirst) await rejects(() => completion, "CUBEMX_START_FAILED");
             else await completion;
-            await assert.rejects(fs.stat(scriptPath), { code: "ENOENT" });
+            await rejectsCode(fs.stat(scriptPath), "ENOENT");
         }
         const notice = "log4j user configuration file not found: C:\\Users\\ASUS/.stm32cubemx/log4j2.xml";
         const fallback = "Configure log4j with default settings from jar:file:/D:/software/CubeMX/";
@@ -897,10 +877,10 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
             } finally {
                 fs.writeFile = writeFile;
             }
-            await assert.rejects(fs.stat(script), { code: "ENOENT" }, "cancellation must await script cleanup");
+            await rejectsCode(fs.stat(script), "ENOENT", "cancellation must await script cleanup");
             // A pre-aborted call creates nothing and leaves a script owned by another operation alone.
             await rejects(run, "CUBEMX_CANCELLED");
-            await assert.rejects(fs.stat(script), { code: "ENOENT" });
+            await rejectsCode(fs.stat(script), "ENOENT");
             await fs.writeFile(script, "another operation");
             await rejects(run, "CUBEMX_CANCELLED");
             assert.strictEqual(await fs.readFile(script, "utf8"), "another operation");
@@ -921,7 +901,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
             cubeChild.kill = (signal) => cubeKills.push(signal || "SIGTERM");
             const cube = new CubeMxService({ storage: { get() {} }, storageDir: root });
             cube.jobs.set(root, { controller: new AbortController() });
-            await assert.rejects(
+            await rejectsCode(
                 runCubeMx({ executable: "fake", platform: "linux" }, root, "project.ioc", {
                     spawn: () => cubeChild,
                     timeoutMs: 5,
@@ -929,7 +909,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                     exitTimeoutMs: 30,
                     onExitUnconfirmed: (exited, retry) => cube._retainProcess(root, exited, retry)
                 }),
-                { code: "CUBEMX_EXIT_UNCONFIRMED" }
+                "CUBEMX_EXIT_UNCONFIRMED"
             );
             await cube._finishJob(root, "operation");
             assert.ok(cube.jobs.has(root), "retain project ownership while process is alive");
@@ -1031,9 +1011,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                 // Inspect with summary: true (default for CLI) — summary stays compact without a prefix
                 const summaryInspect = await service.inspect({ summary: true });
                 assert(summaryInspect.summary);
-                assert.strictEqual(summaryInspect.full, false);
-                assert.strictEqual(summaryInspect.content, undefined);
-                assert.strictEqual(summaryInspect.values, undefined);
+                assertFields(summaryInspect, { full: false, content: undefined, values: undefined });
 
                 // Inspect with prefix filter
                 const prefixInspect = await service.inspect({ prefix: "USART1" });
@@ -1043,8 +1021,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                 // Prepare with summary
                 const prep = await service.prepare({ summary: true });
                 assert(prep.changesSummary);
-                assert.strictEqual(prep.verification.propertiesSyntax, "passed");
-                assert.strictEqual(prep.verification.structuralCheck, "passed");
+                assertFields(prep.verification, { propertiesSyntax: "passed", structuralCheck: "passed" });
 
                 // Test start -> status asynchronous flow
                 const startResult = await service.start({
@@ -1063,12 +1040,12 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                 assert.strictEqual(deduplicated.operationId, startResult.operationId);
 
                 // Same requestId with different params rejected
-                await assert.rejects(
+                await rejectsCode(
                     service.start({
                         confirmationId: "different_id",
                         requestId: "req_test_001"
                     }),
-                    (err) => err.code === "CUBEMX_REQUEST_CONFLICT"
+                    "CUBEMX_REQUEST_CONFLICT"
                 );
 
                 // Wait for active execution to finish
@@ -1078,8 +1055,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
 
                 // Query status by operationId
                 const statusResult = await service.status({ operationId: startResult.operationId });
-                assert.strictEqual(statusResult.status, "succeeded");
-                assert.strictEqual(statusResult.sourceProjectStatus, "committed");
+                assertFields(statusResult, { status: "succeeded", sourceProjectStatus: "committed" });
 
                 // Quick check after generation commit -> consistent
                 const checkAfter = await service.check({ mode: "quick" });
@@ -1103,8 +1079,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                 const origIocContent = await fs.readFile(iocFilePath, "utf8");
                 await fs.writeFile(iocFilePath, origIocContent + "Custom.Setting=changed\n");
                 const checkIocEdit = await service.check({ mode: "quick" });
-                assert.strictEqual(checkIocEdit.status, "drift_detected");
-                assert.strictEqual(checkIocEdit.iocChanged, true);
+                assertFields(checkIocEdit, { status: "drift_detected", iocChanged: true });
                 assert(checkIocEdit.configChanges.some((c) => c.key === "Custom.Setting" && c.requested === "changed"));
                 await fs.writeFile(iocFilePath, origIocContent);
 
@@ -1129,7 +1104,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
 
                 // Concurrency project lock check
                 service.jobs.set(project, { controller: new AbortController(), operationId: "fake", type: "generate" });
-                await assert.rejects(service.check({ mode: "deep" }), (err) => err.code === "CUBEMX_BUSY");
+                await rejectsCode(service.check({ mode: "deep" }), "CUBEMX_BUSY");
                 service.jobs.delete(project);
 
                 // Test cancel by operation ID
@@ -1279,7 +1254,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                 assert.strictEqual(deepBackgroundRecord.status, "succeeded");
                 assert.strictEqual(deepBackgroundRecord.result.status, "consistent");
 
-                await assert.rejects(service.check({ mode: "bogus" }), (err) => err.code === "INVALID_ARGUMENT");
+                await rejectsCode(service.check({ mode: "bogus" }), "INVALID_ARGUMENT");
 
                 // Generation failure paths on an isolated second project
 
@@ -1351,8 +1326,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                     );
                     const readbackOps = await readbackService.store.getOperations(project2);
                     const readbackRec = readbackOps[readbackOps.length - 1];
-                    assert.strictEqual(readbackRec.status, "failed");
-                    assert.strictEqual(readbackRec.sourceProjectStatus, "unknown");
+                    assertFields(readbackRec, { status: "failed", sourceProjectStatus: "unknown" });
                     await fs.writeFile(main2, userCode + "int main() { return 0; }\n");
                 });
                 await scenario("Preserve concurrent pre-write changes without claiming rollback", async () => {
@@ -1374,8 +1348,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                     );
                     const preWriteOps = await preWriteService.store.getOperations(project2);
                     const preWriteRec = preWriteOps[preWriteOps.length - 1];
-                    assert.strictEqual(preWriteRec.status, "failed");
-                    assert.strictEqual(preWriteRec.sourceProjectStatus, "unchanged");
+                    assertFields(preWriteRec, { status: "failed", sourceProjectStatus: "unchanged" });
                 });
                 await scenario("Claim the project lock before awaiting operation persistence", async () => {
                     // Project lock is claimed synchronously: a concurrent start is deterministically busy
@@ -1393,13 +1366,13 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                         requestId: "req_race_a"
                     });
                     await waitFor(() => raceService.jobs.has(project2));
-                    await assert.rejects(
+                    await rejectsCode(
                         raceService.start({
                             content: candidateIocRace,
                             confirmationId: prepRace.confirmationId,
                             requestId: "req_race_b"
                         }),
-                        (err) => err.code === "CUBEMX_BUSY"
+                        "CUBEMX_BUSY"
                     );
                     const raceStarted = await firstStart;
                     assert(raceStarted.operationId);
@@ -1522,10 +1495,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                         requestParamsHash: paramsHash(interruptedParams),
                         status: "interrupted"
                     });
-                    await assert.rejects(
-                        service.execute(interruptedParams),
-                        (err) => err.code === "CUBEMX_OPERATION_INTERRUPTED"
-                    );
+                    await rejectsCode(service.execute(interruptedParams), "CUBEMX_OPERATION_INTERRUPTED");
                 });
                 // Cancel with an unknown operation id reports zero cancellations
                 const unknownCancel = service.cancel({ operationId: "op_missing" });

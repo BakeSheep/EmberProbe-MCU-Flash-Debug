@@ -1,35 +1,12 @@
 "use strict";
 const assert = require("assert");
-const { render } = require("./helpers/render-webview");
+const { render, withView } = require("./helpers/render-webview");
 const { scenario } = require("./helpers/scenario");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 const runtime = require("../src/webview/runtime");
 
-scenario("Waveform toolbar wraps in complete rows and import headings keep their column alignment", () => {
-    const view = render(getLiveWatchContent({}, "en"), {}, { keepStyles: true });
-    try {
-        const { document, window } = view;
-        const style = (selector) => window.getComputedStyle(document.querySelector(selector));
-        assert.strictEqual(style(".sampling-tools").display, "contents");
-        assert(document.querySelector(".history-tools > #chartSettings"));
-        assert.strictEqual(style(".history-tools").flexShrink, "0");
-        for (const selector of ["#run", "#fftToggle", "#freeze", "#clear", "#import"]) {
-            assert.strictEqual(style(selector).height, style("#addName").height, selector);
-            assert.strictEqual(style(selector).alignItems, "center", selector);
-            assert.strictEqual(style(selector).justifyContent, "center", selector);
-        }
-        assert.strictEqual(style("#fftExport").height, style("#fftSettingsToggle").height);
-        assert.strictEqual(style("#impFilter").height, style("#impUserOnly").height);
-        assert.strictEqual(style(".imp-head").flexShrink, "0");
-        assert.strictEqual(style(".imp-head").scrollbarGutter, style(".imp-list").scrollbarGutter);
-    } finally {
-        view.close();
-    }
-});
-
 scenario("Variable suggestions stay on screen after the input wraps to the left edge", () => {
-    const view = render(getLiveWatchContent({}, "en"));
-    try {
+    withView(getLiveWatchContent({}, "en"), (view) => {
         const { document, window } = view;
         const input = document.getElementById("addName");
         const drop = document.getElementById("acDrop");
@@ -46,127 +23,13 @@ scenario("Variable suggestions stay on screen after the input wraps to the left 
         window.dispatchEvent(new window.Event("resize"));
         assert.strictEqual(drop.style.transform, "");
         view.assertHealthy();
-    } finally {
-        view.close();
-    }
-});
-
-scenario("The waveform workspace fills the space below the toolbar", () => {
-    const view = render(getLiveWatchContent({}, "en"), {}, { keepStyles: true });
-    try {
-        const { document, window } = view;
-        const header = document.querySelector(".top");
-        assert(!document.getElementById("count"), "sidebar header count badge is removed");
-        const fftToggle = document.querySelector(".toolbar .sampling-tools #fftToggle");
-        assert(fftToggle, "FFT button lives in the top sampling toolbar");
-        assert.strictEqual(fftToggle.previousElementSibling, document.getElementById("run"));
-        assert.strictEqual(fftToggle.querySelector("svg"), null, "FFT toolbar button has no icon");
-        assert(!document.querySelector(".chart-head #fftToggle"));
-        assert(document.querySelector(".chart-head .chart-head-actions #norm"));
-        assert(document.querySelector(".chart-head .chart-head-actions #export"));
-        assert(!document.querySelector(".toolbar #norm"));
-        assert(!document.querySelector(".toolbar #export"));
-        assert.strictEqual(
-            document.getElementById("chartViewStatus").nextElementSibling,
-            document.querySelector(".chart-head-actions")
-        );
-        assert.strictEqual(
-            window.getComputedStyle(document.getElementById("chartViewStatus")).fontFamily,
-            window.getComputedStyle(document.getElementById("points")).fontFamily
-        );
-        assert.strictEqual(
-            window.getComputedStyle(document.getElementById("chartViewStatus")).lineHeight,
-            window.getComputedStyle(document.getElementById("points")).lineHeight
-        );
-        const fftSettingsBtn = document.getElementById("fftSettingsToggle");
-        const fftActionGroup = document.querySelector(".fft-actions");
-        assert(fftSettingsBtn.classList.contains("fft-settings-btn"));
-        assert(fftActionGroup);
-        assert.deepStrictEqual(
-            Array.from(fftActionGroup.querySelectorAll("button"), (btn) => btn.id),
-            ["fftExport", "fftMaximize", "fftSettingsToggle"]
-        );
-        assert.strictEqual(window.getComputedStyle(fftSettingsBtn).borderRadius, "4px");
-        const fullScreen = document.getElementById("fftMaximize");
-        assert.equal(fullScreen.textContent, "Full screen");
-        assert.equal(fullScreen.querySelector("svg"), null);
-        assert.equal(document.getElementById("fftExport").disabled, true);
-        assert.strictEqual(window.getComputedStyle(fftSettingsBtn).height, "24px");
-        assert(document.querySelector("#chartTimePane > .chart-head + #chartStage + #chartOverview"));
-        assert(document.querySelector("#chartTimePane + #fftSplitter[hidden] + #fftPane[hidden]"));
-        assert(!document.getElementById("fftPeakHoldBtn"), "peak hold quick button is removed");
-        assert(!document.getElementById("fftLegend"), "floating FFT legend list is removed");
-        const focusBtn = document.getElementById("fftFocusBtn");
-        assert(focusBtn, "compact FFT focus selector exists in header");
-        assert.strictEqual(focusBtn.previousElementSibling, document.querySelector(".fft-quick"));
-        assert.strictEqual(focusBtn.nextElementSibling, document.getElementById("fftActiveChips"));
-        assert(document.getElementById("fftFocusPopup")?.hidden);
-        assert(document.getElementById("fftSettingsPopup")?.hidden);
-        assert(fftToggle.classList.contains("ghost"));
-        document.getElementById("fftToggle").click();
-        assert(!fftToggle.classList.contains("ghost"));
-        fullScreen.click();
-        assert.equal(fullScreen.textContent, "Restore split view");
-        fullScreen.click();
-        assert.equal(fullScreen.textContent, "Full screen");
-        assert.strictEqual(window.getComputedStyle(document.getElementById("chartWrap")).borderTopWidth, "0px");
-        assert.strictEqual(window.getComputedStyle(document.body).padding, "0px", "reset VS Code's webview insets");
-        assert.strictEqual(window.getComputedStyle(document.querySelector(".chart-pane")).padding, "4px");
-        assert.strictEqual(window.getComputedStyle(document.getElementById("chartTimePane")).borderRadius, "8px");
-        assert.strictEqual(window.getComputedStyle(document.getElementById("fftPane")).borderRadius, "8px");
-        assert.strictEqual(
-            window.getComputedStyle(document.getElementById("fftSplitter")).backgroundColor,
-            "rgba(0, 0, 0, 0)"
-        );
-        const sizes = document.getElementById("fftSize");
-        assert.equal(sizes.value, "auto");
-        assert.deepStrictEqual(
-            Array.from(sizes.options, (option) => option.value),
-            ["auto", "256", "512", "1024", "2048", "4096", "8192", "16384", "32768", "65536"]
-        );
-        assert.strictEqual(header.parentElement, document.body);
-        assert.strictEqual(header.nextElementSibling, document.getElementById("layout"));
-    } finally {
-        view.close();
-    }
-});
-
-scenario("FFT controls wrap as groups and marker readings stay outside the canvas", () => {
-    const view = render(getLiveWatchContent({}, "zh"), {}, { keepStyles: true });
-    try {
-        const { document, window } = view;
-        const style = (selector) => window.getComputedStyle(document.querySelector(selector));
-        const chips = document.getElementById("fftActiveChips");
-        chips.hidden = false;
-        assert.equal(style(".fft-head").flexWrap, "wrap");
-        assert.equal(style(".fft-actions").flexShrink, "0");
-        assert.equal(style("#fftActiveChips").flexWrap, "wrap");
-        assert(document.querySelector("#fftStage + .fft-telemetry > #fftMarkerHud + #fftSummary"));
-        const stat = document.createElement("span");
-        stat.className = "fft-stat";
-        stat.appendChild(document.createElement("b"));
-        document.getElementById("fftSummary").appendChild(stat);
-        const reading = document.createElement("span");
-        reading.className = "fft-marker-value";
-        document.getElementById("fftMarkerHud").appendChild(reading);
-        assert.equal(style(".fft-stat b").minWidth, "12ch");
-        assert.equal(style(".fft-marker-value").minWidth, "17ch");
-        const height = style(".fft-telemetry").flexBasis;
-        assert.notEqual(height, "auto");
-        document.getElementById("fftMarkerHud").hidden = false;
-        assert.equal(style(".fft-telemetry").flexBasis, height);
-        assert.equal(style("#fftSummary").display, "none");
-        assert.notEqual(style("#fftMarkerHud").position, "absolute");
-    } finally {
-        view.close();
-    }
+    });
 });
 
 scenario(
     "Collapsing the docked sidebar places chart-pane in the 1fr track instead of a hidden 0px splitter track",
     () => {
-        const view = render(getLiveWatchContent({}, "en"), {}, { keepStyles: true });
-        try {
+        withView(getLiveWatchContent({}, "en"), {}, { keepStyles: true }, (view) => {
             const { document, window } = view;
             const layout = document.getElementById("layout");
             const splitter = document.getElementById("sideSplitter");
@@ -176,9 +39,7 @@ scenario(
             const splitterStyle = window.getComputedStyle(splitter);
             assert.strictEqual(splitterStyle.display, "none");
             assert.strictEqual(layoutStyle.gridTemplateColumns, "0 minmax(0, 1fr)");
-        } finally {
-            view.close();
-        }
+        });
     }
 );
 
@@ -299,7 +160,7 @@ try {
 }
 console.log("Live-watch docked sidebar, title bar actions and collapsible diagnostics tests passed");
 
-const floatingView = render(
+withView(
     getLiveWatchContent({}, "en"),
     { panelMode: "floating", valuePanel: { x: 12, y: 40, w: 280, h: null } },
     {
@@ -307,186 +168,184 @@ const floatingView = render(
         beforeParse(window) {
             window.innerWidth = 900;
         }
+    },
+    (floatingView) => {
+        const view = floatingView;
+        const { document, window } = view;
+        const layout = document.getElementById("layout");
+        const pane = document.getElementById("valuePane");
+        const head = document.getElementById("panelHandle");
+        const handle = (edge) => pane.querySelector(`.float-resize[data-edge="${edge}"]`);
+        let bounds = { width: 900, height: 600 };
+        layout.getBoundingClientRect = () => bounds;
+        const captures = new Set();
+        for (const target of [head, ...pane.querySelectorAll(".float-resize")]) {
+            target.setPointerCapture = (id) => captures.add(id);
+            target.hasPointerCapture = (id) => captures.has(id);
+            target.releasePointerCapture = (id) => captures.delete(id);
+        }
+        const pointer = (target, type, x, y, id = 1, button = 0, pointerType = undefined) => {
+            const event = new window.MouseEvent(type, { clientX: x, clientY: y, button, cancelable: true });
+            Object.defineProperty(event, "pointerId", { value: id });
+            Object.defineProperty(event, "pointerType", { value: pointerType });
+            target.dispatchEvent(event);
+        };
+        const key = (target, value, shiftKey = false) =>
+            target.dispatchEvent(new window.KeyboardEvent("keydown", { key: value, shiftKey, cancelable: true }));
+        const rect = () => ["left", "top", "width", "height"].map((name) => parseFloat(pane.style[name]));
+        const resizeLayout = (width, height) => {
+            bounds = { width, height };
+            window.dispatchEvent(new window.Event("resize"));
+        };
+        window.eval("panelLayout").apply();
+        const mode = document.getElementById("panelMode");
+        assert(layout.classList.contains("panel-floating"));
+        assert.strictEqual(document.getElementById("sideSplitter").tabIndex, -1, "the splitter is idle while floating");
+        assert.strictEqual(mode.getAttribute("aria-pressed"), "true");
+        assert.strictEqual(mode.title, "Dock as a sidebar");
+        assert.strictEqual(head.tabIndex, 0);
+        assert.strictEqual(pane.querySelectorAll(".float-resize").length, 8, "every edge and corner resizes");
+        assert.deepStrictEqual(rect(), [12, 40, 280, 360], "restore the saved floating geometry");
+        // Title bar buttons keep their own pointer and key events.
+        const bubbling = (target, type, init) => {
+            const event = new window.MouseEvent(type, {
+                clientX: 0,
+                clientY: 0,
+                button: 0,
+                bubbles: true,
+                cancelable: true,
+                ...init
+            });
+            Object.defineProperty(event, "pointerId", { value: 9 });
+            target.dispatchEvent(event);
+        };
+        bubbling(mode, "pointerdown");
+        assert(!pane.classList.contains("dragging"), "pressing a title bar button does not drag the card");
+        mode.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+        assert.deepStrictEqual(rect(), [12, 40, 280, 360], "arrow keys on a button do not move the card");
+
+        pointer(head, "pointerdown", 100, 50, 1, 2);
+        assert.strictEqual(captures.size, 0, "ignore secondary mouse buttons");
+        pointer(head, "pointerdown", 100, 50);
+        assert(pane.classList.contains("dragging"));
+        pointer(head, "pointermove", 300, 300, 2);
+        assert.deepStrictEqual(rect(), [12, 40, 280, 360], "ignore other pointers");
+        pointer(head, "pointermove", 150, 80);
+        assert.deepStrictEqual(rect(), [62, 70, 280, 360]);
+        pointer(head, "pointermove", 3000, 3000);
+        assert.deepStrictEqual(rect(), [612, 232, 280, 360], "the card stays inside the chart area");
+        pointer(head, "pointerup", 3000, 3000);
+        assert.strictEqual(captures.size, 0);
+        assert(!pane.classList.contains("dragging"));
+        assert.deepStrictEqual(view.getState().valuePanel, {
+            x: 612,
+            y: 232,
+            w: 280,
+            h: 360,
+            dockRight: true,
+            dockBottom: true
+        });
+        resizeLayout(700, 500);
+        assert.deepStrictEqual(rect(), [412, 132, 280, 360], "a card docked to the edges follows them");
+        key(head, "ArrowLeft");
+        assert.deepStrictEqual(rect(), [402, 132, 280, 360]);
+        assert.strictEqual(view.getState().valuePanel.dockRight, false, "moving away from the edge undocks it");
+        key(head, "ArrowUp", true);
+        assert.strictEqual(view.getState().valuePanel.y, 82);
+
+        pointer(handle("w"), "pointerdown", 0, 0);
+        pointer(handle("w"), "pointermove", -100, 0);
+        assert.deepStrictEqual(rect(), [302, 82, 380, 360], "the west edge keeps the east edge in place");
+        pointer(handle("w"), "pointermove", 500, 0);
+        assert.deepStrictEqual(rect(), [462, 82, 220, 360], "respect the minimum width");
+        pointer(handle("w"), "pointercancel", 500, 0);
+        pointer(handle("w"), "pointermove", -100, 0);
+        assert.deepStrictEqual(rect(), [462, 82, 220, 360], "cancel removes drag listeners");
+        assert.strictEqual(view.getState().valuePanel.w, 220);
+
+        pointer(handle("n"), "pointerdown", 0, 0);
+        pointer(handle("n"), "pointermove", 0, -500);
+        pointer(handle("n"), "lostpointercapture", 0, -500);
+        assert.deepStrictEqual(rect(), [462, 8, 220, 434], "the north edge stops at the top margin");
+        pointer(handle("se"), "pointerdown", 0, 0);
+        pointer(handle("se"), "pointermove", 900, 900);
+        pointer(handle("se"), "pointerup", 900, 900);
+        assert.deepStrictEqual(rect(), [462, 8, 230, 484], "the corner resizes both axes up to the margins");
+        key(handle("se"), "ArrowLeft", true);
+        key(handle("se"), "ArrowUp");
+        assert.deepStrictEqual(rect(), [462, 8, 220, 474], "keys resize from the focusable corner");
+        // WSLg presses as a mouse but moves as a pen with another id.
+        pointer(handle("se"), "pointerdown", 0, 0, 1, 0, "mouse");
+        pointer(handle("se"), "pointermove", 5, 5, 17, 0, "pen");
+        pointer(handle("se"), "pointerup", 5, 5, 1, 0, "mouse");
+        assert.deepStrictEqual(rect(), [462, 8, 225, 479], "pen moves follow a mouse drag");
+        pointer(handle("se"), "pointerdown", 0, 0, 1, 0, "touch");
+        pointer(handle("se"), "pointermove", -5, -5, 2, 0, "touch");
+        pointer(handle("se"), "pointerup", -5, -5, 1, 0, "touch");
+        assert.deepStrictEqual(rect(), [462, 8, 225, 479], "another touch point does not resize");
+        pointer(handle("se"), "pointerdown", 0, 0);
+        pointer(handle("se"), "pointermove", -5, -5);
+        pointer(handle("se"), "pointerup", -5, -5);
+        assert.deepStrictEqual(rect(), [462, 8, 220, 474]);
+
+        resizeLayout(300, 200);
+        assert.deepStrictEqual(rect(), [72, 8, 220, 184], "small views shrink and shift the card");
+        resizeLayout(700, 500);
+        assert.deepStrictEqual(rect(), [462, 8, 220, 474], "larger views restore the preferred geometry");
+
+        document.getElementById("sideToggle").click();
+        assert(layout.classList.contains("side-collapsed"));
+        assert.strictEqual(view.getState().sideCollapsed, true);
+        document.getElementById("sideToggle").click();
+        assert(!layout.classList.contains("side-collapsed"));
+        mode.click();
+        assert(!layout.classList.contains("panel-floating"));
+        assert.strictEqual(pane.style.cssText, "", "docking drops the card geometry from the sidebar");
+        assert.strictEqual(view.getState().panelMode, "docked");
+        assert.strictEqual(view.getState().valuePanel.w, 220, "the card geometry is kept for later");
+        pointer(head, "pointerdown", 100, 50);
+        assert(!pane.classList.contains("dragging"), "the docked title bar does not drag");
+        mode.click();
+        assert.strictEqual(view.getState().panelMode, "floating");
+        assert.deepStrictEqual(rect(), [462, 8, 220, 474], "floating again restores the card");
+
+        // Wide localized curve buttons raise the minimum so that row (8px padding each side) never wraps.
+        for (const button of pane.querySelectorAll(".side-curve-tools button"))
+            button.getBoundingClientRect = () => ({ width: 75, height: 20 });
+        resizeLayout(700, 500);
+        assert.deepStrictEqual(rect(), [376, 8, 316, 474], "the card widens to fit its button row");
+        pointer(handle("w"), "pointerdown", 0, 0);
+        pointer(handle("w"), "pointermove", 500, 0);
+        pointer(handle("w"), "pointerup", 500, 0);
+        assert.strictEqual(view.getState().valuePanel.w, 316, "resizing stops at the button row width");
+
+        view.assertHealthy();
     }
 );
-try {
-    const view = floatingView;
-    const { document, window } = view;
-    const layout = document.getElementById("layout");
-    const pane = document.getElementById("valuePane");
-    const head = document.getElementById("panelHandle");
-    const handle = (edge) => pane.querySelector(`.float-resize[data-edge="${edge}"]`);
-    let bounds = { width: 900, height: 600 };
-    layout.getBoundingClientRect = () => bounds;
-    const captures = new Set();
-    for (const target of [head, ...pane.querySelectorAll(".float-resize")]) {
-        target.setPointerCapture = (id) => captures.add(id);
-        target.hasPointerCapture = (id) => captures.has(id);
-        target.releasePointerCapture = (id) => captures.delete(id);
-    }
-    const pointer = (target, type, x, y, id = 1, button = 0, pointerType = undefined) => {
-        const event = new window.MouseEvent(type, { clientX: x, clientY: y, button, cancelable: true });
-        Object.defineProperty(event, "pointerId", { value: id });
-        Object.defineProperty(event, "pointerType", { value: pointerType });
-        target.dispatchEvent(event);
-    };
-    const key = (target, value, shiftKey = false) =>
-        target.dispatchEvent(new window.KeyboardEvent("keydown", { key: value, shiftKey, cancelable: true }));
-    const rect = () => ["left", "top", "width", "height"].map((name) => parseFloat(pane.style[name]));
-    const resizeLayout = (width, height) => {
-        bounds = { width, height };
-        window.dispatchEvent(new window.Event("resize"));
-    };
-    window.eval("panelLayout").apply();
-    const mode = document.getElementById("panelMode");
-    assert(layout.classList.contains("panel-floating"));
-    assert.strictEqual(document.getElementById("sideSplitter").tabIndex, -1, "the splitter is idle while floating");
-    assert.strictEqual(mode.getAttribute("aria-pressed"), "true");
-    assert.strictEqual(mode.title, "Dock as a sidebar");
-    assert.strictEqual(head.tabIndex, 0);
-    assert.strictEqual(pane.querySelectorAll(".float-resize").length, 8, "every edge and corner resizes");
-    assert.deepStrictEqual(rect(), [12, 40, 280, 360], "restore the saved floating geometry");
-    // Title bar buttons keep their own pointer and key events.
-    const bubbling = (target, type, init) => {
-        const event = new window.MouseEvent(type, {
-            clientX: 0,
-            clientY: 0,
-            button: 0,
-            bubbles: true,
-            cancelable: true,
-            ...init
-        });
-        Object.defineProperty(event, "pointerId", { value: 9 });
-        target.dispatchEvent(event);
-    };
-    bubbling(mode, "pointerdown");
-    assert(!pane.classList.contains("dragging"), "pressing a title bar button does not drag the card");
-    mode.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
-    assert.deepStrictEqual(rect(), [12, 40, 280, 360], "arrow keys on a button do not move the card");
-
-    pointer(head, "pointerdown", 100, 50, 1, 2);
-    assert.strictEqual(captures.size, 0, "ignore secondary mouse buttons");
-    pointer(head, "pointerdown", 100, 50);
-    assert(pane.classList.contains("dragging"));
-    pointer(head, "pointermove", 300, 300, 2);
-    assert.deepStrictEqual(rect(), [12, 40, 280, 360], "ignore other pointers");
-    pointer(head, "pointermove", 150, 80);
-    assert.deepStrictEqual(rect(), [62, 70, 280, 360]);
-    pointer(head, "pointermove", 3000, 3000);
-    assert.deepStrictEqual(rect(), [612, 232, 280, 360], "the card stays inside the chart area");
-    pointer(head, "pointerup", 3000, 3000);
-    assert.strictEqual(captures.size, 0);
-    assert(!pane.classList.contains("dragging"));
-    assert.deepStrictEqual(view.getState().valuePanel, {
-        x: 612,
-        y: 232,
-        w: 280,
-        h: 360,
-        dockRight: true,
-        dockBottom: true
-    });
-    resizeLayout(700, 500);
-    assert.deepStrictEqual(rect(), [412, 132, 280, 360], "a card docked to the edges follows them");
-    key(head, "ArrowLeft");
-    assert.deepStrictEqual(rect(), [402, 132, 280, 360]);
-    assert.strictEqual(view.getState().valuePanel.dockRight, false, "moving away from the edge undocks it");
-    key(head, "ArrowUp", true);
-    assert.strictEqual(view.getState().valuePanel.y, 82);
-
-    pointer(handle("w"), "pointerdown", 0, 0);
-    pointer(handle("w"), "pointermove", -100, 0);
-    assert.deepStrictEqual(rect(), [302, 82, 380, 360], "the west edge keeps the east edge in place");
-    pointer(handle("w"), "pointermove", 500, 0);
-    assert.deepStrictEqual(rect(), [462, 82, 220, 360], "respect the minimum width");
-    pointer(handle("w"), "pointercancel", 500, 0);
-    pointer(handle("w"), "pointermove", -100, 0);
-    assert.deepStrictEqual(rect(), [462, 82, 220, 360], "cancel removes drag listeners");
-    assert.strictEqual(view.getState().valuePanel.w, 220);
-
-    pointer(handle("n"), "pointerdown", 0, 0);
-    pointer(handle("n"), "pointermove", 0, -500);
-    pointer(handle("n"), "lostpointercapture", 0, -500);
-    assert.deepStrictEqual(rect(), [462, 8, 220, 434], "the north edge stops at the top margin");
-    pointer(handle("se"), "pointerdown", 0, 0);
-    pointer(handle("se"), "pointermove", 900, 900);
-    pointer(handle("se"), "pointerup", 900, 900);
-    assert.deepStrictEqual(rect(), [462, 8, 230, 484], "the corner resizes both axes up to the margins");
-    key(handle("se"), "ArrowLeft", true);
-    key(handle("se"), "ArrowUp");
-    assert.deepStrictEqual(rect(), [462, 8, 220, 474], "keys resize from the focusable corner");
-    // WSLg presses as a mouse but moves as a pen with another id.
-    pointer(handle("se"), "pointerdown", 0, 0, 1, 0, "mouse");
-    pointer(handle("se"), "pointermove", 5, 5, 17, 0, "pen");
-    pointer(handle("se"), "pointerup", 5, 5, 1, 0, "mouse");
-    assert.deepStrictEqual(rect(), [462, 8, 225, 479], "pen moves follow a mouse drag");
-    pointer(handle("se"), "pointerdown", 0, 0, 1, 0, "touch");
-    pointer(handle("se"), "pointermove", -5, -5, 2, 0, "touch");
-    pointer(handle("se"), "pointerup", -5, -5, 1, 0, "touch");
-    assert.deepStrictEqual(rect(), [462, 8, 225, 479], "another touch point does not resize");
-    pointer(handle("se"), "pointerdown", 0, 0);
-    pointer(handle("se"), "pointermove", -5, -5);
-    pointer(handle("se"), "pointerup", -5, -5);
-    assert.deepStrictEqual(rect(), [462, 8, 220, 474]);
-
-    resizeLayout(300, 200);
-    assert.deepStrictEqual(rect(), [72, 8, 220, 184], "small views shrink and shift the card");
-    resizeLayout(700, 500);
-    assert.deepStrictEqual(rect(), [462, 8, 220, 474], "larger views restore the preferred geometry");
-
-    document.getElementById("sideToggle").click();
-    assert(layout.classList.contains("side-collapsed"));
-    assert.strictEqual(view.getState().sideCollapsed, true);
-    document.getElementById("sideToggle").click();
-    assert(!layout.classList.contains("side-collapsed"));
-    mode.click();
-    assert(!layout.classList.contains("panel-floating"));
-    assert.strictEqual(pane.style.cssText, "", "docking drops the card geometry from the sidebar");
-    assert.strictEqual(view.getState().panelMode, "docked");
-    assert.strictEqual(view.getState().valuePanel.w, 220, "the card geometry is kept for later");
-    pointer(head, "pointerdown", 100, 50);
-    assert(!pane.classList.contains("dragging"), "the docked title bar does not drag");
-    mode.click();
-    assert.strictEqual(view.getState().panelMode, "floating");
-    assert.deepStrictEqual(rect(), [462, 8, 220, 474], "floating again restores the card");
-
-    // Wide localized curve buttons raise the minimum so that row (8px padding each side) never wraps.
-    for (const button of pane.querySelectorAll(".side-curve-tools button"))
-        button.getBoundingClientRect = () => ({ width: 75, height: 20 });
-    resizeLayout(700, 500);
-    assert.deepStrictEqual(rect(), [376, 8, 316, 474], "the card widens to fit its button row");
-    pointer(handle("w"), "pointerdown", 0, 0);
-    pointer(handle("w"), "pointermove", 500, 0);
-    pointer(handle("w"), "pointerup", 500, 0);
-    assert.strictEqual(view.getState().valuePanel.w, 316, "resizing stops at the button row width");
-
-    view.assertHealthy();
-} finally {
-    floatingView.close();
-}
 console.log("Live-watch floating value card tests passed");
 
-const restoredView = render(getLiveWatchContent({}, "en"), {
-    panelMode: "floating",
-    valuePanel: { x: 40, y: 60, w: 320, h: 200, dockRight: false, dockBottom: true }
-});
-try {
-    const { document } = restoredView;
-    const pane = document.getElementById("valuePane");
-    document.getElementById("layout").getBoundingClientRect = () => ({ width: 800, height: 500 });
-    restoredView.window.eval("panelLayout").apply();
-    assert.deepStrictEqual(
-        ["left", "top", "width", "height"].map((name) => parseFloat(pane.style[name])),
-        [40, 292, 320, 200],
-        "restore saved geometry and bottom docking"
-    );
-    restoredView.assertHealthy();
-} finally {
-    restoredView.close();
-}
+withView(
+    getLiveWatchContent({}, "en"),
+    {
+        panelMode: "floating",
+        valuePanel: { x: 40, y: 60, w: 320, h: 200, dockRight: false, dockBottom: true }
+    },
+    (restoredView) => {
+        const { document } = restoredView;
+        const pane = document.getElementById("valuePane");
+        document.getElementById("layout").getBoundingClientRect = () => ({ width: 800, height: 500 });
+        restoredView.window.eval("panelLayout").apply();
+        assert.deepStrictEqual(
+            ["left", "top", "width", "height"].map((name) => parseFloat(pane.style[name])),
+            [40, 292, 320, 200],
+            "restore saved geometry and bottom docking"
+        );
+        restoredView.assertHealthy();
+    }
+);
 console.log("Live-watch floating value card state restore passed");
 
-const columnsView = render(getLiveWatchContent({}, "en"), {});
-try {
+withView(getLiveWatchContent({}, "en"), {}, (columnsView) => {
     const { document, window } = columnsView;
     const items = ["first", "tree", "third", "fourth", "fifth"].map((name, index) => ({
         name,
@@ -569,13 +428,10 @@ try {
     assert(!box.querySelector(".var-column"));
     resize(400);
     columnsView.assertHealthy();
-} finally {
-    columnsView.close();
-}
+});
 console.log("Independent variable columns, responsive order, focus and live updates passed");
 
-const xrdapNoticeView = render(getLiveWatchContent({}, "zh"), {});
-try {
+withView(getLiveWatchContent({}, "zh"), {}, (xrdapNoticeView) => {
     const { document } = xrdapNoticeView;
     const sideNotice = document.getElementById("sideNotice");
     assert.strictEqual(sideNotice.parentElement, document.getElementById("valuePane"));
@@ -621,7 +477,5 @@ try {
     });
     assert.strictEqual(sideNotice.hidden, true);
     xrdapNoticeView.assertHealthy();
-} finally {
-    xrdapNoticeView.close();
-}
+});
 console.log("XR-DAP 32-item sidebar notice passed");

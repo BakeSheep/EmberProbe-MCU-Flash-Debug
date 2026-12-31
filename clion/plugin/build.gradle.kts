@@ -28,7 +28,9 @@ repositories {
 }
 
 kotlin {
-    jvmToolchain(25)
+    // Target the 261 platform minimum. Gradle and the verifier can still run on JDK 25.
+    jvmToolchain(21)
+    compilerOptions.apiVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_3)
     compilerOptions.jvmDefault.set(org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode.NO_COMPATIBILITY)
 }
 
@@ -84,7 +86,12 @@ intellijPlatform {
     }
     buildSearchableOptions = false
     pluginVerification {
-        ides { current() }
+        ides {
+            current()
+            providers.gradleProperty("additionalClionVersions").get().split(',').filter { it.isNotBlank() }.forEach {
+                if (file(it).isDirectory) local(file(it)) else create("CL", it)
+            }
+        }
     }
     pluginConfiguration {
         id = "com.bakesheep.emberprobe"

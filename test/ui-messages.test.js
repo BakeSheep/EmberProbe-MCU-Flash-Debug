@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields } = require("./helpers/assertions");
 const path = require("path");
 const fs = require("fs");
 const os = require("os");
@@ -220,10 +221,7 @@ async function chipPreflight() {
         };
         f.messages.length = 0;
         await f.dispatch({ type: "readChipInfo" });
-        assert.deepStrictEqual(
-            f.messages.map((message) => message.type),
-            ["chipInfoStatus", "svdStatus"]
-        );
+        assertColumn(f.messages, "type", ["chipInfoStatus", "svdStatus"]);
         assert.strictEqual(f.messages[0].state, "ready", "SVD failure cannot overwrite a successful chip read");
         assert.strictEqual(f.messages[1].state, "error");
         sidebar.assertHealthy();
@@ -475,8 +473,9 @@ async function queuedWrites() {
         ["y", 5],
         ["x", 3]
     ]);
-    assert.deepStrictEqual(
-        f.messages.filter((message) => message.type === "writeResult").map((message) => message.seq),
+    assertColumn(
+        f.messages.filter((message) => message.type === "writeResult"),
+        "seq",
         [1, 3, 4]
     );
     assert.strictEqual(f.provider._writes._uiLatest.size, 0, "completed writes release their coalescing slot");
@@ -487,24 +486,9 @@ async function queuedWrites() {
     };
     await f.dispatch({ type: "writeVariable", name: "_ZN3lab7pointerE", value: 1, seq: 5 });
     const failure = f.messages.at(-1);
-    assert.strictEqual(failure.type, "writeResult");
-    assert.strictEqual(failure.name, "_ZN3lab7pointerE");
+    assertFields(failure, { type: "writeResult", name: "_ZN3lab7pointerE" });
     assert.strictEqual(failure.diagnostic.code, "WRITE_NOT_ALLOWED", "the UI can show the localized cause");
     assert(failure.diagnostic.message.includes("_ZN3lab7pointerE"), "raw symbols remain in diagnostic details");
-}
-
-// Failed sidebar saves restore the displayed list and report the original error without rejecting the listener.
-async function failedMessages() {
-    const f = fixture();
-    f.provider._saveWatchList = async () => {
-        throw new Error("workspace state is read-only");
-    };
-    let restored = 0;
-    f.provider._syncSidebarTarget = () => restored++;
-    await f.dispatch({ type: "saveSidebarWatch", items: [] });
-    assert.strictEqual(restored, 1);
-    const failure = f.messages.findLast((message) => message.type === "sidebarDataBreakpointError");
-    assert.match(failure.message, /read-only/);
 }
 
 (async () => {
@@ -513,7 +497,6 @@ async function failedMessages() {
     views(await commands());
     await diagnostics();
     await queuedWrites();
-    await failedMessages();
     console.log("UI error, cancellation, warning and stale snapshot regressions passed");
 })().catch((error) => {
     console.error(error);

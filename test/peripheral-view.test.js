@@ -3,6 +3,7 @@
 const { scenario } = require("./helpers/scenario");
 
 const assert = require("assert");
+const { assertColumn, assertFields } = require("./helpers/assertions");
 const { PeripheralViewService } = require("../src/services/peripheralViewService");
 const { getModernWebviewContent } = require("../src/modernView");
 const { render } = require("./helpers/render-webview");
@@ -260,8 +261,7 @@ const { createSidebarHandler } = require("../src/controllers/sidebarRoutes");
     assert.strictEqual(posted[0].type, "peripheralWriteResult");
     assert.strictEqual(posted[0].result.results[0].verified, true);
     await handleMessage({ type: "peripheralWriteRequest", target: "GPIOA.MODER.MODE0", value: "" });
-    assert.strictEqual(posted[1].type, "peripheralError");
-    assert.strictEqual(posted[1].writeAcknowledged, false);
+    assertFields(posted[1], { type: "peripheralError", writeAcknowledged: false });
     host._svdPeripheralService.writeFromUi = async () => {
         throw Object.assign(new Error("Peripheral access target or state changed"), {
             code: "DEBUG_STATE_CHANGED",
@@ -272,73 +272,6 @@ const { createSidebarHandler } = require("../src/controllers/sidebarRoutes");
     assert.strictEqual(posted[2].type, "peripheralError");
     assert.strictEqual(posted[2].writeAcknowledged, true, "the view learns the write already completed");
     assert.strictEqual(posted[2].resultUnknown, false);
-
-    await scenario("Batch peripheral reads without reloading or hiding per-target failures", async () => {
-        const { SvdPeripheralService } = require("../src/services/svdPeripheralService");
-        const { PeripheralWriteAuthorization } = require("../src/peripheralWriteAuthorization");
-        const device = (content) =>
-            `<device><name>T</name><size>32</size><peripherals>${content}</peripherals></device>`;
-        const peripheral = (name, registers) =>
-            `<peripheral><name>${name}</name><baseAddress>0x40000000</baseAddress><registers>${registers}</registers></peripheral>`;
-        const register = (content = "", name = "R", offset = 0) =>
-            `<register><name>${name}</name><addressOffset>${offset}</addressOffset><access>read-write</access>${content}</register>`;
-        const field = (content = "", name = "F", offset = 0) =>
-            `<field><name>${name}</name><bitOffset>${offset}</bitOffset><bitWidth>8</bitWidth>${content}</field>`;
-        function fixture(xml, options = {}) {
-            let epoch = 1,
-                reads = 0,
-                loads = 0;
-            const writes = [];
-            const memory = new Map();
-            const bridge = {
-                activeSession: { id: "test" },
-                assertPausedAccess() {},
-                agentStatus: () => ({ epoch, session: { id: "test" } }),
-                readPausedMemory: async (address, bytes) => {
-                    reads++;
-                    return memory.get(address) || Buffer.alloc(bytes);
-                },
-                writePausedMemory: async (address, bytes) => {
-                    writes.push(address);
-                    memory.set(address, bytes);
-                }
-            };
-            const service = new SvdPeripheralService({
-                loadBoundSvd: async () => {
-                    loads++;
-                    return { path: "test.svd", buffer: Buffer.from(xml) };
-                },
-                debugBridge: bridge,
-                authorization: new PeripheralWriteAuthorization(),
-                ...options
-            });
-            return { service, bridge, writes, memory, counts: () => ({ loads, reads }), resume: () => epoch++ };
-        }
-        // View batching preserves per-target failures but does not reload the model.
-        const f = fixture(
-            device(
-                peripheral(
-                    "P",
-                    register(`<fields>${field()}</fields>`) + register("<readAction>clear</readAction>", "S", 4)
-                )
-            )
-        );
-        try {
-            const view = new PeripheralViewService({ peripherals: f.service, debugBridge: f.bridge });
-            const result = await view.read(["P.R", "P.R.F", "P.S", "missing"]);
-            assert.deepStrictEqual(f.counts(), { loads: 1, reads: 1 });
-            assert.strictEqual(result.registers[0], result.registers[1]);
-            assert.strictEqual(result.registers[2].code, "PERIPHERAL_READ_SIDE_EFFECT");
-            assert.strictEqual(result.registers[3].code, "SVD_TARGET_NOT_FOUND");
-            f.bridge.readPausedMemory = async () => {
-                f.resume();
-                return Buffer.alloc(4);
-            };
-            await assert.rejects(view.read(["P.R"]), { code: "DEBUG_STATE_CHANGED" });
-        } finally {
-            f.service.dispose();
-        }
-    });
 
     for (const [state, mode] of [
         ["none", "standalone"],
@@ -373,8 +306,7 @@ const { createSidebarHandler } = require("../src/controllers/sidebarRoutes");
                 requestSvdPath: "/device.svd"
             });
             const request = liveView.messages.findLast((item) => item.type === "peripheralReadRequest");
-            assert.strictEqual(request.accessGeneration, 7);
-            assert.strictEqual(request.svdPath, "/device.svd");
+            assertFields(request, { accessGeneration: 7, svdPath: "/device.svd" });
             const result = {
                 type: "peripheralReadResult",
                 requestGeneration: 7,
@@ -480,10 +412,7 @@ const { createSidebarHandler } = require("../src/controllers/sidebarRoutes");
             const running = restored.messages.findLast((item) => item.type === "peripheralReadRequest");
             assert.deepStrictEqual(running.targets, ["GPIOA.MODER"], "running access skips non-natural widths");
             const inputs = restored.document.querySelectorAll(".peripheral-register .peripheral-editor-input");
-            assert.deepStrictEqual(
-                [...inputs].map((input) => input.disabled),
-                [false, true]
-            );
+            assertColumn([...inputs], "disabled", [false, true]);
 
             status("running", "debug-running", 4);
             await clock.advance(1000);

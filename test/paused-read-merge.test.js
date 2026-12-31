@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertColumn, rejectsCode } = require("./helpers/assertions");
 const {
     DebugSessionBridge,
     mergeReadPlan,
@@ -77,10 +78,7 @@ function pausedBridge(ram, options = {}) {
         const samples = await bridge.read([...far, ...near]);
         assert.strictEqual(requests.length, 1 + far.length);
         assert.ok(maxInFlight() > 1 && maxInFlight() <= MAX_PAUSED_PARALLEL_READS);
-        assert.deepStrictEqual(
-            samples.map((sample) => sample.name),
-            ["x", "y", "z", ...far.map((entry) => entry.name)]
-        );
+        assertColumn(samples, "name", ["x", "y", "z", ...far.map((entry) => entry.name)]);
         for (const sample of samples) {
             const source = [...near, ...far].find((entry) => entry.name === sample.name);
             const offset = source.address - BASE;
@@ -117,7 +115,7 @@ function pausedBridge(ram, options = {}) {
         const many = Array.from({ length: 8 }, (_, index) => item(`f${index}`, BASE + 0x1000 * (index + 1)));
         const pending = bridge.read(many);
         bridge.paused = false;
-        await assert.rejects(pending, { code: "DEBUG_STATE_CHANGED" });
+        await rejectsCode(pending, "DEBUG_STATE_CHANGED");
         bridge.dispose();
     }
     console.log("Paused read gap merging and bounded parallel reads passed");

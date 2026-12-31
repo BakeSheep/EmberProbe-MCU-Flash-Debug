@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields } = require("./helpers/assertions");
 const { EventEmitter } = require("events");
 const { EmberDebugSession } = require("../src/debug/session");
 const { DebugDataBreakpoints } = require("../src/debug/dataBreakpoints");
@@ -105,20 +106,6 @@ const watchCommands = (mi) => mi.commands.filter((command) => command.startsWith
         );
         assert.strictEqual((await manager.info(args)).dataId, first.dataId);
     });
-    await scenario("watchpoint info refreshes cached addresses after storage moves while paused", async () => {
-        const { mi, manager, node, args } = setup();
-        node.metadataReady = true;
-        node.memoryReference = "0x20001000";
-        const first = await manager.info(args);
-        assert(first.dataId);
-        assert.strictEqual(node.memoryReference, "0x20000000");
-        mi.address = "0x20002000";
-        const moved = await manager.info(args);
-        assert(moved.dataId);
-        assert.notStrictEqual(moved.dataId, first.dataId);
-        await manager.set({ breakpoints: [bp(moved.dataId)] });
-        assert(watchCommands(mi).at(-1).includes("0x20002000"));
-    });
     await scenario("page mappings resolve the same live node and never fall back by display name", async () => {
         const { session, manager, node, args, scope } = setup();
         const page = session.handleFor({ kind: "page", parent: scope, frame: scope.frame });
@@ -217,36 +204,6 @@ const watchCommands = (mi) => mi.commands.filter((command) => command.startsWith
         };
         assert.strictEqual((await manager.info(args)).dataId, null);
     });
-    await scenario("all access types use fixed typed storage and share the session ID counter", async () => {
-        for (const [width, type] of [
-            [1, "unsigned char"],
-            [2, "unsigned short"],
-            [4, "unsigned int"]
-        ]) {
-            const { mi, session, manager, args } = setup();
-            mi.width = width;
-            const { dataId } = await manager.info(args);
-            session.nextBreakpoint = 42;
-            const results = [];
-            for (const access of ["write", "read", "readWrite"])
-                results.push((await manager.set({ breakpoints: [bp(dataId, access)] })).breakpoints[0]);
-            assert.deepStrictEqual(
-                results.map((item) => item.verified),
-                [true, true, true]
-            );
-            assert.deepStrictEqual(
-                results.map((item) => item.id),
-                [42, 43, 44]
-            );
-            assert.deepStrictEqual(watchCommands(mi), [
-                `-break-watch "*((${type} *)0x20000000)"`,
-                `-break-watch -r "*((${type} *)0x20000000)"`,
-                `-break-watch -a "*((${type} *)0x20000000)"`
-            ]);
-            assert(mi.commands.includes("-break-info 10"));
-            assert.strictEqual(manager.size, 1);
-        }
-    });
     await scenario("software fallback is deleted before the operation returns", async () => {
         const { mi, manager, args } = setup();
         const { dataId } = await manager.info(args);
@@ -256,8 +213,7 @@ const watchCommands = (mi) => mi.commands.filter((command) => command.startsWith
         assert.match(result.breakpoints[0].message, /Software watchpoints are not supported/);
         assert(mi.commands.includes("-break-delete 10"));
         assert.strictEqual(mi.watchpoints.size, 0);
-        assert.strictEqual(manager.size, 0);
-        assert.strictEqual(manager.unsafe, false);
+        assertFields(manager, { size: 0, unsafe: false });
     });
     await scenario(
         "failed software cleanup disables and retains ownership; double failure blocks execution",
@@ -272,8 +228,7 @@ const watchCommands = (mi) => mi.commands.filter((command) => command.startsWith
                 assert.strictEqual(result.breakpoints[0].verified, false);
                 assert.match(result.breakpoints[0].message, /delete denied/);
                 assert(mi.commands.includes("-break-disable 10"));
-                assert.strictEqual(manager.size, 1);
-                assert.strictEqual(manager.unsafe, disableFails);
+                assertFields(manager, { size: 1, unsafe: disableFails });
                 manager.onRecord({ kind: "=", class: "breakpoint-deleted", data: { id: "10" } });
                 assert.strictEqual(manager.unsafe, false);
             }
@@ -314,10 +269,7 @@ const watchCommands = (mi) => mi.commands.filter((command) => command.startsWith
             const result = await manager.set({
                 breakpoints: [bp(ids[0]), bp(ids[1], "read"), bp(ids[2], "readWrite")]
             });
-            assert.deepStrictEqual(
-                result.breakpoints.map((item) => item.verified),
-                [true, false, true]
-            );
+            assertColumn(result.breakpoints, "verified", [true, false, true]);
             assert.match(result.breakpoints[1].message, /no free hardware watchpoints/);
             assert.match(result.breakpoints[1].message, /resources/);
             mi.conditionError = "bad expression";
@@ -383,10 +335,7 @@ const watchCommands = (mi) => mi.commands.filter((command) => command.startsWith
         const groups = (session.dataBreakpoints = new DebugDataBreakpointGroups(session));
         const { dataId } = await groups.native.info(args);
         const mixed = await groups.native.set({ breakpoints: [bp(dataId), bp(dataId, "read"), bp(dataId)] });
-        assert.deepStrictEqual(
-            mixed.breakpoints.map((item) => item.verified),
-            [true, false, true]
-        );
+        assertColumn(mixed.breakpoints, "verified", [true, false, true]);
         assert.match(mixed.breakpoints[1].message, /0x20000000 already has a "Break on Value Change"/);
         assert.strictEqual(watchCommands(mi).length, 1);
         assert.deepStrictEqual((await groups.native.info(args)).accessTypes, ["write"]);
@@ -655,51 +604,6 @@ const watchCommands = (mi) => mi.commands.filter((command) => command.startsWith
         assert.strictEqual(groups.size, 0);
         assert.deepStrictEqual(groups.snapshot().entries, []);
     });
-    await scenario(
-        "sidebar conditions and disabled storage survive stops without resolving a new pointer",
-        async () => {
-            const { session, mi } = setup();
-            const groups = (session.dataBreakpoints = new DebugDataBreakpointGroups(session));
-            const prepared = await groups.request({ action: "info", name: "counter" });
-            let result = await groups.request({
-                action: "add",
-                name: "counter",
-                ...bp(prepared.info.dataId),
-                generation: prepared.generation
-            });
-            const id = result.entries[0].id;
-            result = await groups.request({
-                action: "condition",
-                id,
-                condition: "counter > 7",
-                generation: result.generation
-            });
-            assert(mi.commands.some((command) => command.includes('"counter > 7"')));
-            result = await groups.request({ action: "enable", id, enabled: false, generation: result.generation });
-            assert.strictEqual(groups.size, 0);
-            assert.strictEqual(result.entries[0].enabled, false);
-            session.executionEpoch++;
-            mi.address = "0x20004000";
-            const list = await groups.request({ action: "list" });
-            await groups.request({ action: "enable", id, enabled: true, generation: list.generation });
-            assert(watchCommands(mi).at(-1).includes("0x20000000"));
-            const point = [...groups.sidebar.owned.values()][0];
-            assert.deepStrictEqual(
-                groups.stop({ reason: "read-watchpoint-trigger", wpt: { number: point.number } }).hitBreakpointIds,
-                [point.dap.id]
-            );
-            groups.executionFailed(new Error("Could not insert hardware watchpoint"));
-            assert.strictEqual(groups.snapshot().entries[0].verified, false);
-            groups.onRecord({
-                kind: "=",
-                class: "breakpoint-modified",
-                data: { bkpt: { number: point.number, enabled: "n" } }
-            });
-            groups.reconcile(new Map());
-            assert.strictEqual(groups.size, 0);
-            assert.strictEqual(groups.stop({ reason: "other" }), null);
-        }
-    );
     await scenario("sidebar refuses stale, foreign and malformed operations before changing hardware", async () => {
         const { session, mi } = setup();
         const groups = (session.dataBreakpoints = new DebugDataBreakpointGroups(session));

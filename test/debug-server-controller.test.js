@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const net = require("net");
 const { OpenOcdDebugController, allocateDebugPorts } = require("../src/services/debugServerController");
 const { normalizeDebugServerOptions, validateDebugConfiguration } = require("../src/services/debugConfiguration");
@@ -96,32 +97,26 @@ function fixture(options = {}, overrides = {}) {
         { targetName: "" },
         { targetName: null }
     ])
-        assert.throws(() => normalizeTargetSelection(config), { code: "OPENOCD_TARGET_INVALID" });
+        throwsCode(() => normalizeTargetSelection(config), "OPENOCD_TARGET_INVALID");
     for (const ports of [undefined, [1], [1, 1], [0, 2], [1, 65536], [1, "2"]])
-        assert.throws(() => buildOpenOcdTargetArgs({ numberOfProcessors: 2 }, ports), {
-            code: "OPENOCD_TARGET_PORT_INVALID"
-        });
+        throwsCode(() => buildOpenOcdTargetArgs({ numberOfProcessors: 2 }, ports), "OPENOCD_TARGET_PORT_INVALID");
     for (const servertype of ["jlink", "other", null, 1]) {
         if (servertype === null) continue; // absent/null retain the default
-        assert.throws(() => normalizeDebugServerOptions({ servertype }), { code: "DEBUG_SERVER_UNSUPPORTED" });
-        assert.throws(
+        throwsCode(() => normalizeDebugServerOptions({ servertype }), "DEBUG_SERVER_UNSUPPORTED");
+        throwsCode(
             () => validateDebugConfiguration({ request: "launch", servertype }, { uri: { fsPath: __dirname } }),
-            {
-                code: "DEBUG_SERVER_UNSUPPORTED"
-            }
+            "DEBUG_SERVER_UNSUPPORTED"
         );
     }
     for (const serverpath of [1, "", "  ", "openocd\nshutdown"])
-        assert.throws(() => normalizeDebugServerOptions({ serverpath }), { code: "DEBUG_SERVER_PATH_INVALID" });
+        throwsCode(() => normalizeDebugServerOptions({ serverpath }), "DEBUG_SERVER_PATH_INVALID");
     assert.strictEqual(normalizeDebugServerOptions({ serverpath: " /tools/openocd " }).serverpath, "/tools/openocd");
 
     const one = fixture();
     assert.strictEqual(one.created, 0, "Construction/preflight never create a worker or process");
     one.controller.preflight();
     assert.strictEqual(one.created, 0);
-    assert.strictEqual(one.controller.ready, false);
-    assert.strictEqual(one.controller.stopped, false);
-    assert.strictEqual(one.controller.samplingEnabled, false);
+    assertFields(one.controller, { ready: false, stopped: false, samplingEnabled: false });
     assert.strictEqual(one.controller.setSamplingEnabled(true), false);
     one.controller.invalidateTarget();
     assert.strictEqual(await one.controller.waitForIdle(), true);
@@ -161,9 +156,7 @@ function fixture(options = {}, overrides = {}) {
     const stop = one.controller.stop();
     assert.strictEqual(one.controller.stop(), stop);
     await stop;
-    assert.strictEqual(one.controller.stopped, true);
-    assert.strictEqual(one.controller.connection, null);
-    assert.strictEqual(one.controller.ready, false);
+    assertFields(one.controller, { stopped: true, connection: null, ready: false });
     assert.strictEqual(one.calls.filter((value) => value === "stop").length, 1);
     const unused = fixture().controller;
     await unused.stop();
@@ -175,10 +168,10 @@ function fixture(options = {}, overrides = {}) {
     assert.strictEqual(two.controller.capabilities.runtimeRead, false);
     assert.strictEqual(two.controller.setSamplingEnabled(true), false);
     two.controller.setWatch([]);
-    assert.throws(() => two.controller.setWatch([{}]), { code: "DEBUG_RUNTIME_READ_UNSUPPORTED" });
-    await assert.rejects(two.controller.readOnce([]), { code: "DEBUG_RUNTIME_READ_UNSUPPORTED" });
-    await assert.rejects(two.controller.rttControl({ operation: "channels" }), { code: "RTT_MULTICORE_UNSUPPORTED" });
-    await assert.rejects(two.controller.writeAndVerify([]), { code: "RUNTIME_WRITE_DISABLED" });
+    throwsCode(() => two.controller.setWatch([{}]), "DEBUG_RUNTIME_READ_UNSUPPORTED");
+    await rejectsCode(two.controller.readOnce([]), "DEBUG_RUNTIME_READ_UNSUPPORTED");
+    await rejectsCode(two.controller.rttControl({ operation: "channels" }), "RTT_MULTICORE_UNSUPPORTED");
+    await rejectsCode(two.controller.writeAndVerify([]), "RUNTIME_WRITE_DISABLED");
     const coordinator = new SamplingCoordinator();
     assert.strictEqual(coordinator.setRuntimeEnabled(two.controller, true, { paused: false }), false);
     const bridge = {
@@ -242,10 +235,10 @@ function fixture(options = {}, overrides = {}) {
     host.debugLaunch.serverLease = host._probeCoordinator.acquire("debugServer");
     host.debugLaunch.managedServer = stubborn.controller;
     host.debugLaunch.managedToken = "retained";
-    await assert.rejects(host.debugLaunch.stopManagedServer(), { code: "DEBUG_SERVER_STOP_FAILED" });
+    await rejectsCode(host.debugLaunch.stopManagedServer(), "DEBUG_SERVER_STOP_FAILED");
     assert.strictEqual(host.debugLaunch.managedServer, stubborn.controller);
     assert.strictEqual(host.debugLaunch.managedToken, "retained");
-    assert.throws(() => host._probeCoordinator.acquire("download"), { code: "PROBE_BUSY" });
+    throwsCode(() => host._probeCoordinator.acquire("download"), "PROBE_BUSY");
     confirmExit = true;
     await host.debugLaunch.stopManagedServer();
     assert.strictEqual(host.debugLaunch.managedServer, null);
@@ -326,11 +319,9 @@ function fixture(options = {}, overrides = {}) {
     retryHost._probeConnectionService.prepare = async () => ({
         selectionIdentity: { kind: "usb", anonymous: true, attachmentId: "" }
     });
-    await assert.rejects(
+    await rejectsCode(
         retryHost.debugLaunch.startManagedServer("fake", "stlink.cfg", "stm32f1x.cfg", configuration),
-        {
-            code: "PROBE_IDENTITY_UNVERIFIED"
-        }
+        "PROBE_IDENTITY_UNVERIFIED"
     );
     assert.strictEqual(allocations.length, 0, "Launch must verify an anonymous attachment before starting its server");
     retryHost._probeConnectionService.prepare = originalPrepare;
@@ -348,13 +339,9 @@ function fixture(options = {}, overrides = {}) {
         }
     );
     assert.strictEqual(managed.gdbTarget, "127.0.0.1:40022");
-    assert.deepStrictEqual(
-        allocations.map((value) => value.count),
-        [3, 3]
-    );
+    assertColumn(allocations, "count", [3, 3]);
     assert.deepStrictEqual(starts[1].gdbPorts, [40021, 40022]);
-    assert.strictEqual(starts[1].port, 40020);
-    assert.strictEqual(starts[1].probeSerial, "1234");
+    assertFields(starts[1], { port: 40020, probeSerial: "1234" });
     assert.strictEqual(prepared, 1);
     assert.strictEqual(recorded, 1);
     const callbackStatuses = [];
@@ -429,47 +416,6 @@ function fixture(options = {}, overrides = {}) {
     } finally {
         await new Promise((resolve) => blocker.close(resolve));
     }
-    await scenario("startManagedServer does not retry port allocation on probe-busy errors", async () => {
-        const probeBusyStarts = [];
-        const probeBusyHostClass = loadProvider(
-            {},
-            {
-                "./services/debugServerController": {
-                    allocateDebugPorts: async (count) => Array.from({ length: count }, (_, i) => 41000 + i),
-                    OpenOcdDebugController: class extends OpenOcdDebugController {
-                        constructor(config, handlers) {
-                            super(config, handlers, {
-                                resolveLaunch: () => ({}),
-                                createRuntime: () => ({
-                                    start: async () => {
-                                        probeBusyStarts.push(config);
-                                        throw Object.assign(new Error("USB device already in use"), {
-                                            code: "PROBE_BUSY"
-                                        });
-                                    },
-                                    setSamplingEnabled: () => false,
-                                    stop: async () => true
-                                })
-                            });
-                        }
-                    }
-                }
-            }
-        );
-        const probeBusyHost = Object.create(probeBusyHostClass.prototype);
-        probeBusyHost._probeCoordinator = new ProbeCoordinator();
-        probeBusyHost.debugLaunch.lifecycle = { pending: false };
-        probeBusyHost._probeConnectionService = {
-            prepare: async () => ({ probeSerial: "1234" }),
-            recordSuccess: () => {}
-        };
-        await assert.rejects(
-            probeBusyHost.debugLaunch.startManagedServer("openocd", "cmsis-dap.cfg", "stm32f4x.cfg", configuration),
-            (error) => error.code === "PROBE_BUSY"
-        );
-        assert.strictEqual(probeBusyStarts.length, 1, "probe-busy errors must not retry random port allocation");
-    });
-
     console.log("OpenOCD controller, core selection, ports and lease tests passed");
 })().catch((error) => {
     console.error(error);

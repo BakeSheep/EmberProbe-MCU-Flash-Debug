@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("assert");
+const { assertFields } = require("./helpers/assertions");
 const {
     readFaultInfo,
     decodeFaultRegisters,
@@ -12,11 +13,7 @@ const {
 // Register addresses (SCB, ARMv7-M Architecture Reference Manual)
 assert.strictEqual(FAULT_REGS.icsr, 0xe000ed04);
 assert.strictEqual(FAULT_REGS.shcsr, 0xe000ed24);
-assert.strictEqual(FAULT_REGS.cfsr, 0xe000ed28);
-assert.strictEqual(FAULT_REGS.hfsr, 0xe000ed2c);
-assert.strictEqual(FAULT_REGS.dfsr, 0xe000ed30);
-assert.strictEqual(FAULT_REGS.mmfar, 0xe000ed34);
-assert.strictEqual(FAULT_REGS.bfar, 0xe000ed38);
+assertFields(FAULT_REGS, { cfsr: 0xe000ed28, hfsr: 0xe000ed2c, dfsr: 0xe000ed30, mmfar: 0xe000ed34, bfar: 0xe000ed38 });
 assert.ok(CFSR_BITS.length >= 15 && HFSR_BITS.length === 3);
 
 // Scenario 1: precise bus fault escalated to HardFault (PRECISERR + BFARVALID + FORCED)
@@ -26,14 +23,12 @@ const busFault = decodeFaultRegisters({
     bfar: 0x60000000,
     icsr: 3
 });
-assert.strictEqual(busFault.faultDetected, true);
-assert.strictEqual(busFault.bfarValid, true);
+assertFields(busFault, { faultDetected: true, bfarValid: true });
 const precise = busFault.faults.find((f) => f.flag === "PRECISERR");
 assert.ok(precise, "PRECISERR must be decoded");
 assert.strictEqual(precise.faultAddress, "0x60000000", "BFAR provides the fault address");
 assert.ok(busFault.faults.some((f) => f.flag === "FORCED" && f.register === "HFSR"));
-assert.strictEqual(busFault.exception.name, "HardFault");
-assert.strictEqual(busFault.exception.number, 3);
+assertFields(busFault.exception, { name: "HardFault", number: 3 });
 
 // Scenario 2: MPU data access violation (DACCVIOL + MMARVALID)
 const memFault = decodeFaultRegisters({
@@ -42,8 +37,7 @@ const memFault = decodeFaultRegisters({
     mmfar: 0x10,
     icsr: 4
 });
-assert.strictEqual(memFault.faultDetected, true);
-assert.strictEqual(memFault.mmfarValid, true);
+assertFields(memFault, { faultDetected: true, mmfarValid: true });
 const daccviol = memFault.faults.find((f) => f.flag === "DACCVIOL");
 assert.strictEqual(daccviol.faultAddress, "0x00000010", "MMFAR provides the fault address");
 assert.strictEqual(memFault.exception.name, "MemManage");
@@ -61,8 +55,7 @@ assert.strictEqual(clean.exception.name, "Thread");
 
 // Scenario 5: missing registers (not read)
 const missing = decodeFaultRegisters({});
-assert.strictEqual(missing.faultDetected, false);
-assert.strictEqual(missing.exception, null);
+assertFields(missing, { faultDetected: false, exception: null });
 assert.strictEqual(decodeFaultRegisters(null).faultDetected, false);
 
 // Scenario 6: external interrupt number decoding
@@ -128,10 +121,7 @@ assert.strictEqual(decodeExecutionContext(null), null);
             assert.strictEqual(info.pc, "0x080034AC");
             assert.strictEqual(info.sp, "0x2000FF00");
             assert.strictEqual(info.lr, "0x08003401");
-            assert.strictEqual(info.xpsr, "0x61000057");
-            assert.strictEqual(info.primask, "0x00");
-            assert.strictEqual(info.basepri, "0x50");
-            assert.strictEqual(info.handler, "0x08000C41");
+            assertFields(info, { xpsr: "0x61000057", primask: "0x00", basepri: "0x50", handler: "0x08000C41" });
             assert.deepStrictEqual(info.pcSamples, ["0x080034AE", "0x080034AC"]);
             assert.ok(info.values.cfsr !== undefined, "fault registers must still be captured");
         } finally {

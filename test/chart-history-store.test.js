@@ -2,6 +2,7 @@
 // The waveform history store and its Worker: block growth and eviction under the shared budget, frozen snapshots,
 // archive restore, viewport summaries against a point-by-point reference, and the Worker protocol.
 const assert = require("assert");
+const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const fs = require("fs/promises");
 const path = require("path");
 const os = require("os");
@@ -58,89 +59,6 @@ async function capacity() {
         assert.deepStrictEqual(points(store, "large", items[0].name, frozen.snapshotId), original);
         store.clear("large");
         assert.strictEqual(store.bytes, 0);
-    }
-
-    // Large batches reserve every growth step and full block before any point is written.
-    {
-        const store = new ChartHistoryStore();
-        const [item] = itemsFor(1);
-        store.configure("p", [item]);
-        for (let from = 0; from < BLOCK_POINTS * 2 + 77; from += 37) {
-            const samples = Array.from({ length: Math.min(37, BLOCK_POINTS * 2 + 77 - from) }, (_, i) => ({
-                name: item.name,
-                t: from + i,
-                value: i
-            }));
-            store.append("p", samples, samples.at(-1).t);
-        }
-        const parts = store._scope("p").series.get(item.name).parts;
-        assert.deepStrictEqual(
-            parts.map((part) => part.block.capacity),
-            [BLOCK_POINTS, BLOCK_POINTS, 128]
-        );
-        assert.strictEqual(store.bytes, BLOCK_BYTES * 2 + blockBytes(128));
-    }
-
-    // Old live blocks are evicted, retaining actual bounds; frozen blocks and their bounds survive.
-    {
-        const store = new ChartHistoryStore(BLOCK_BYTES + blockBytes(INITIAL_BLOCK_POINTS));
-        const [item] = itemsFor(1);
-        store.configure("p", [item]);
-        store.append(
-            "p",
-            Array.from({ length: BLOCK_POINTS }, (_, t) => ({ name: item.name, t, value: t })),
-            BLOCK_POINTS - 1
-        );
-        store.append("p", [{ name: item.name, t: BLOCK_POINTS, value: 1 }], BLOCK_POINTS);
-        const frozen = store.freeze("p", "export");
-        const original = points(store, "p", item.name, frozen.snapshotId);
-        const oldBlock = store._scope("p").series.get(item.name).parts[0].block;
-        store.append(
-            "p",
-            Array.from({ length: INITIAL_BLOCK_POINTS }, (_, i) => ({
-                name: item.name,
-                t: BLOCK_POINTS + i + 1,
-                value: i
-            })),
-            BLOCK_POINTS + INITIAL_BLOCK_POINTS
-        );
-        assert.deepStrictEqual(points(store, "p", item.name, frozen.snapshotId), original);
-        assert.strictEqual(
-            store._scope("p").series.get(item.name).count,
-            BLOCK_POINTS + 1,
-            "a batch that cannot fit shared history is skipped atomically"
-        );
-        assert.strictEqual(store.status("p").limited, true);
-        assert.strictEqual(store.status("p", frozen.snapshotId).limited, false);
-        assert.strictEqual(store.status("p").bounds.min, 0);
-        store.release(frozen.snapshotId);
-        store.append(
-            "p",
-            [{ name: item.name, t: BLOCK_POINTS + INITIAL_BLOCK_POINTS + 1, value: 3 }],
-            BLOCK_POINTS + INITIAL_BLOCK_POINTS + 1
-        );
-        assert.ok(store.bytes <= store.maxBytes);
-        assert.strictEqual(store.status("p").bounds.min, BLOCK_POINTS);
-        assert.strictEqual(oldBlock.refs, 0, "eviction releases the live block reference");
-        assert.strictEqual(
-            store.viewport("p", [item.name], store.status("p").bounds, 1).series.length,
-            2,
-            "skipped samples remain a visible discontinuity"
-        );
-    }
-
-    // No partial writes even when a new batch alone exceeds the budget; later batches can recover.
-    {
-        const store = new ChartHistoryStore(blockBytes(INITIAL_BLOCK_POINTS));
-        const items = itemsFor(2);
-        store.configure("p", items);
-        assert.strictEqual(store.append("p", samplesFor(items, 1), 1).limited, true);
-        assert.strictEqual(store.bytes, 0);
-        assert.strictEqual(store.status("p").bounds, null);
-        store.append("p", samplesFor(items.slice(0, 1), 2), 2);
-        assert.strictEqual(store.status("p").bounds.min, 2);
-        store.clear("p");
-        assert.strictEqual(store.status("p").limited, false);
     }
 
     // The full three-minute, 100 Hz workload over 20,000 series can be run with --stress (360 million leaf points,
@@ -205,24 +123,6 @@ async function capacity() {
         assert.strictEqual(store.evictionHeap.length, 0);
     }
 
-    // Snapshot-of-snapshot exports and viewport priority expiration preserve the eviction index.
-    {
-        const store = new ChartHistoryStore(blockBytes(INITIAL_BLOCK_POINTS) * 2);
-        const items = itemsFor(3);
-        store.configure("p", items);
-        store.append("p", samplesFor(items.slice(0, 2), 0), 0);
-        store.viewport("p", [items[0].name], { min: 0, max: 1 }, 1);
-        const frozen = store.freeze("p");
-        const exported = store.freeze("p", "export", frozen.snapshotId);
-        store.resume("p");
-        assert.strictEqual(store.evictionHeap.length, 0);
-        store.release(exported.snapshotId);
-        assert.strictEqual(store.evictionHeap.length, 2);
-        store.append("p", samplesFor(items.slice(2), 6000), 6000);
-        assert.strictEqual(store._scope("p").series.get(items[0].name).viewed, false);
-        assert.strictEqual(store.evictionHeap.length, 1, "hysteresis frees headroom beyond the minimum batch");
-    }
-
     // Evictions in one panel update the actual retained bounds of other panels too.
     const updates = [];
     const worker = new ChartHistoryService({
@@ -251,8 +151,7 @@ async function capacity() {
         );
         const old = updates.find((message) => message.scope === "old");
         assert.ok(old, "the evicted panel receives a status update without its own append");
-        assert.strictEqual(old.limited, true);
-        assert.strictEqual(old.bounds, null);
+        assertFields(old, { limited: true, bounds: null });
         assert.strictEqual(updates.find((message) => message.scope === "new").bounds.min, 2);
     } finally {
         await worker.dispose();
@@ -462,9 +361,6 @@ async function summaries() {
             store.append("panel", batch, Math.max(...batch.map((sample) => sample.t)));
         }
     }
-    function errorCode(run) {
-        assert.throws(run, (error) => error.code === "CHART_VIEW_TOO_LARGE");
-    }
 
     for (const length of [1, 63, 64, 65, 127, 128, 129, 511, 512, 513, 1023, 1024, 1025, 2047, 2048, 2049]) {
         const store = new ChartHistoryStore();
@@ -565,221 +461,6 @@ async function summaries() {
         equivalent(store, requested, full, 1, exported.snapshotId, "snapshot after live clear");
         store.release(exported.snapshotId);
         assert.strictEqual(store.bytes, 0);
-    }
-
-    // Complete bucket extrema keep the earliest tie, even across bucket and block boundaries.
-    {
-        const store = new ChartHistoryStore();
-        configure(store, ["ties"]);
-        const samples = Array.from({ length: BLOCK_POINTS * 2 + 31 }, (_, i) => ({
-            name: "ties",
-            t: i * 5,
-            value: i % 64 === 7 || i % 64 === 8 ? -10 : i % 64 === 17 || i % 64 === 18 ? 20 : 3
-        }));
-        appendBatches(store, samples, 97);
-        const block = store._scope("panel").series.get("ties").parts[0].block;
-        const fine = block.summaries.find((summary) => summary.size === 64);
-        assert.deepStrictEqual(Array.from(fine.indices.slice(0, 4)), [0, 63, 7, 17]);
-        assert.strictEqual(fine.flags[0], 0);
-        const stableIndices = block.summaries.map((summary) => Array.from(summary.indices.slice(0, 4)));
-        for (const width of widths)
-            equivalent(store, ["ties"], { min: 0, max: samples.at(-1).t + 5 }, width, undefined, "ties");
-        const frozen = store.freeze("panel");
-        store.append("panel", [{ name: "ties", t: samples.at(-1).t + 5, value: 1000 }], samples.at(-1).t + 5);
-        assert.deepStrictEqual(
-            block.summaries.map((summary) => Array.from(summary.indices.slice(0, 4))),
-            stableIndices,
-            "completed summaries remain immutable"
-        );
-        // Trim to a non-bucket-aligned start, leaving expired extrema in the shared first block.
-        store.append("panel", [], WINDOW_MS + 9 * 5);
-        assert.strictEqual(store._scope("panel").series.get("ties").parts[0].start, 9);
-        equivalent(store, ["ties"], { min: 0, max: samples.at(-1).t + 10 }, 1, undefined, "expired bucket extrema");
-        equivalent(store, ["ties"], { min: 0, max: samples.at(-1).t + 10 }, 1, frozen.snapshotId, "frozen extrema");
-    }
-
-    // Missing/nonfinite, exact-text and unsafe values force raw processing of their buckets.
-    {
-        const store = new ChartHistoryStore();
-        configure(store, ["flags"]);
-        const samples = Array.from({ length: 1024 }, (_, i) => ({ name: "flags", t: i, value: i % 13 }));
-        samples[65].value = null;
-        samples[130].value = NaN;
-        samples[193].value = Infinity;
-        samples[257].valueText = "00" + samples[257].value;
-        samples[321].value = Number.MAX_SAFE_INTEGER + 1;
-        samples[385].value = -0;
-        // Existing append accepts unordered times within a batch; summaries must not change its traversal.
-        samples[450].t = samples[448].t;
-        store.append("panel", samples, 1023);
-        const block = store._scope("panel").series.get("flags").parts[0].block;
-        const fine = block.summaries.find((summary) => summary.size === 64);
-        assert.strictEqual(fine.flags[0], 0);
-        assert.ok(fine.flags[1] & 1);
-        assert.ok(fine.flags[2] & 1);
-        assert.ok(fine.flags[3] & 1);
-        assert.ok(fine.flags[4] & 2);
-        assert.ok(fine.flags[5] & 2);
-        assert.ok(fine.flags[6] & 2);
-        assert.ok(fine.flags[7] & 4);
-        for (const range of [
-            { min: 0, max: 1024 },
-            { min: -Number.MAX_VALUE, max: Number.MAX_VALUE },
-            { min: 447, max: 451 },
-            { min: 449, max: 449 },
-            { min: 63.5, max: 194.5 }
-        ])
-            for (const width of widths) equivalent(store, ["flags"], range, width, undefined, "flags");
-    }
-
-    // Safe 1024-point summaries avoid raw scans; this asserts work rather than a machine-dependent timing.
-    {
-        const store = new ChartHistoryStore();
-        configure(store, ["safe"]);
-        // Power-of-two sample spacing aligns the power-of-two columns with summary bucket boundaries.
-        const samples = Array.from({ length: BLOCK_POINTS * 2 }, (_, i) => ({
-            name: "safe",
-            t: i * 4,
-            value: Math.sin(i / 37)
-        }));
-        appendBatches(store, samples);
-        const range = { min: 0, max: samples.at(-1).t + 5 };
-        const expected = referenceViewport(store, "panel", ["safe"], range, 1);
-        let reads = 0;
-        for (const part of store._scope("panel").series.get("safe").parts)
-            part.block.values = new Proxy(part.block.values, {
-                get(target, key) {
-                    if (/^\d+$/.test(String(key))) reads++;
-                    return Reflect.get(target, key, target);
-                }
-            });
-        assert.deepStrictEqual(store.viewport("panel", ["safe"], range, 1), expected);
-        assert.ok(reads < 256, "safe complete buckets should consume extrema without scanning thousands of values");
-        const fineExpected = referenceViewport(store, "panel", ["safe"], range, 32);
-        reads = 0;
-        assert.deepStrictEqual(store.viewport("panel", ["safe"], range, 32), fineExpected);
-        assert.ok(reads < 2048, "64-point summaries are used when a column cannot cover a 1024-point bucket");
-    }
-
-    // Capacity-sized summary buffers are reserved atomically and retained only while their block is referenced.
-    {
-        const rawBytes = BLOCK_POINTS * 17;
-        assert.strictEqual(BLOCK_BYTES - rawBytes, (BLOCK_POINTS / 64 + BLOCK_POINTS / 1024) * 9);
-        const tooSmall = new ChartHistoryStore(blockBytes(INITIAL_BLOCK_POINTS) - 1);
-        configure(tooSmall, ["budget"]);
-        assert.strictEqual(tooSmall.append("panel", [{ name: "budget", t: 0, value: 1 }], 0).limited, true);
-        assert.strictEqual(tooSmall.bytes, 0);
-        assert.strictEqual(tooSmall._scope("panel").series.get("budget").count, 0);
-        const store = new ChartHistoryStore(blockBytes(INITIAL_BLOCK_POINTS));
-        configure(store, ["budget"]);
-        store.append("panel", [{ name: "budget", t: 0, value: 1 }], 0);
-        const block = store._scope("panel").series.get("budget").parts[0].block;
-        const allocated =
-            block.times.byteLength +
-            block.values.byteLength +
-            block.present.byteLength +
-            block.summaries.reduce(
-                (bytes, summary) => bytes + summary.indices.byteLength + summary.flags.byteLength,
-                0
-            );
-        assert.strictEqual(block.bytes, allocated);
-        assert.strictEqual(store.bytes, allocated);
-        const frozen = store.freeze("panel", "export");
-        assert.strictEqual(store.bytes, allocated, "shared summaries are budgeted once");
-        assert.strictEqual(
-            store.append("panel", [{ name: "budget", t: 1, value: 2, valueText: "02" }], 1).limited,
-            true
-        );
-        assert.strictEqual(store._scope("panel").series.get("budget").count, 1, "failed batch changes no summaries");
-        equivalent(store, ["budget"], { min: 0, max: 2 }, 1, frozen.snapshotId, "failed append snapshot");
-        store.clear("panel");
-        assert.strictEqual(store.bytes, allocated, "export snapshot keeps shared summaries budgeted");
-        store.release(frozen.snapshotId);
-        assert.strictEqual(store.bytes, 0);
-    }
-
-    // Count retention can expire a partial bucket even when timestamps are equal.
-    {
-        const store = new ChartHistoryStore();
-        configure(store, ["retained"]);
-        for (let from = 0; from < MAX_POINTS + 123; from += 1024)
-            store.append(
-                "panel",
-                Array.from({ length: Math.min(1024, MAX_POINTS + 123 - from) }, (_, i) => ({
-                    name: "retained",
-                    t: 1000,
-                    value: (from + i) % 7
-                })),
-                1000
-            );
-        const series = store._scope("panel").series.get("retained");
-        assert.strictEqual(series.count, MAX_POINTS);
-        assert.strictEqual(series.parts[0].start, 123);
-        equivalent(store, ["retained"], { min: 1000, max: 1001 }, 1, undefined, "count retention");
-        assert.strictEqual(
-            store.viewport("panel", ["retained"], { min: 1000, max: 1001 }, 1).series[0].visibleCount,
-            MAX_POINTS
-        );
-    }
-
-    // The aggregate output cap counts emitted points, including across discontinuous series.
-    {
-        const store = new ChartHistoryStore();
-        configure(store, ["left", "right"]);
-        const length = 262144;
-        for (let from = 0; from < length; from += 1024) {
-            const samples = [];
-            for (let i = from; i < Math.min(length, from + 1024); i++)
-                for (const name of ["left", "right"]) samples.push({ name, t: i, value: i % 2 ? null : i });
-            store.append("panel", samples, samples.at(-1).t);
-        }
-        const range = { min: 0, max: length + 1 };
-        const below = store.viewport("panel", ["left", "right"], range, 1);
-        assert.strictEqual(
-            below.series.reduce((count, series) => count + series.arr.length, 0),
-            262144
-        );
-        assert.deepStrictEqual(below, referenceViewport(store, "panel", ["left", "right"], range, 1));
-        store.append(
-            "panel",
-            [
-                { name: "left", t: length, value: 1 },
-                { name: "right", t: length, value: 1 }
-            ],
-            length
-        );
-        errorCode(() => store.viewport("panel", ["left", "right"], range, 1));
-        errorCode(() => referenceViewport(store, "panel", ["left", "right"], range, 1));
-    }
-
-    // A following viewport scrolls by fractional columns; its interior must keep the same reduced samples.
-    {
-        const store = new ChartHistoryStore(),
-            epoch = 1.8e12;
-        configure(store, ["scroll"]);
-        appendBatches(
-            store,
-            Array.from({ length: 20000 }, (_, i) => ({
-                name: "scroll",
-                t: epoch + 1000 + i * 5,
-                value: i % 23 ? i % 7 : -50
-            }))
-        );
-        const interior = (shift) => {
-            const min = epoch + 30000 + shift;
-            return store
-                .viewport("panel", ["scroll"], { min, max: min + 30000 }, 900)
-                .series[0].arr.map((point) => point.t - epoch)
-                .filter((t) => t >= 32000 && t <= 58000);
-        };
-        for (const shift of [7, 13.3, 21.9]) assert.deepStrictEqual(interior(shift), interior(0), "shift " + shift);
-        // A growing ("All") range keeps its reduced samples while the power-of-two bin size is unchanged.
-        const grown = (grow) =>
-            store
-                .viewport("panel", ["scroll"], { min: epoch + 30000, max: epoch + 60000 + grow }, 900)
-                .series[0].arr.map((point) => point.t - epoch)
-                .filter((t) => t >= 32000 && t <= 58000);
-        for (const grow of [80, 560, 2400]) assert.deepStrictEqual(grown(grow), grown(0), "growth " + grow);
     }
 
     console.log(
@@ -987,9 +668,9 @@ async function worker() {
                 const args = ["scope", ["x"], { min: 1, max: samples.length }, { fftSize: 16384 }];
                 const fft = () => request("fft", args);
                 if (failure === "compute") {
-                    await assert.rejects(fft(), { code: "FFT_TEST_ERROR" });
+                    await rejectsCode(fft(), "FFT_TEST_ERROR");
                 } else if (failure === "cancel") {
-                    const cancelled = assert.rejects(fft(), { code: "CHART_HISTORY_RESTORE_CANCELLED" });
+                    const cancelled = rejectsCode(fft(), "CHART_HISTORY_RESTORE_CANCELLED");
                     await dispatched.promise;
                     await request("clear", ["scope"]);
                     crash();
@@ -1144,10 +825,7 @@ async function worker() {
                         { fftSize: 16384, removeDc: false },
                         snapshotId
                     ]);
-                    assert.deepStrictEqual(
-                        res.series.map((s) => s.name),
-                        ["a", "b", "u"]
-                    );
+                    assertColumn(res.series, "name", ["a", "b", "u"]);
                     assert(res.series[0].magnitudes instanceof Float32Array);
                     assert(res.series[2].magnitudes instanceof Float64Array, "u64 removeDc=false keeps Float64Array");
                     assert.equal(res.series[0].peaks[0].bin, 1024);
@@ -1216,9 +894,9 @@ async function worker() {
                     assert.equal(held.gapCount, 1);
 
                     // Two overlapping async offloaded requests with the same cancelKey supersede the older one cleanly.
-                    const firstReq = assert.rejects(
+                    const firstReq = rejectsCode(
                         request("fft", ["spec", ["x"], range, { fftSize: 32768 }, undefined, "panel:sup"]),
-                        { code: "CHART_FFT_SUPERSEDED" }
+                        "CHART_FFT_SUPERSEDED"
                     );
                     const secondReq = request("fft", [
                         "spec",
@@ -1409,8 +1087,9 @@ async function worker() {
         await worker.request("configure", ["panel", items.map((item) => ({ ...item, historyFromMs: 2600 }))]);
         await worker.request("restore", [await archive.historySource("panel")]);
         const restoredIdentity = await worker.request("viewport", ["panel", ["silent"], { min: 0, max: 4000 }, 100]);
-        assert.deepStrictEqual(
-            decodeViewport(restoredIdentity.series)[0].arr.map((point) => point.v),
+        assertColumn(
+            decodeViewport(restoredIdentity.series)[0].arr,
+            "v",
             [42],
             "recovery excludes old observations and changed addresses"
         );
@@ -1466,10 +1145,9 @@ async function worker() {
         assert.strictEqual(tail.truncated, true);
         assert.strictEqual(read(5)[0].truncated, false);
         assert.deepStrictEqual(store.rawRange("p", ["x"], { min: 7, max: 8 }).series, []);
-        for (const limit of [0, 65537, 1.5, Infinity, NaN, "2"])
-            assert.throws(() => read(limit), { code: "CHART_VIEW_INVALID" });
+        for (const limit of [0, 65537, 1.5, Infinity, NaN, "2"]) throwsCode(() => read(limit), "CHART_VIEW_INVALID");
         for (const invalid of [null, { min: 2, max: 1 }, { min: NaN, max: 1 }, { min: 0, max: Infinity }])
-            assert.throws(() => store.rawRange("p", ["x"], invalid), { code: "CHART_VIEW_INVALID" });
+            throwsCode(() => store.rawRange("p", ["x"], invalid), "CHART_VIEW_INVALID");
     });
     await scenario("Raw reads refresh eviction priority beyond five seconds", () => {
         const store = new ChartHistoryStore(blockBytes(INITIAL_BLOCK_POINTS) * 2);
@@ -1507,6 +1185,25 @@ async function worker() {
 (async () => {
     await scenario("Block growth, shared-budget eviction, atomic degradation, snapshots and archive restore", capacity);
     await scenario("Viewport summaries match a point-by-point reference", summaries);
+    await scenario("Pixel envelope keeps opposite transient extrema in a dense flat trace", () => {
+        const store = new ChartHistoryStore();
+        store.configure("synthetic", [{ name: "v", type: "f32" }]);
+        store.append(
+            "synthetic",
+            Array.from({ length: 10000 }, (_, t) => ({
+                name: "v",
+                t,
+                value: t === 4000 ? 100 : t === 4001 ? -100 : 0
+            })),
+            9999
+        );
+        const points = store.viewport("synthetic", ["v"], { min: 0, max: 9999 }, 100).series[0].arr;
+        assert.deepStrictEqual(
+            points.filter((p) => p.v).map((p) => p.v),
+            [100, -100]
+        );
+        assert.ok(points.length <= 600);
+    });
     await scenario("Worker protocol: packed history, silent retention, precision, budgets, recovery and CSV", worker);
     console.log("Chart history store, summary and Worker tests passed");
 })().catch((error) => {

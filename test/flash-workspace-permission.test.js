@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert");
+const { assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const { scenario } = require("./helpers/scenario");
 const fs = require("fs/promises");
 const path = require("path");
@@ -51,12 +52,11 @@ const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
             const other = { ...first, backendId: "radio-two" };
             const permissions = new FlashAuthorization({ storage: state });
             const ticket = permissions.authorize(first);
-            assert.throws(() => permissions.authorize(other, ticket.confirmationId), {
-                code: "FLASH_CONFIRMATION_INVALID"
-            });
-            assert.throws(() => permissions.authorize({ ...first, backend: other.backendId }), {
-                code: "FLASH_CONFIRMATION_INVALID"
-            });
+            throwsCode(() => permissions.authorize(other, ticket.confirmationId), "FLASH_CONFIRMATION_INVALID");
+            throwsCode(
+                () => permissions.authorize({ ...first, backend: other.backendId }),
+                "FLASH_CONFIRMATION_INVALID"
+            );
             await permissions.remember(first);
             assert.strictEqual(permissions.isTrusted(other), false);
             assert.strictEqual(permissions.isTrusted({ ...first, backend: first.backendId }), true);
@@ -75,7 +75,7 @@ const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
     const request = auth.authorize(plan);
     assert.strictEqual(request.authorized, false);
     assert.deepStrictEqual(request.choices, ["once", "workspace", "deny"]);
-    assert.throws(() => auth.authorize(plan, "", { remember: true }), { code: "FLASH_CONFIRMATION_INVALID" });
+    throwsCode(() => auth.authorize(plan, "", { remember: true }), "FLASH_CONFIRMATION_INVALID");
     const granted = auth.authorize(plan, request.confirmationId, { remember: true });
     assert.strictEqual(granted.mode, "workspace");
     assert.strictEqual(auth.isTrusted(plan), false, "trust is stored only after a successful program");
@@ -89,11 +89,11 @@ const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
             if (value?.schemaVersion === 2) current = false;
         };
         await state.update("unrelated", true);
-        await assert.rejects(
+        await rejectsCode(
             permissions.remember(plan, () => {
                 if (!current) throw Object.assign(new Error("changed"), { code: "PROBE_CONFIGURATION_CHANGED" });
             }),
-            { code: "PROBE_CONFIGURATION_CHANGED" }
+            "PROBE_CONFIGURATION_CHANGED"
         );
         assert.strictEqual(permissions.status().saved, false);
         assert.strictEqual(permissions.isTrusted(plan), false);
@@ -102,8 +102,7 @@ const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
     await auth.remember(plan);
     const rebuilt = { ...plan, elf: { ...plan.elf, sha256: sha("v2") } };
     const trusted = auth.authorize(rebuilt);
-    assert.strictEqual(trusted.authorized, true);
-    assert.strictEqual(trusted.mode, "workspace");
+    assertFields(trusted, { authorized: true, mode: "workspace" });
     assert.strictEqual(trusted.elf.sha256, sha("v2"), "the actual digest is still reported");
     assert.strictEqual(auth.pending.size, 0, "a trusted plan issues no confirmation");
     for (const changed of [
@@ -136,10 +135,11 @@ const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
     };
     const anonymousRequest = auth.authorize(anonymous);
     assert.deepStrictEqual(anonymousRequest.choices, ["once", "deny"]);
-    assert.throws(() => auth.authorize(anonymous, anonymousRequest.confirmationId, { remember: true }), {
-        code: "FLASH_CONFIRMATION_INVALID"
-    });
-    await assert.rejects(auth.remember(anonymous), { code: "FLASH_CONFIRMATION_INVALID" });
+    throwsCode(
+        () => auth.authorize(anonymous, anonymousRequest.confirmationId, { remember: true }),
+        "FLASH_CONFIRMATION_INVALID"
+    );
+    await rejectsCode(auth.remember(anonymous), "FLASH_CONFIRMATION_INVALID");
     assert.deepStrictEqual(new FlashAuthorization().authorize(plan).choices, ["once", "deny"]);
 
     // Service: ID-less execution requires remembered trust and records the programmed image.
@@ -174,7 +174,7 @@ const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
             target: "t.cfg",
             openocd: process.execPath
         };
-        await assert.rejects(service.execute(params), { code: "FLASH_CONFIRMATION_REQUIRED" });
+        await rejectsCode(service.execute(params), "FLASH_CONFIRMATION_REQUIRED");
         assert.strictEqual(authorization.pending.size, 0, "execution never issues a confirmation");
         await assert.rejects(service.execute({ ...params, remember: true }), /Flash confirmation is required/);
         assert.strictEqual(record.check({ sha256: digest }).status, "unknown");
@@ -183,20 +183,16 @@ const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
         assert.deepStrictEqual(first.choices, ["once", "workspace", "deny"]);
         const once = await service.execute({ ...params, confirmationId: first.confirmationId });
         assert.strictEqual(once.verified, true);
-        assert.strictEqual(once.permission.mode, "once");
-        assert.strictEqual(once.permission.trusted, false);
+        assertFields(once.permission, { mode: "once", trusted: false });
         assert.strictEqual(record.check({ sha256: digest }).status, "match");
 
         const second = await service.authorize(params);
         const remembered = await service.execute({ ...params, confirmationId: second.confirmationId, remember: true });
-        assert.strictEqual(remembered.permission.mode, "workspace");
-        assert.strictEqual(remembered.permission.trusted, true);
+        assertFields(remembered.permission, { mode: "workspace", trusted: true });
         const preflight = await service.authorize(params);
-        assert.strictEqual(preflight.authorized, true);
-        assert.strictEqual(preflight.mode, "workspace");
+        assertFields(preflight, { authorized: true, mode: "workspace" });
         const silent = await service.execute(params);
-        assert.strictEqual(silent.verified, true);
-        assert.strictEqual(silent.elfSha256, digest);
+        assertFields(silent, { verified: true, elfSha256: digest });
         assert.strictEqual(runs, 3);
 
         // Verification never uses or creates workspace trust.
@@ -207,14 +203,13 @@ const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
 
         assert.strictEqual((await service.permission({ action: "status" })).saved, true);
         assert.strictEqual((await service.permission({ action: "reset" })).saved, false);
-        await assert.rejects(service.execute(params), { code: "FLASH_CONFIRMATION_REQUIRED" });
-        await assert.rejects(service.permission({ action: "grant" }), { code: "INVALID_PERMISSION_ACTION" });
+        await rejectsCode(service.execute(params), "FLASH_CONFIRMATION_REQUIRED");
+        await rejectsCode(service.permission({ action: "grant" }), "INVALID_PERMISSION_ACTION");
 
         // A rebuilt ELF at the same path is reported as different from the programmed image.
         await fs.writeFile(file, Buffer.concat([data, Buffer.from([0])]));
         const consistency = record.check({ sha256: sha(await fs.readFile(file)) });
-        assert.strictEqual(consistency.status, "mismatch");
-        assert.strictEqual(consistency.flashedSha256, digest);
+        assertFields(consistency, { status: "mismatch", flashedSha256: digest });
         assert.strictEqual(record.warning({ sha256: consistency.elfSha256 }).code, "ELF_TARGET_MISMATCH");
         assert.strictEqual(record.warning({ sha256: digest }), null);
         assert.strictEqual(new FirmwareRecord(null).check({ sha256: digest }).status, "unknown");
@@ -308,19 +303,17 @@ const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
         const anonTicket = bridgeAuth.authorize(anonA);
         assert.strictEqual(anonTicket.confirmationRequired, true);
         assert.deepStrictEqual(anonTicket.choices, ["once", "deny"]);
-        assert.throws(() => bridgeAuth.authorize(anonB, anonTicket.confirmationId), {
-            code: "FLASH_CONFIRMATION_INVALID"
-        });
-        await assert.rejects(bridgeAuth.remember(anonA), { code: "FLASH_CONFIRMATION_INVALID" });
+        throwsCode(() => bridgeAuth.authorize(anonB, anonTicket.confirmationId), "FLASH_CONFIRMATION_INVALID");
+        await rejectsCode(bridgeAuth.remember(anonA), "FLASH_CONFIRMATION_INVALID");
 
         // B2: Missing bridge identity defaults to anonymous, cannot be remembered, and cannot authorize execution.
         const emptyBridgePlan = await bridgeFacet.prepareAgentIdentity(bridgeRequest, { backend: {} });
         assert.strictEqual(emptyBridgePlan.anonymous, true);
         assert.strictEqual(bridgeAuth.canRemember(emptyBridgePlan), false);
         assert.strictEqual(bridgeAuth.isFullyAllowed(emptyBridgePlan), false);
-        assert.throws(
+        throwsCode(
             () => bridgeAuth.authorize({ ...emptyBridgePlan, elf: { path: "/ws/build/app.elf", sha256: sha("v1") } }),
-            { code: "PROBE_IDENTITY_UNVERIFIED" }
+            "PROBE_IDENTITY_UNVERIFIED"
         );
 
         // Ephemeral local forward port alone cannot serve as remote target identity or remembered trust.
@@ -339,7 +332,7 @@ const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
         };
         assert.strictEqual(bridgeAuth.canRemember(ephemeralForwardPlan), false);
         assert.strictEqual(bridgeAuth.isFullyAllowed(ephemeralForwardPlan), false);
-        assert.throws(() => bridgeAuth.authorize(ephemeralForwardPlan), { code: "PROBE_IDENTITY_UNVERIFIED" });
+        throwsCode(() => bridgeAuth.authorize(ephemeralForwardPlan), "PROBE_IDENTITY_UNVERIFIED");
 
         // Verified bridged device identity supports workspace trust and invalidates when any identity field changes.
         const verifiedAuth = new FlashAuthorization({ storage: memoryStorage() });
