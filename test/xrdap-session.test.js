@@ -257,6 +257,74 @@ function createSubStartNative(handler) {
     return { native, connects, calls };
 }
 
+async function testAcquisitionRateAndIntervalChange() {
+    const clock = new FakeClock();
+    const periods = [];
+    const gaps = [];
+    let periodUs = 0;
+    let streaming = false;
+    let sent = false;
+    let tickBase = 0;
+    const { native } = createSubStartNative((_handle, period, _drop, items) => {
+        assert.equal(items[0].size, 4);
+        periods.push(period);
+        periodUs = period;
+        streaming = true;
+        sent = false;
+        tickBase = 0;
+    });
+    const poll = native.subPoll;
+    native.subPoll = async (_handle, buffer) => {
+        const meta = await poll();
+        if (!streaming || sent) return { ...meta, samplingOnProbe: streaming };
+        sent = true;
+        // A single USB burst spans 300 ms of real acquisition time. Tick 10 is
+        // missing; retain both the gap event and the missed-deadline counter.
+        const frames = Array.from({ length: 300_000 / periodUs + 1 }, (_, tick) => ({
+            tick: tickBase + tick,
+            probeUs: (tickBase + tick) * periodUs,
+            hostUnixUs: (tickBase + tick) * periodUs,
+            presentBitmap: 1,
+            failBitmap: 0,
+            values: [tick]
+        })).filter((frame) => frame.tick !== tickBase + 10);
+        packTestFrames(frames, 1).copy(buffer);
+        return { ...meta, writtenFrames: frames.length, skipped: 1, samplingOnProbe: true };
+    };
+    const stop = native.subStop;
+    native.subStop = async () => {
+        streaming = false;
+        await stop();
+    };
+    const session = new XrDapSamplingSession(
+        { native, clock, xrdapMemoryAp: 0 },
+        { onSampleGap: (gap) => gaps.push(gap) }
+    );
+    session.setSamplingPlan({
+        graphItems: [{ name: "counter", address: 0x20000000, size: 4 }],
+        graphIntervalMs: 10
+    });
+    session.setSamplingEnabled(true);
+    await session.start();
+    await clock.advance(20);
+    assert.ok(Math.abs(session.stats().actualHz - 29 / 0.3) < 0.01);
+    assert.equal(session.stats().missedDeadlines, 1);
+    assert.equal(gaps.length, 1);
+    assert.equal(gaps[0].reason, "probe_missing_ticks");
+
+    session.setIntervalMs(20);
+    await clock.advance(40);
+    assert.deepEqual(periods, [10_000, 20_000]);
+    assert.ok(Math.abs(session.stats().actualHz - 14 / 0.3) < 0.01);
+    await clock.advance(1100);
+    assert.equal(session.stats().actualHz, 0);
+    sent = false;
+    tickBase = 16;
+    await clock.advance(40);
+    assert.ok(Math.abs(session.stats().actualHz - 14 / 0.3) < 0.01);
+    await session.stop({ discardPending: true });
+}
+
 async function testCompositeFrameSampling() {
     const clock = new FakeClock();
     const batches = [];
@@ -1261,6 +1329,10 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
             );
             await session.stop({ discardPending: true });
         }
+    );
+    await scenario(
+        "XR-DAP measures burst acquisition rate and updates the active interval",
+        testAcquisitionRateAndIntervalChange
     );
     console.log("XRDAP session tests passed");
 })().catch((err) => {

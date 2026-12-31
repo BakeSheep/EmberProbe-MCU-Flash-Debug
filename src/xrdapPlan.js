@@ -5,6 +5,7 @@ const {
     DEFAULT_UNLIMITED_PERIOD_US,
     addressInRanges,
     alignedReadChunks,
+    fixedGraphScalar,
     mergeOverlappingRanges,
     gcd,
     subscriptionTiming
@@ -121,11 +122,12 @@ function compileXrDapPlan({
     const hostItems = [];
     let compiled = { items: [], reads: [] };
     for (const watch of byName.values()) {
-        if (!watch.runtimeLayout && !watch.runtimeExpanded && !watch.runtimeSeparateRead) {
+        const fixed = !sidebarNameSet.has(watch.name) && watch.runtimeLayout ? fixedGraphScalar(watch) : null;
+        if (fixed || (!watch.runtimeLayout && !watch.runtimeExpanded && !watch.runtimeSeparateRead)) {
             const scheduled = {
                 name: watch.name,
-                address: watch.address,
-                size: watch.size,
+                address: fixed?.address ?? watch.address,
+                size: fixed?.size ?? watch.size,
                 graphDiv: graphNameSet.has(watch.name) ? timing.graphDiv : 0,
                 sidebarDiv: sidebarNameSet.has(watch.name) ? timing.sidebarDiv : 0
             };

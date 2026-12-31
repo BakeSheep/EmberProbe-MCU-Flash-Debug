@@ -184,3 +184,41 @@ scenario("selectXrDapSessionConfig supplies settingsIdentity and writeConnection
         pcs.dispose();
     }
 }).then(() => console.log("XRDAP plan tests passed"));
+
+scenario("XR-DAP streams validated fixed-offset graph scalars without changing sidebar resolution", () => {
+    const address = 0x20000000;
+    const member = {
+        name: "reading.value",
+        type: "u32",
+        address,
+        size: 16,
+        runtimeRanges: [{ start: address, end: address + 16 }],
+        runtimeSegments: [{ kind: "member", name: "value" }],
+        runtimeLayout: {
+            root: 0,
+            types: [
+                { kind: "struct", byteSize: 16, fields: [{ name: "value", offset: 8, type: 1 }] },
+                { kind: "scalar", byteSize: 4, watchType: "u32" }
+            ]
+        }
+    };
+    const compile = (item, sidebarItems = []) => compileXrDapPlan({ graphItems: [item], sidebarItems, memoryAp: 0 });
+    const graph = compile(member);
+    assert.equal(graph.supported, true);
+    assert.deepEqual(graph.hostItems, []);
+    assert.equal(graph.items.length, 1);
+    assert.equal(graph.items[0].addr, address + 8);
+    assert.equal(graph.items[0].size, 4);
+    assert.deepEqual(compile(member, [member]).hostItems, [member]);
+    for (const item of [
+        { ...member, runtimeRanges: [{ start: address, end: address + 12 }] },
+        { ...member, runtimeSegments: [{ kind: "dereference" }] },
+        { ...member, runtimeSeparateRead: true },
+        { ...member, runtimeReferencePath: true }
+    ]) {
+        const fallback = compile(item);
+        assert.equal(fallback.supported, true);
+        assert.equal(fallback.items.length, 0);
+        assert.deepEqual(fallback.hostItems, [item]);
+    }
+});
