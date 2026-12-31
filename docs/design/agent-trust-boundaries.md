@@ -16,7 +16,7 @@ Agent Bridge 在受信任的工作区按工作区授权启动。`emberprobe.agen
 
 ## 工作区内工程初始化与构建
 
-已移除独立 stdio 进程外的 `project_initialize`、`openEditor`、`buildPreset` 与 `EMBERPROBE_*_PATH` 环境变量。工程初始化由工作区内的 `cubemx_init`（Bridge 路由 `cubemx.init`，实现位于 `src/services/cubemxInit.js`）承接，仅允许在已绑定的受信任工作区根目录或其空相对子目录内运行，拒绝路径越界、符号链接与非空目录，并复用 IDE 设置中的 `cubemxPath` / `cubemx2Path`。经典 CubeMX 与 CubeMX2 均在私有沙箱中生成并在退出确认后以 `COPYFILE_EXCL` 排他发布；若未开启完全访问，则通过同一确认流程批准。
+已移除独立 stdio 进程外的 `project_initialize`、`openEditor`、`buildPreset` 与 `EMBERPROBE_*_PATH` 环境变量。工程初始化由工作区内的 `cubemx_init`（Bridge 路由 `cubemx.init`，实现位于 `src/services/cubemxInit.js`）承接，仅允许在已绑定的受信任工作区根目录或其空相对子目录内运行，拒绝路径越界、符号链接与非空目录，并复用 IDE 设置中的 `cubemxPath` / `cubemx2Path`。经典 CubeMX 与 CubeMX2 均在私有沙箱中生成并在退出确认后以 `COPYFILE_EXCL` 排他发布；若未开启完全访问，则通过同一确认流程批准。单次确认绑定工程名、目录、工具身份和目标，内联 `.ioc` 还绑定完整 UTF-8 内容的 SHA-256。仅 `cubemx.init` 的内联正文允许最多 1 MiB，Bridge 只为该方法预留 JSON 转义开销，其他请求和非正文部分仍限 64 KiB。
 
 IDE 构建（`project_build`）仅保存当前受信任工作区内的已修改文档（拒绝未命名脏文档），在确认前绑定真实路径与目录身份，执行前复查，并在完成后同步刷新 ELF 索引。未开启完全访问时由宿主确认，开启完全访问后零弹窗执行。`svd_download` 在非交互 Agent 环境下对多候选或未接受许可明确返回 `SVD_CANDIDATE_AMBIGUOUS` / `SVD_LICENSE_REQUIRED`，不阻塞弹窗。
 

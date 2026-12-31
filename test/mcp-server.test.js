@@ -421,6 +421,20 @@ const inspection = new AgentDebugInspection(debugBridge);
 
         await scenario("Select from unrelated cwd and isolate each client workspaceId binding", async () => {
             const { client } = await connect();
+            const empty = await client.callTool({ name: "workspace_status", arguments: { workspaceId: "" } });
+            assert.equal(empty.structuredContent.error.code, "INVALID_PARAMS");
+            const nested = await connect({ env: { EMBERPROBE_WORKSPACE: cubeProject } });
+            try {
+                const windows = await nested.client.callTool({ name: "workspace_list", arguments: {} });
+                assert.deepEqual(
+                    windows.structuredContent.workspaces.map((w) => w.name),
+                    ["project"]
+                );
+                const status = await nested.client.callTool({ name: "workspace_status", arguments: {} });
+                assert.equal(status.structuredContent.overview.workspace, workspace);
+            } finally {
+                await nested.client.close();
+            }
             const list = await client.callTool({ name: "workspace_list", arguments: {} });
             const project = list.structuredContent.workspaces.find((w) => w.name === "project");
             assert.ok(project && !JSON.stringify(project).includes("token"));
@@ -1191,7 +1205,9 @@ const inspection = new AgentDebugInspection(debugBridge);
                 assert.equal(elicitations.length, 0);
                 const notReady = await client.callTool({ name: "flash_program", arguments: { elf: "not-ready" } });
                 assert.strictEqual(notReady.isError, true);
-                assert.strictEqual(notReady.structuredContent.type, "preflight");
+                assert.strictEqual(notReady.structuredContent.type, "diagnostic");
+                assert.equal(notReady.structuredContent.stage, "preflight");
+                assert.equal(notReady.structuredContent.error.details.preflight.ready, false);
                 assert.strictEqual(bridge.calls.length, before, "no confirmation for a failed preflight");
 
                 const programmed = await client.callTool({ name: "flash_program", arguments: {} });

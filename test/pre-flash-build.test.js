@@ -248,6 +248,49 @@ function createVscodeStub({
         vscode.workspace.isTrusted = false;
         await assert.rejects(ops.buildProject({}), { code: "BUILD_WORKSPACE_REQUIRED" });
     });
+    await scenario("Bind both preset stages and ELF discovery to the selected child project", async () => {
+        const fs = require("node:fs");
+        const { loadModule } = require("./helpers/load-module");
+        const root = fs.realpathSync(fs.mkdtempSync(path.join(require("node:os").tmpdir(), "nested-build-")));
+        try {
+            const child = path.join(root, "child");
+            fs.mkdirSync(child);
+            for (const dir of [root, child])
+                fs.writeFileSync(
+                    path.join(dir, "CMakePresets.json"),
+                    JSON.stringify({ configurePresets: [{ name: "Debug" }], buildPresets: [{ name: "Debug" }] })
+                );
+            const { calls, spawnFn } = createFakeSpawn();
+            const { vscode } = createVscodeStub({ workspaceFolders: [{ uri: { fsPath: root } }] });
+            const { AgentOperations } = loadModule("src/services/agentOperations.js", {
+                "./preFlashBuild": loadModule("src/services/preFlashBuild.js", { child_process: { spawn: spawnFn } })
+            });
+            const ops = new AgentOperations(
+                {
+                    _configurationStore: { snapshot: () => ({}) },
+                    _agentPermissions: { isAllowed: () => true },
+                    _cubemxConfiguration: { projectChoices: async () => ({ iocPath: path.join(child, "demo.ioc") }) },
+                    _elfView: {
+                        refreshBindings: async () => {
+                            throw new Error("index failed");
+                        }
+                    }
+                },
+                { vscode }
+            );
+            ops.discoverProject = async (dir) => ({ elf: path.join(dir, "app.elf") });
+            for (const args of [{}, { preset: "Debug" }, { directory: "child", preset: "Debug" }]) {
+                const result = await ops.buildProject(args);
+                assert.deepStrictEqual(result.elfCandidates, [path.join(child, "app.elf")]);
+                assert.equal(result.warnings[0].stage, "elfIndex");
+            }
+            await assert.rejects(ops.buildProject({ directory: ".." }), { code: "PATH_OUTSIDE_WORKSPACE" });
+            assert.equal(calls.length, 6);
+            assert.ok(calls.every((call) => call.options.cwd === child));
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true });
+        }
+    });
     await scenario("Refuse replacement of the approved IDE folder before save or between preset stages", async () => {
         const fs = require("fs"),
             os = require("os");
@@ -427,7 +470,7 @@ function createVscodeStub({
         // Failure carries stage, exitCode, buildDir and sanitized diagnosticTail (stripping Bearer tokens).
         const failSpawn = createFakeSpawn({
             exitCode: 2,
-            stderr: `\x1b[31merror: token=secret123 Bearer abc.def ${path.join(wsRoot, "main.c")}:10: undeclared\x1b[0m\n`
+            stderr: `\x1b[31merror: TOKEN="TEST_VALUE" API_KEY='DEMO VALUE' token=secret123 Bearer abc.def ${path.join(wsRoot, "main.c")}:10: undeclared\x1b[0m\n`
         });
         await assert.rejects(
             () =>
@@ -446,7 +489,7 @@ function createVscodeStub({
                 assert.strictEqual(error.details.exitCode, 2);
                 assert.strictEqual(error.details.buildDir, buildDir);
                 assert.ok(error.details.diagnosticTail.includes("main.c:10: undeclared"));
-                assert.ok(!error.details.diagnosticTail.includes("secret123"));
+                assert.doesNotMatch(error.details.diagnosticTail, /TEST_VALUE|DEMO|VALUE|secret123/);
                 assert.ok(!error.details.diagnosticTail.includes("abc.def"));
                 return true;
             }

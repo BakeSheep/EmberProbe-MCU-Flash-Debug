@@ -47,7 +47,10 @@ function sanitizeBuildTail(raw, workspaceRoot = "") {
     let text = String(raw)
         .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
         .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1<redacted>")
-        .replace(/((?:token|password|secret|api[_-]?key)\s*[:=]\s*)([^\s"'`]+)/gi, "$1<redacted>");
+        .replace(
+            /((?:token|password|secret|api[_-]?key)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|[^\s"']+)/gi,
+            "$1<redacted>"
+        );
     if (workspaceRoot) {
         const rootNorm = path.resolve(workspaceRoot);
         const escapedRoot = rootNorm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -346,9 +349,9 @@ function readCmakePresets(workspaceRoot, deps = {}) {
 }
 
 /**
- * @param {{ host?: any, vscode?: any, elfPath?: string, context?:any, preset?:string, assertCurrent?:()=>void, deps?: { existsSync?: typeof fs.existsSync, readFileSync?: typeof fs.readFileSync, statSync?: typeof fs.statSync, findCmakeBuildDir?: typeof findCmakeBuildDir, spawn?: typeof spawn } }} options
+ * @param {{ host?: any, vscode?: any, elfPath?: string, context?:any, projectRoot?:string, preset?:string, assertCurrent?:()=>void, deps?: { existsSync?: typeof fs.existsSync, readFileSync?: typeof fs.readFileSync, statSync?: typeof fs.statSync, findCmakeBuildDir?: typeof findCmakeBuildDir, spawn?: typeof spawn } }} options
  */
-async function runPreFlashBuild({ host, vscode, elfPath, context, preset, assertCurrent, deps = {} }) {
+async function runPreFlashBuild({ host, vscode, elfPath, context, projectRoot, preset, assertCurrent, deps = {} }) {
     if (vscode?.workspace?.isTrusted === false) {
         throw createBuildError("flash.buildUntrusted", "Workspace is not trusted");
     }
@@ -362,7 +365,7 @@ async function runPreFlashBuild({ host, vscode, elfPath, context, preset, assert
 
         assertCurrent?.();
         if (preset !== undefined) {
-            const root = vscode.workspace.workspaceFolders[0].uri.fsPath;
+            const root = projectRoot || workspaceRoot;
             const cli = {
                 vscode,
                 context,

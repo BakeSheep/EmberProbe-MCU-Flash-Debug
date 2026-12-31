@@ -168,6 +168,17 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                     run: generateDemo
                 });
                 const args = { directory: "empty", name: "demo", content };
+                await assert.rejects(initSvc.init({ ...args, name: "other" }), { code: "CUBEMX_IOC_INVALID" });
+                const proposal = await initSvc.init(args);
+                assert.match(proposal.preview.contentSha256, /^[a-f0-9]{64}$/);
+                await assert.rejects(
+                    initSvc.init({
+                        ...args,
+                        content: content.replace("9600", "115200"),
+                        confirmationId: proposal.confirmationId
+                    }),
+                    { code: "CUBEMX_CONFIRMATION_INVALID" }
+                );
                 const first = await initSvc.init(args);
                 assert.strictEqual(first.confirmationRequired, true);
                 assert.deepStrictEqual(await fs.readdir(ws), []);
@@ -177,7 +188,31 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                 assert.strictEqual(await fs.readFile(path.join(ws, "empty", "main.c"), "utf8"), "baud=9600;\n");
                 await assert.rejects(initSvc.init(args), { code: "PROJECT_NOT_EMPTY" });
                 fullAccess = true;
-                const direct = await initSvc.init({ directory: "auto", name: "demo", content });
+                let abort;
+                initSvc.options.run = async (...params) => {
+                    const result = await generateDemo(...params);
+                    abort();
+                    return result;
+                };
+                const retry = { directory: "auto", name: "demo", content };
+                await assert.rejects(
+                    initSvc.init(retry, {
+                        onAbort: (fn) => {
+                            abort = fn;
+                        }
+                    }),
+                    { code: "CUBEMX_CANCELLED" }
+                );
+                if (process.platform !== "win32") {
+                    initSvc.options.run = async (...params) => {
+                        const result = await generateDemo(...params);
+                        await fs.symlink("main.c", path.join(params[1], "zzz"));
+                        return result;
+                    };
+                    await assert.rejects(initSvc.init(retry), { code: "CUBEMX_OUTPUT_INVALID" });
+                }
+                initSvc.options.run = generateDemo;
+                const direct = await initSvc.init(retry);
                 assert.strictEqual(direct.initialized, true);
                 assert.strictEqual(direct.authorization.mode, "full");
             }

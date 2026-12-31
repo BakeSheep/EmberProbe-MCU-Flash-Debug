@@ -138,7 +138,7 @@ async function testCmakeBuildProxy() {
                     assert.strictEqual(params.root, root);
                     return saved;
                 }
-                if (method === "ui.saveAll") return saved;
+                if (method === "ui.saveAll") assert.fail("must not save other projects");
                 assert.strictEqual(method, "cmake.build");
                 calls.push(params);
                 return response;
@@ -151,6 +151,13 @@ async function testCmakeBuildProxy() {
         const untrusted = createVscodeShim(options);
         await assert.rejects(preFlashBuild.runPreFlashBuild({ host, vscode: untrusted, elfPath }), /not trusted/);
         untrusted.__clion.dispose();
+        const request = rpc.request;
+        rpc.request = async (method) => {
+            assert.equal(method, "ui.saveWorkspaceDocuments");
+            throw Object.assign(new Error("Unknown method"), { code: -32601 });
+        };
+        await assert.rejects(run(), { code: -32601 });
+        rpc.request = request;
         saved = false;
         await assert.rejects(run(), /save all files/);
         saved = true;

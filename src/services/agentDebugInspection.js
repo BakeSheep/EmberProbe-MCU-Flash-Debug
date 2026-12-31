@@ -195,7 +195,19 @@ class AgentDebugInspection {
                 }
             }
             this.assertCurrent(context);
-            return this.identified({ results }, context);
+            const failedIndices = results.flatMap((item, index) => (item.error ? [index] : []));
+            const failed = failedIndices.length;
+            const succeeded = results.length - failed;
+            return this.identified(
+                {
+                    results,
+                    succeeded,
+                    failed,
+                    failedIndices,
+                    status: failed ? (succeeded ? "partial" : "error") : "ok"
+                },
+                context
+            );
         }
         const expression = params?.expression;
         if (typeof expression !== "string" || !expression.trim() || expression.length > MAX_EXPRESSION)

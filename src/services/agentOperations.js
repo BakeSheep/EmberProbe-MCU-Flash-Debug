@@ -94,11 +94,16 @@ class AgentOperations {
         const { isBuildRunning, isBuildBeforeFlashEnabled } = require("./preFlashBuild");
         return { running: isBuildRunning(this.host), buildBeforeFlash: isBuildBeforeFlashEnabled(this._vscode) };
     }
-    async buildProject({ preset }, context, checkSelection = undefined) {
-        const { runPreFlashBuild, validCmakePreset } = require("./preFlashBuild");
+    async buildProject({ preset, directory }, context, checkSelection = undefined) {
+        const { runPreFlashBuild, validCmakePreset, readCmakePresets } = require("./preFlashBuild");
         if (preset !== undefined && !validCmakePreset(preset))
             throw Object.assign(new Error("Invalid CMake preset"), { code: "INVALID_PARAMS" });
         const { workspace, window } = this._vscode;
+        if (
+            directory !== undefined &&
+            (typeof directory !== "string" || !directory.trim() || directory.length > 512 || /[\0\r\n]/.test(directory))
+        )
+            throw Object.assign(new Error("Invalid project directory"), { code: "INVALID_PARAMS" });
         const project = () => {
             const root = workspace.workspaceFolders?.[0]?.uri.fsPath;
             if (!root || workspace.workspaceFolders.length !== 1 || workspace.isTrusted !== true)
@@ -120,6 +125,26 @@ class AgentOperations {
         };
         const initial = project();
         const folder = projectFolder(initial.root);
+        if (directory === undefined) {
+            const choices = await this.host._cubemxConfiguration?.projectChoices?.();
+            if (choices?.iocCandidates?.length > 1)
+                throw Object.assign(new Error("Multiple projects. Specify directory (use . for the workspace root)."), {
+                    code: "INVALID_PARAMS"
+                });
+            if (choices?.iocPath) directory = path.relative(initial.root, path.dirname(choices.iocPath)) || ".";
+        }
+        const projectRoot =
+            !directory || directory === "." ? initial.root : workspaceOutputPath(initial.root, directory, "directory");
+        const projectIdentity = projectFolder(projectRoot);
+        if (projectRoot !== initial.root && preset === undefined) {
+            const presets = readCmakePresets(projectRoot);
+            if (presets.length !== 1)
+                throw Object.assign(new Error("Specify a CMake preset for this project directory"), {
+                    code: "INVALID_PARAMS",
+                    details: { availablePresets: presets }
+                });
+            preset = presets[0];
+        }
         const fullAllowed = Boolean(this.host._agentPermissions?.isAllowed?.());
         if (!fullAllowed) {
             const approve = this.host._t("agent.buildApprove");
@@ -128,8 +153,8 @@ class AgentOperations {
                 {
                     modal: true,
                     detail: preset
-                        ? initial.root + "\ncmake --preset " + preset + "\ncmake --build --preset " + preset
-                        : initial.root
+                        ? projectRoot + "\ncmake --preset " + preset + "\ncmake --build --preset " + preset
+                        : projectRoot
                 },
                 approve
             );
@@ -140,6 +165,7 @@ class AgentOperations {
             checkSelection?.();
             if (context?.aborted) throw Object.assign(new Error("Build cancelled"), { code: "BUILD_CANCELLED" });
             projectFolder(initial.root, folder);
+            projectFolder(projectRoot, projectIdentity);
             const current = project();
             if (initial.root !== current.root)
                 throw Object.assign(new Error("Project changed"), { code: "CONTEXT_STALE" });
@@ -149,39 +175,45 @@ class AgentOperations {
             host: this.host,
             vscode: this._vscode,
             elfPath: initial.elfPath,
+            projectRoot,
             context,
             preset,
             assertCurrent
         });
+        assertCurrent();
+        const warnings = [];
         // Synchronously settle ELF index refresh after build so immediate workspace_status/flash_program sees new ELF.
         try {
-            this.host._elfService?.invalidate?.();
             if (typeof this.host._elfView?.refreshBindings === "function") {
                 await this.host._elfView.refreshBindings();
-            } else if (typeof this.host._elfService?.load === "function") {
-                await this.host._elfService.load();
+            } else {
+                this.host._elfService?.invalidate?.();
+                await this.host._elfService?.load?.();
             }
-        } catch {
-            /* Missing or unselected ELF after build is reported via elfCandidates / stateVersion. */
+        } catch (error) {
+            warnings.push({ stage: "elfIndex", code: error.code, message: error.message });
         }
-        let elfCandidates;
+        const elfCandidates = [];
+        let elfRejected = [];
         try {
-            const discovered = await this.discoverProject();
-            if (Array.isArray(discovered?.elfFiles)) {
-                elfCandidates = discovered.elfFiles.slice(0, 16);
-            }
-        } catch {
-            elfCandidates = undefined;
+            const discovered = await this.discoverProject(projectRoot === initial.root ? undefined : projectRoot);
+            if (discovered.elf) elfCandidates.push(discovered.elf);
+            elfRejected = discovered.elfRejected?.slice(0, 16) || [];
+        } catch (error) {
+            warnings.push({ stage: "elfDiscovery", code: error.code, message: error.message });
         }
         return {
             ...built,
-            ...(elfCandidates ? { elfCandidates } : {})
+            projectRoot,
+            elfCandidates,
+            ...(elfRejected.length ? { elfRejected } : {}),
+            ...(warnings.length ? { warnings } : {})
         };
     }
-    async discoverProject() {
+    async discoverProject(projectRoot = undefined) {
         const activeBackend = this._router().activeBackend();
         if (typeof activeBackend?.facets?.discovery?.discoverProject === "function") {
-            return activeBackend.facets.discovery.discoverProject();
+            return activeBackend.facets.discovery.discoverProject(projectRoot);
         }
         throw backendError("BACKEND_UNSUPPORTED", `Backend ${activeBackend.id} does not support project discovery`);
     }
@@ -467,9 +499,22 @@ class AgentOperations {
             from >= to
         )
             throw Object.assign(new Error("Select 1..8 series and a time range"), { code: "INVALID_PARAMS" });
-        const entry = this.livePanel(panelId, true);
+        const entry = this.historyEntry(panelId, true);
         const { scope, check } = this.chartContext(entry);
-        this.host._historyFeed.flushAppend(entry);
+        if (entry.archiveOnly) {
+            // Headless sampling only feeds the archive. Reuse the same series identities and worker index as a panel.
+            const archive = this.host._samplingArchive;
+            const { dataPath, cutoff, generation } = await archive.historySource(scope);
+            check();
+            const items = entry.historyItems || this.host._historyFeed.itemsByScope?.get(scope);
+            if (!cutoff || !items?.length)
+                throw Object.assign(new Error("No archived chart series"), { code: "HISTORY_NOT_RECORDED" });
+            await this.host._chartHistory.request("configure", [scope, items, generation]);
+            await this.host._chartHistory.request("archiveProgress", [
+                { dataPath, bytes: cutoff, limited: archive.limitReached || !!archive.failed }
+            ]);
+            check();
+        } else this.host._historyFeed.flushAppend(entry);
         const result = await this.host._chartHistory.request("agentFft", [scope, variables, { min: from, max: to }]);
         check();
         return { panelId: entry.panelId, ...result };

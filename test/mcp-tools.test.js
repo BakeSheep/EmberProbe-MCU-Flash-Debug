@@ -388,6 +388,9 @@ const validator = new AjvJsonSchemaValidator();
             tool("chart_history_query").request({ mode: "summary", variables: ["x"] }).params.summaryOnly,
             true
         );
+        const names = Array.from({ length: 9 }, (_, i) => "s" + i);
+        for (const mode of ["raw", "summary", "fft"])
+            assert.equal(check("chart_history_query", { mode, variables: names, from: 1, to: 2 }), mode !== "fft");
         const fft = tool("chart_history_query").request({ mode: "fft", variables: ["x"], lastSeconds: 2, to: 10000 });
         assert.strictEqual(fft.method, "chart.fft");
         assert.strictEqual(fft.params.to - fft.params.from, 2000);

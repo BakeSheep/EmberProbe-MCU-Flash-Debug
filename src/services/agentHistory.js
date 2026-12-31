@@ -30,7 +30,7 @@ function selection(status, params, now) {
         invalid("Select 1 to 16 archived variables");
     if (!status.rows)
         invalid(
-            "No archived samples. Sidebar display alone does not record chart history. Check chart_history_status and panelId.",
+            "No archived samples. Sidebar display alone does not record chart history. Check workspace_status(sections: [charts]) and panelId.",
             "HISTORY_NOT_RECORDED"
         );
     const names = new Set();
@@ -40,7 +40,10 @@ function selection(status, params, now) {
             ? [name]
             : status.variables.filter((key) => key.startsWith(name + " ["));
         if (matches.length !== 1)
-            invalid("Choose an exact recorded series from chart_history_status: " + name, "CSV_SERIES_NOT_FOUND");
+            invalid(
+                "Choose an exact recorded series from workspace_status(sections: [charts]): " + name,
+                "CSV_SERIES_NOT_FOUND"
+            );
         names.add(matches[0]);
     }
     const to = time(params.to, now);
@@ -62,7 +65,7 @@ async function readHistory(archive, scope, params, now, run, context) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 1000) invalid("maxPoints must be 1..1000");
     let page;
     if (params.cursor !== undefined) {
-        if (Object.keys(params).some((k) => !["cursor", "maxPoints", "panelId"].includes(k)))
+        if (Object.keys(params).some((k) => !["cursor", "maxPoints", "panelId", "summaryOnly"].includes(k)))
             invalid("Pass the cursor without changing its selection");
         page = cursors.get(params.cursor);
         if (
@@ -73,6 +76,8 @@ async function readHistory(archive, scope, params, now, run, context) {
             page.expires <= now
         )
             invalid("History changed or cursor expired. Start a new query", "HISTORY_CURSOR_STALE");
+        if (params.summaryOnly !== undefined && params.summaryOnly !== page.summaryOnly)
+            invalid("Cursor mode does not match the original query");
     } else {
         const status = archive.status(scope);
         const query = selection(status, params, now);
@@ -121,6 +126,7 @@ async function readHistory(archive, scope, params, now, run, context) {
         historyTruncated,
         rows: result.rows,
         summary: result.summary,
+        summaryScope: "page",
         points: result.points,
         nextCursor
     };

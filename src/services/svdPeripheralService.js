@@ -925,7 +925,7 @@ class SvdPeripheralService {
             guard();
         }
         const values = await this._readRegisters(model, registers, guard, true);
-        const output = requested.map((target) => {
+        const output = targets.map((target) => {
             if (errors.has(target)) return errors.get(target);
             const register = targetRegisters.get(target);
             const value = values.get(register.path);

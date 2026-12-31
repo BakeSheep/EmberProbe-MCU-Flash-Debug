@@ -135,11 +135,12 @@ module.exports = async function projectFlow({ base, connect, startBridge, IOC, e
                 const created = await call("cubemx_init", {
                     workspaceId,
                     name: "demo",
-                    content: IOC
+                    content: IOC + "#" + "x".repeat(70 * 1024)
                 });
                 assert.equal(created.generated, true);
                 assert.equal(created.iocPath, path.join(directory, "demo.ioc"));
                 assert.equal(elicitations.length, 1);
+                assert.match(elicitations[0].message, /SHA-256: [a-f0-9]{64}/);
 
                 const built = await call("project_build", { workspaceId });
                 assert.equal(built.exitCode, 0);

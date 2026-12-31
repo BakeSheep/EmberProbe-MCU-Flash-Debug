@@ -201,11 +201,13 @@ function canRememberWrite(connection = {}) {
 }
 
 function hasVerifiedTargetIdentity(targetIdentity) {
-    if (!targetIdentity || typeof targetIdentity !== "object") return false;
-    return ["cpuid", "idcode", "uid"].some((field) => {
-        const value = typeof targetIdentity[field] === "string" ? targetIdentity[field].trim() : "";
-        return value.length > 0 && /^[0-9a-fA-F]+$/.test(value) && !/^0+$/.test(value);
-    });
+    const { normalizeTargetIdentity, allZeroIdentityFields } = require("../chip/targetIdentity");
+    const identity = normalizeTargetIdentity(targetIdentity);
+    return Boolean(
+        identity &&
+        !allZeroIdentityFields(identity).length &&
+        Object.keys(identity).every((key) => targetIdentity[key] == null || typeof targetIdentity[key] === "string")
+    );
 }
 
 // Single-connection verification for fullAccess: allows non-anonymous probes as well as a uniquely verified

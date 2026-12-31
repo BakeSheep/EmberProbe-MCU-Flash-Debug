@@ -267,6 +267,8 @@ async function main() {
         })
     });
     const options = { probe: "jlink.cfg", target: "stm32f4x.cfg", executable: "openocd" };
+    await service.recordTarget({ targetCheck: { ...options, checkId: "check-zero" } });
+    assert.deepStrictEqual(saved.chip, F407);
     const picked = await service.prepare(options);
     assert.deepStrictEqual(identified.sort(), ["1111", "2222"], "both probes are read at once");
     assert.strictEqual(picked.deviceId, "usb-2");

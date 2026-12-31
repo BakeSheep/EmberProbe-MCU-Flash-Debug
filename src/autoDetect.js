@@ -104,8 +104,11 @@ async function readImageInfo(file) {
 
 // Every ELF image in the workspace with its mtime, architecture and DWARF presence
 // (undefined when unknown); non-ELF *.out files are dropped.
-async function elfImages(vscode) {
-    const files = await vscode.workspace.findFiles(targets.ELF_FILE_GLOB, targets.ELF_EXCLUDE_GLOB, MAX_ELF_CANDIDATES);
+async function elfImages(vscode, projectRoot = undefined) {
+    const pattern = projectRoot
+        ? new vscode.RelativePattern(projectRoot, targets.ELF_FILE_GLOB)
+        : targets.ELF_FILE_GLOB;
+    const files = await vscode.workspace.findFiles(pattern, targets.ELF_EXCLUDE_GLOB, MAX_ELF_CANDIDATES);
     const images = await Promise.all(
         files.map(async (uri) => {
             try {
@@ -120,8 +123,11 @@ async function elfImages(vscode) {
     return images.filter(Boolean);
 }
 
-async function projectEntries(vscode) {
-    const uris = await vscode.workspace.findFiles(targets.PROJECT_FILE_GLOB, targets.PROJECT_EXCLUDE_GLOB, 1000);
+async function projectEntries(vscode, projectRoot) {
+    const pattern = projectRoot
+        ? new vscode.RelativePattern(projectRoot, targets.PROJECT_FILE_GLOB)
+        : targets.PROJECT_FILE_GLOB;
+    const uris = await vscode.workspace.findFiles(pattern, targets.PROJECT_EXCLUDE_GLOB, 1000);
     const files = targets.orderProjectFiles(uris.map((uri) => uri.fsPath));
     const entries = [];
     for (const file of files) {
@@ -136,11 +142,11 @@ async function projectEntries(vscode) {
 
 /**
  * @param {any} vscode
- * @param {{ ioc?: string, targets?: string[] }} [options] `ioc` is a user-selected project
+ * @param {{ projectRoot?: string, ioc?: string, targets?: string[] }} [options] `ioc` is a user-selected project
  *   file that decides alone; `targets` lists the scripts the configured OpenOCD provides.
  */
 async function detectMcu(vscode, options = {}) {
-    const entries = await projectEntries(vscode);
+    const entries = await projectEntries(vscode, options.projectRoot);
     if (options.ioc && !entries.some((entry) => entry.file === options.ioc)) {
         try {
             const stat = await fs.stat(options.ioc);
@@ -171,13 +177,13 @@ async function detectDebugger(options = {}) {
 
 /**
  * @param {any} vscode
- * @param {{ ioc?: string, mcu?: string, targets?: string[], interfaces?: string[], detectProbe?: Function }} [options]
+ * @param {{ projectRoot?: string, ioc?: string, mcu?: string, targets?: string[], interfaces?: string[], detectProbe?: Function }} [options]
  *   `mcu` is the configured target used to pair firmware when detection finds none.
  */
 async function detectWorkspace(vscode, options = {}) {
     const [mcu, images, debuggerConfig] = await Promise.all([
         detectMcu(vscode, options),
-        elfImages(vscode),
+        elfImages(vscode, options.projectRoot),
         detectDebugger(options)
     ]);
     const { elf, rejected } = targets.chooseElf(images, {

@@ -12,6 +12,7 @@ const {
     normalizeOpenOcdFlashPreset,
     connectionIdentity,
     connectionError,
+    hasVerifiedTargetIdentity,
     trustedSerial,
     probeFamily
 } = require("../hardware/probeConnection");
@@ -112,7 +113,7 @@ class ProbeConnectionService {
     rememberTargetReading(device, identity) {
         const key = targetKey(device);
         this.targetReadings.delete(key);
-        if (!identity) return;
+        if (!hasVerifiedTargetIdentity(identity)) return;
         this.targetReadings.set(key, identity);
         if (this.targetReadings.size > MAX_TARGET_READINGS)
             this.targetReadings.delete(this.targetReadings.keys().next().value);
@@ -250,7 +251,7 @@ class ProbeConnectionService {
     // The user confirmed the chip on the probe is the intended one: record it as automatic mode's target.
     async acceptTargetMismatch() {
         const mismatch = this.targetMismatch;
-        if (!mismatch) return false;
+        if (!hasVerifiedTargetIdentity(mismatch?.observed)) return false;
         await this.recordQueue;
         if (!this.isAutomatic(this.getConfig())) return false;
         this.targetMismatch = null;
@@ -264,7 +265,7 @@ class ProbeConnectionService {
     async rebindTarget(probe, target, identity) {
         const normalized = normalizeTargetIdentity(identity);
         const allZeroFields = allZeroIdentityFields(normalized || identity);
-        if (!normalized || allZeroFields.length > 0) {
+        if (!hasVerifiedTargetIdentity(identity)) {
             throw Object.assign(
                 new Error(
                     "Refused to rebind target: observed chip identity is missing or all-zero (target may be in low-power sleep, unpowered, or SWD fault)"
@@ -585,7 +586,7 @@ class ProbeConnectionService {
         const check = connection.targetCheck;
         const identity = observedTargetIdentity(check.checkId);
         if (
-            !identity ||
+            !hasVerifiedTargetIdentity(identity) ||
             this.recorded.has(connection) ||
             (connection.settingsIdentity && this.settingsChanged({ options: connection }))
         )

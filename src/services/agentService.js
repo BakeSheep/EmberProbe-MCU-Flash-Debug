@@ -3,6 +3,7 @@ const { BRIDGE_PROTOCOL, MIN_CLIENT_PROTOCOL } = require("../agent/bridgeLocator
 
 const CHIP_GROUPS = Object.freeze({
     identity: [
+        "warnings",
         "core",
         "coreRevision",
         "coreMismatch",

@@ -142,7 +142,10 @@ const WORKSPACE_TOOLS = [
         methods: ["project.build"],
         destructive: true,
         cancellable: true,
-        inputSchema: object({ preset: str("", { pattern: CMAKE_PRESET.source }) }),
+        inputSchema: object({
+            directory: str("Workspace-relative project directory (. for root)", { minLength: 1, maxLength: 512 }),
+            preset: str("", { pattern: CMAKE_PRESET.source })
+        }),
         resolveMethod: () => "project.build",
         request: (args) => ({ method: "project.build", params: args, timeoutMs: 900000 })
     }

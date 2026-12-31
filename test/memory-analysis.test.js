@@ -94,6 +94,9 @@ const { buildMemoryElf, snapshot, memoryMap, h750Regions, f407Regions } = requir
     assert.strictEqual(result.regions[2].unallocatedGapBytes, 224);
     assert.ok(result.regions[2].allocatedPercent < result.regions[2].spanPercent);
     assert.strictEqual(result.regions[2].percent, result.regions[2].allocatedPercent);
+    const view = require("../src/webview/sidebar/memoryView");
+    const html = view.render({ ...result, source: { mapFile: "app.map" }, topSymbols: [] }, (key) => key);
+    assert.ok(html.includes(view.bytes(1568) + " / " + view.bytes(result.regions[2].capacity)));
     assert.strictEqual(result.regions[4].used, 64);
     assert.strictEqual(topSymbols(data, 1)[0].displayName, "ns::fn");
     assert.strictEqual(topSymbols(data, 1000).length, 2);

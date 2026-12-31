@@ -3,6 +3,7 @@
 // Strictly confined to the bound, trusted IDE workspace: uses IDE-configured tool paths, rejects
 // path traversal/symlinks/non-empty targets, follows unified host fullAccess/confirmation policy,
 // stages generation in an isolated temp directory, and publishes with COPYFILE_EXCL.
+const { createHash } = require("node:crypto");
 const fs = require("fs/promises");
 const path = require("path");
 const { constants } = require("fs");
@@ -86,6 +87,8 @@ function validateInitParams(params = {}) {
         }
         const parsed = parseIoc(params.content);
         validateStructuralIoc(parsed);
+        if (parsed["ProjectManager.ProjectName"] !== name)
+            throw failure("CUBEMX_IOC_INVALID", "ProjectManager.ProjectName must match name");
     }
     return {
         name,
@@ -97,28 +100,48 @@ function validateInitParams(params = {}) {
     };
 }
 
-async function copyTreeExclusive(sourceDir, targetDir) {
-    let count = 0;
-    await fs.mkdir(targetDir, { recursive: true });
-    const walk = async (src, dst) => {
-        const entries = await fs.readdir(src, { withFileTypes: true });
-        for (const entry of entries) {
-            if (entry.isSymbolicLink()) {
-                throw failure("CUBEMX_OUTPUT_INVALID", "Generated output contains a symbolic link");
-            }
-            const srcPath = path.join(src, entry.name);
-            const dstPath = path.join(dst, entry.name);
-            if (entry.isDirectory()) {
-                await fs.mkdir(dstPath, { recursive: true });
-                await walk(srcPath, dstPath);
-            } else if (entry.isFile()) {
-                await fs.copyFile(srcPath, dstPath, constants.COPYFILE_EXCL);
-                count++;
-            }
+function checkAbort(signal) {
+    if (signal.aborted) throw failure("CUBEMX_CANCELLED", "Initialization cancelled");
+}
+
+async function copyTreeExclusive(sourceDir, workspace, targetDir, signal) {
+    // Inspect the whole tree before publication, then undo only our own exclusive creations on failure.
+    const entries = [];
+    const scan = async (src, dst, stat) => {
+        checkAbort(signal);
+        if (!stat.isDirectory() && !stat.isFile())
+            throw failure("CUBEMX_OUTPUT_INVALID", "Generated output contains a link or special file");
+        entries.push({ src, dst, directory: stat.isDirectory() });
+        if (stat.isDirectory()) {
+            for (const entry of await fs.readdir(src, { withFileTypes: true }))
+                await scan(path.join(src, entry.name), path.join(dst, entry.name), entry);
         }
     };
-    await walk(sourceDir, targetDir);
-    return count;
+    await scan(sourceDir, targetDir, await fs.lstat(sourceDir));
+    await resolveTargetDirectory(workspace, path.relative(workspace, targetDir));
+    let count = 0;
+    const created = [];
+    try {
+        for (const entry of entries) {
+            checkAbort(signal);
+            const { src, dst, directory } = entry;
+            if (directory) {
+                if (dst === targetDir) {
+                    if (!(await fs.mkdir(dst, { recursive: true }))) continue;
+                } else await fs.mkdir(dst);
+            } else {
+                await fs.copyFile(src, dst, constants.COPYFILE_EXCL);
+                count++;
+            }
+            created.push(entry);
+        }
+        checkAbort(signal);
+        return count;
+    } catch (error) {
+        for (const { dst, directory } of created.reverse())
+            await (directory ? fs.rmdir(dst) : fs.unlink(dst)).catch(() => {});
+        throw error;
+    }
 }
 
 function withCubeMx2Hint(error, mcu, config) {
@@ -133,15 +156,7 @@ function withCubeMx2Hint(error, mcu, config) {
     return error;
 }
 
-async function runClassicInit(service, stage, { name, mcu, content }, config, signal) {
-    const platform = service.options.platform || process.platform;
-    if (!supportedPlatform(platform)) {
-        throw failure("CUBEMX_PLATFORM_UNSUPPORTED", "CubeMX initialization supports Windows and Linux");
-    }
-    if (!config.cubemxPath) {
-        throw failure("PROJECT_TOOL_REQUIRED", "Configure emberprobe.cubemxPath in IDE settings first");
-    }
-    const tool = await (service.options.installation || installation)(config.cubemxPath, { platform });
+async function runClassicInit(service, stage, { name, mcu, content }, config, signal, tool) {
     const projectDir = path.join(stage, name);
     await fs.mkdir(projectDir, { recursive: true });
     const iocName = `${name}.ioc`;
@@ -166,6 +181,7 @@ async function runClassicInit(service, stage, { name, mcu, content }, config, si
         } catch (error) {
             throw withCubeMx2Hint(error, mcu, config);
         }
+        checkAbort(signal);
         if (Array.isArray(created?.warnings)) warnings = warnings.concat(created.warnings);
         const stat = await fs.lstat(iocFile).catch(() => null);
         if (!stat?.isFile() || stat.isSymbolicLink() || stat.size > MAX_CONTENT_BYTES) {
@@ -193,6 +209,7 @@ async function runClassicInit(service, stage, { name, mcu, content }, config, si
         spawn: service.options.spawn,
         onExitUnconfirmed: retain
     });
+    checkAbort(signal);
     if (Array.isArray(result?.warnings)) warnings = warnings.concat(result.warnings);
     const hasIoc = await fs
         .stat(iocFile)
@@ -204,17 +221,9 @@ async function runClassicInit(service, stage, { name, mcu, content }, config, si
     return { generator: "cubemx", projectDir, iocName, warnings };
 }
 
-async function runCubeMx2Init(service, stage, { name, cpn }, config, signal) {
+async function runCubeMx2Init(service, stage, { name, cpn }, signal, bundle) {
     const platform = service.options.platform || process.platform;
-    if (!supportedPlatform(platform)) {
-        throw failure("CUBEMX2_PLATFORM_UNSUPPORTED", "CubeMX2 initialization supports Windows and Linux");
-    }
-    if (!config.cubemx2Path) {
-        throw failure("PROJECT_TOOL_REQUIRED", "Configure emberprobe.cubemx2Path in IDE settings first");
-    }
     const cubemx2Opts = service.options.cubemx2 || {};
-    const tool = await (cubemx2Opts.installation || installation2)(config.cubemx2Path, { platform });
-    const bundle = await (cubemx2Opts.applicationBundle || applicationBundle)(tool, undefined, { platform });
     const projectDir = path.join(stage, name);
     await fs.mkdir(projectDir, { recursive: true });
     const areas = [];
@@ -229,7 +238,8 @@ async function runCubeMx2Init(service, stage, { name, cpn }, config, signal) {
         platform,
         onExitUnconfirmed: retain
     });
-    let closed = false;
+    let result;
+    let closed;
     try {
         await backend.run(
             [
@@ -289,7 +299,7 @@ async function runCubeMx2Init(service, stage, { name, cpn }, config, signal) {
             project2.parseIoc2(sanitized);
             await fs.writeFile(stagedIoc, sanitized, "utf8");
         }
-        return {
+        result = {
             generator: "cubemx2",
             projectDir: outputDir,
             iocName,
@@ -299,6 +309,8 @@ async function runCubeMx2Init(service, stage, { name, cpn }, config, signal) {
         closed = await closeBackend(backend, retain);
         if (closed) await cleanupAreas();
     }
+    if (!closed) throw failure("CUBEMX2_EXIT_UNCONFIRMED", "CubeMX2 backend did not confirm exit");
+    return result;
 }
 
 async function initWorkspaceProject(service, params = {}, context = null) {
@@ -344,6 +356,37 @@ async function initWorkspaceProject(service, params = {}, context = null) {
         );
     }
 
+    const platform = service.options.platform || process.platform;
+    const isV2 = generator === "cubemx2";
+    const executable = isV2 ? config.cubemx2Path : config.cubemxPath;
+    const options = isV2 ? service.options.cubemx2 || {} : service.options;
+    if (!service.options.initRunner && !supportedPlatform(platform))
+        throw failure(
+            isV2 ? "CUBEMX2_PLATFORM_UNSUPPORTED" : "CUBEMX_PLATFORM_UNSUPPORTED",
+            "Initialization supports Windows and Linux"
+        );
+    const tool = service.options.initRunner
+        ? { executable }
+        : await (options.installation || (isV2 ? installation2 : installation))(executable, { platform });
+    const bundle =
+        isV2 && !service.options.initRunner
+            ? await (options.applicationBundle || applicationBundle)(tool, undefined, { platform })
+            : null;
+    const input =
+        validated.content === undefined
+            ? {}
+            : {
+                  mcu: parseIoc(validated.content)["Mcu.Name"],
+                  contentSha256: createHash("sha256").update(validated.content).digest("hex"),
+                  bytes: Buffer.byteLength(validated.content)
+              };
+    const toolIdentity = {
+        ...tool,
+        configuredPath: executable,
+        ...(bundle
+            ? { backend: bundle.backend, bundleVersion: bundle.version, cli: bundle.cli, node: bundle.node }
+            : {})
+    };
     const plan = {
         identity: {
             kind: "cubemx.init",
@@ -351,13 +394,15 @@ async function initWorkspaceProject(service, params = {}, context = null) {
             directory,
             name: validated.name,
             generator,
-            target: validated.cpn || validated.mcu || "custom"
+            target: validated.cpn || validated.mcu || "custom",
+            ...input,
+            tool: toolIdentity
         },
         trust: null,
         ioc: path.join(directory, `${validated.name}.${generator === "cubemx2" ? "ioc2" : "ioc"}`),
         root: directory,
         changes: [],
-        tool: { executable: generator === "cubemx2" ? config.cubemx2Path || "" : config.cubemxPath || "" }
+        tool: toolIdentity
     };
 
     const auth = service.authorization;
@@ -366,10 +411,15 @@ async function initWorkspaceProject(service, params = {}, context = null) {
         if (req.confirmationRequired) {
             return {
                 ...req,
+                tool: toolIdentity,
+                target: validated.cpn || validated.mcu || input.mcu,
+                ioc: { path: plan.ioc, sha256: input.contentSha256 },
                 choices: ["once", "deny"],
                 question: `Initialize ${generator} project "${validated.name}" into ${path.relative(workspace, directory) || "."}?`,
                 preview: {
                     action: "cubemx_init",
+                    ...input,
+                    tool: toolIdentity,
                     generator,
                     name: validated.name,
                     directory: path.relative(workspace, directory) || ".",
@@ -384,20 +434,23 @@ async function initWorkspaceProject(service, params = {}, context = null) {
 
     const controller = new AbortController();
     const offAbort = context?.onAbort?.(() => controller.abort());
-    const stage = await service._createStage("init");
+    let stage;
     try {
+        if (context?.aborted) controller.abort();
+        checkAbort(controller.signal);
+        stage = await service._createStage("init");
+        checkAbort(controller.signal);
         const stagedResult = service.options.initRunner
             ? await service.options.initRunner(
                   { stage, ...validated, generator, workspace, directory },
                   controller.signal
               )
             : generator === "cubemx2"
-              ? await runCubeMx2Init(service, stage, validated, config, controller.signal)
-              : await runClassicInit(service, stage, validated, config, controller.signal);
+              ? await runCubeMx2Init(service, stage, validated, controller.signal, bundle)
+              : await runClassicInit(service, stage, validated, config, controller.signal, tool);
 
-        // Re-verify empty directory and containment immediately before publishing.
-        await resolveTargetDirectory(workspace, validated.directory);
-        const filesCount = await copyTreeExclusive(stagedResult.projectDir, directory);
+        checkAbort(controller.signal);
+        const filesCount = await copyTreeExclusive(stagedResult.projectDir, workspace, directory, controller.signal);
         const iocPath = path.join(directory, stagedResult.iocName);
         return {
             initialized: true,
@@ -414,7 +467,7 @@ async function initWorkspaceProject(service, params = {}, context = null) {
         throw error;
     } finally {
         offAbort?.();
-        await service._releaseStage(stage);
+        if (stage) await service._releaseStage(stage);
     }
 }
 

@@ -198,7 +198,7 @@ function diagnosticForError(error, context = {}) {
         error: {
             code,
             category,
-            stage: error?.stage || context.stage || "request",
+            stage: error?.stage || details.stage || context.stage || "request",
             message: error?.message || String(error),
             likelyCause,
             retryable,
@@ -231,6 +231,7 @@ function send(located, channel, method, params, budget, signal) {
                     Authorization: `Bearer ${info.token}`,
                     "Content-Type": "application/json",
                     "Content-Length": body.length,
+                    ...(method === "cubemx.init" ? { "X-EmberProbe-Method": method } : {}),
                     ...channelHeaders(channel)
                 },
                 timeout: budget,

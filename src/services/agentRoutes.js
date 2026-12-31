@@ -336,29 +336,14 @@ async function updateWorkspaceConfig(host, routes, params, context) {
             : [...new Set(params.resetPermissions)];
     }
 
-    const updated = [];
-    const details = {};
-
-    if (Object.keys(configValues).length) {
-        details.config = await routes["config.set"]({ values: configValues }, context);
-        updated.push(...Object.keys(configValues));
-    }
-    if (params.svdHash !== undefined) {
-        details.svd = await routes["svd.bind"]({ hash: params.svdHash });
-        updated.push("svdHash");
-    }
-    if (params.memorySource !== undefined) {
-        details.memorySource = await routes["memory.source.set"]({ file: params.memorySource });
-        updated.push("memorySource");
-    }
+    let probeId;
     if (params.probeSerial !== undefined) {
         if (typeof params.probeSerial !== "string") {
             throw Object.assign(new Error("probeSerial must be a string"), { code: "INVALID_PARAMS" });
         }
         const trimmed = params.probeSerial.trim();
         if (!trimmed) {
-            await host._connectedProbes.select("");
-            details.probe = { deviceId: "", state: "cleared" };
+            probeId = "";
         } else {
             const inventory = await routes["probe.list"]({});
             const matches = (inventory?.devices || []).filter((device) => {
@@ -375,8 +360,29 @@ async function updateWorkspaceConfig(host, routes, params, context) {
                     code: "PROBE_SELECTION_REQUIRED"
                 });
             }
-            details.probe = await routes["probe.select"]({ deviceId: matches[0].id });
+            probeId = matches[0].id;
         }
+    }
+    const updated = [];
+    const details = {};
+
+    if (Object.keys(configValues).length) {
+        details.config = await routes["config.set"]({ values: configValues }, context);
+        updated.push(...Object.keys(configValues));
+    }
+    if (params.svdHash !== undefined) {
+        details.svd = await routes["svd.bind"]({ hash: params.svdHash });
+        updated.push("svdHash");
+    }
+    if (params.memorySource !== undefined) {
+        details.memorySource = await routes["memory.source.set"]({ file: params.memorySource });
+        updated.push("memorySource");
+    }
+    if (probeId !== undefined) {
+        if (probeId === "") {
+            await host._connectedProbes.select("");
+            details.probe = { deviceId: "", state: "cleared" };
+        } else details.probe = await routes["probe.select"]({ deviceId: probeId });
         updated.push("probeSerial");
     }
     if (params.debugSession !== undefined) {

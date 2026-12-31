@@ -127,7 +127,7 @@ const { scenario } = require("./helpers/scenario");
     await scenario(
         "workspace.config updates direct settings, SVD/memory/probe/debug bindings, permissions, and returns stateVersion",
         async () => {
-            const { store, vscode, dispose, state } = require("./helpers/service-fixture").createFixture();
+            const { store, vscode, dispose, state, elf } = require("./helpers/service-fixture").createFixture();
             try {
                 const log = [];
                 const host = {
@@ -173,6 +173,11 @@ const { scenario } = require("./helpers/scenario");
                     available: true,
                     devices: [{ id: "usb:99", serial: "SER99" }]
                 }));
+                const before = store.snapshot();
+                await assert.rejects(routes["workspace.config"]({ elf, probeSerial: "missing" }), {
+                    code: "PROBE_SELECTED_NOT_FOUND"
+                });
+                assert.deepStrictEqual(store.snapshot(), before);
                 const updated = await routes["workspace.config"]({
                     mcu: "stm32h7x.cfg",
                     settings: { openocdFlashPreset: "dual_bank" },

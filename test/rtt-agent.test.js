@@ -502,6 +502,11 @@ function writeFixture() {
             };
             host._rtt.inputConnectionIdentity = () => activeIdentity;
             host.fullAccess = true;
+            for (const idcode of ["00000000", "0", 0, "invalid"]) {
+                activeIdentity.targetIdentity = { cpuid: "410FC241", idcode };
+                assert.equal((await routes["rtt.write"]({ text: "help" })).confirmationRequired, true);
+            }
+            delete activeIdentity.targetIdentity;
             // Anonymous serial endpoints cannot bypass confirmation via fullAccess or remember 24h trust.
             const anonPlan = await routes["rtt.write"]({ text: "help" });
             assert.strictEqual(anonPlan.confirmationRequired, true);

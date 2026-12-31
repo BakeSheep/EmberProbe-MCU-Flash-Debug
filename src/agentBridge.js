@@ -126,7 +126,9 @@ class AgentBridge {
             fail(401, "UNAUTHORIZED", "Invalid Agent Bridge token");
             return;
         }
-        if (Number(request.headers["content-length"]) > MAX_BODY) {
+        // An inline IOC can expand to six JSON bytes per input byte. Verify the method again after parsing.
+        const limit = request.headers["x-emberprobe-method"] === "cubemx.init" ? MAX_BODY + 6 * 1024 * 1024 : MAX_BODY;
+        if (Number(request.headers["content-length"]) > limit) {
             fail(413, "REQUEST_TOO_LARGE", "Request is too large");
             return;
         }
@@ -160,7 +162,7 @@ class AgentBridge {
         request.on("data", (chunk) => {
             if (!receiving) return;
             size += chunk.length;
-            if (size > MAX_BODY) fail(413, "REQUEST_TOO_LARGE", "Request is too large");
+            if (size > limit) fail(413, "REQUEST_TOO_LARGE", "Request is too large");
             else chunks.push(chunk);
         });
         request.on("end", async () => {
@@ -170,6 +172,16 @@ class AgentBridge {
                 const body = Buffer.concat(chunks).toString("utf8");
                 chunks.length = 0;
                 const payload = JSON.parse(body || "{}");
+                if (
+                    size > MAX_BODY &&
+                    (payload.method !== "cubemx.init" ||
+                        typeof payload.params?.content !== "string" ||
+                        size - Buffer.byteLength(JSON.stringify(payload.params.content)) > MAX_BODY)
+                )
+                    throw Object.assign(new Error("Request is too large"), {
+                        code: "REQUEST_TOO_LARGE",
+                        statusCode: 413
+                    });
                 if (!/^[a-z][a-zA-Z0-9.]*$/.test(payload.method || "")) {
                     throw Object.assign(new Error("Invalid method"), { code: "INVALID_METHOD" });
                 }

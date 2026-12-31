@@ -204,6 +204,11 @@ const exists = (file) =>
                 // create-from-mcu layouts, and strips any staging outputPath written by ide-project generate
                 // so cubemx_prepare immediately works on the initialized project.
                 fullAccess = true;
+                fake.closeResult = false;
+                await assert.rejects(initService.init({ ...args, directory: "second" }), {
+                    code: "CUBEMX2_EXIT_UNCONFIRMED"
+                });
+                fake.closeResult = true;
                 fake.nestCreatedProject = true;
                 fake.writeStagedOutputPath = true;
                 const direct = await initService.init({ directory: "second", cpn: "STM32C593RET6", name: "c593" });

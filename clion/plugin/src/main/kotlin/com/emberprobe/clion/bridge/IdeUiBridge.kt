@@ -63,6 +63,7 @@ class IdeUiBridge(
         host.registerRequestHandler("ui.openExternal") { params -> handleOpenExternal(params) }
         host.registerRequestHandler("ui.clipboardRead") { handleClipboardRead() }
         host.registerRequestHandler("ui.clipboardWrite") { params -> handleClipboardWrite(params) }
+        host.registerRequestHandler("ui.saveWorkspaceDocuments") { params -> handleSaveWorkspaceDocuments(params) }
         host.registerRequestHandler("ui.saveAll") { handleSaveAll() }
         host.registerRequestHandler("ui.executeCommand") { params -> handleExecuteCommand(params) }
 
@@ -443,6 +444,30 @@ class IdeUiBridge(
         val text = params?.get("text")?.asString.orEmpty()
         CopyPasteManager.getInstance().setContents(StringSelection(text))
         return CompletableFuture.completedFuture(true)
+    }
+
+    private fun handleSaveWorkspaceDocuments(params: JsonObject?): CompletableFuture<Any?> {
+        val future = CompletableFuture<Any?>()
+        invokeLater(future) {
+            try {
+                val requested = params?.get("root")?.asString.orEmpty()
+                val root = project.basePath?.let { File(it).toPath().toRealPath() }
+                if (root == null || requested.isBlank() || File(requested).toPath().toRealPath() != root) {
+                    future.complete(false)
+                    return@invokeLater
+                }
+                val manager = FileDocumentManager.getInstance()
+                val documents = manager.unsavedDocuments.filter { document ->
+                    val file = manager.getFile(document) ?: error("Save untitled documents before building")
+                    file.isInLocalFileSystem && file.toNioPath().toRealPath().startsWith(root)
+                }
+                documents.forEach { manager.saveDocument(it) }
+                future.complete(documents.none { manager.isDocumentUnsaved(it) })
+            } catch (ex: Exception) {
+                future.completeExceptionally(ex)
+            }
+        }
+        return future
     }
 
     private fun handleSaveAll(): CompletableFuture<Any?> {

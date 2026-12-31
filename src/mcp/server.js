@@ -99,6 +99,16 @@ function compactFlashSuccess(executed, plan, authorization) {
     };
 }
 
+function assertBatchResult(value) {
+    if (value?.status === "error" && value.failed > 0 && value.succeeded === 0) {
+        const first = value.registers?.[0] || value.results?.[0]?.error;
+        throw Object.assign(new Error(first?.message || first?.error || "All batch items failed"), {
+            code: first?.code || "BATCH_FAILED",
+            details: value
+        });
+    }
+}
+
 /**
  * @param {{ env?: NodeJS.ProcessEnv, cwd?: string, call?: typeof callVia, progressIntervalMs?: number, registryDir?: string, clock?: typeof SYSTEM_CLOCK }} [options]
  */
@@ -262,9 +272,12 @@ function createServer(options = {}) {
             }
             return results.success(deploymentProfiles !== undefined ? { ...plan, deploymentProfiles } : plan);
         }
-        if (!plan.ready) return results.rejected({ ok: false, type: "preflight", ...plan });
-        if (!fs.existsSync(plan.elf) || !flashCommon.safeFlashPlan(plan))
-            return results.rejected({ ok: false, type: "preflight", ...plan, notes: [...plan.notes, "Unsafe plan"] });
+        if (!plan.ready || !fs.existsSync(plan.elf) || !flashCommon.safeFlashPlan(plan))
+            throw Object.assign(new Error(plan.ready ? "Unsafe flash plan" : "Flash preflight failed"), {
+                code: "FLASH_PREFLIGHT_FAILED",
+                stage: "preflight",
+                details: { preflight: plan }
+            });
 
         const identity = flashCommon.flashRequest(plan);
         const execute = async (approval, authorization) => {
@@ -276,9 +289,12 @@ function createServer(options = {}) {
             );
             const failed = Number.isInteger(executed?.code) && executed.code !== 0;
             if (failed) {
-                return results.rejected({
-                    preflight: { ready: plan.ready, elf: plan.elf, target: plan.target, probe: plan.probe },
-                    ...confirm.withoutConfirmationId(executed)
+                throw Object.assign(new Error("Flash operation failed"), {
+                    code: "FLASH_OPERATION_FAILED",
+                    details: {
+                        preflight: { ready: plan.ready, elf: plan.elf, target: plan.target, probe: plan.probe },
+                        ...confirm.withoutConfirmationId(executed)
+                    }
                 });
             }
             return results.success(compactFlashSuccess(executed, plan, authorization));
@@ -341,8 +357,8 @@ function createServer(options = {}) {
                     });
                 return results.success({ workspaces });
             }
-            const binding = workspaceId ? bindings.get(workspaceId) : null;
-            if (workspaceId && !binding) {
+            const binding = bindings.get(workspaceId);
+            if (workspaceId !== undefined && !binding) {
                 throw Object.assign(
                     new Error("Unknown or expired workspaceId; call workspace_list to select a project"),
                     {
@@ -376,6 +392,7 @@ function createServer(options = {}) {
             const request = tool.request(args, { workspace: target });
             track(request.method, "execute");
             const value = await call(request.method, request.params || {}, request.timeoutMs);
+            assertBatchResult(value);
             return results.success(tool.result ? tool.result(value, args, { workspace: target }) : value);
         } catch (error) {
             return results.failure(error, { tool: tool.name, action: activeMethod, stage: activeStage });

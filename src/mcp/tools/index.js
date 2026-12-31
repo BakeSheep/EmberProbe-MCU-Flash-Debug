@@ -43,7 +43,7 @@ const TOOLS = [
 // workspace still works without it). Brittle contextId is removed.
 for (const tool of TOOLS) {
     if (tool.name !== "workspace_list") {
-        tool.inputSchema.properties.workspaceId = { type: "string" };
+        tool.inputSchema.properties.workspaceId = { type: "string", minLength: 1 };
     }
 }
 

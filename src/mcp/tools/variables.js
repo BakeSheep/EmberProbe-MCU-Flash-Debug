@@ -247,7 +247,7 @@ const VARIABLE_TOOLS = [
         title: "Query chart history or FFT",
         toolset: "core",
         description:
-            "Read archived chart data without hardware access: mode raw (points array + rows count), summary, or fft. Page with cursor + panelId.",
+            "Read archived chart data without hardware access: mode raw (points array + rows count), page summary (merge means weighted by count), or fft (1..8 series). Continue with cursor + panelId.",
         methods: ["chart.history.query", "chart.fft"],
         cancellable: true,
         inputSchema: {
@@ -261,7 +261,9 @@ const VARIABLE_TOOLS = [
                 maxPoints: int("", 1, 1000, { default: 200 }),
                 cursor: str("", { minLength: 1 })
             }),
-            oneOf: [{ required: ["variables"] }, { required: ["cursor"] }]
+            oneOf: [{ required: ["variables"] }, { required: ["cursor"] }],
+            if: { required: ["mode"], properties: { mode: { const: "fft" } } },
+            then: { required: ["variables"], properties: { variables: { maxItems: 8 } } }
         },
         resolveMethod: (args) => (args?.mode === "fft" ? "chart.fft" : "chart.history.query"),
         request: (args) => {
@@ -292,7 +294,14 @@ const VARIABLE_TOOLS = [
             }
             return {
                 method: "chart.history.query",
-                params: { ...rest, ...(mode === "summary" ? { summaryOnly: true } : {}) }
+                params: {
+                    ...rest,
+                    ...(mode === "summary"
+                        ? { summaryOnly: true }
+                        : args.mode === "raw" && args.cursor
+                          ? { summaryOnly: false }
+                          : {})
+                }
             };
         }
     },

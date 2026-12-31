@@ -46,7 +46,7 @@
                     "</strong><span>" +
                     percent +
                     '</span></div><div class="memory-region-size">' +
-                    esc(bytes(region.used)) +
+                    esc(bytes(region.allocatedBytes ?? region.sectionBytes ?? region.used)) +
                     " / " +
                     esc(bytes(region.capacity)) +
                     '</div><progress max="100" value="' +

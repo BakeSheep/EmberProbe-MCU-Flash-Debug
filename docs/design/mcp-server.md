@@ -115,7 +115,7 @@ MCP 固定暴露 `core`、`debug` 和 `cubemx` 的全部 **41 个工具**和 6 �
 - schema 手写在 `src/mcp/tools/*.js`，全部 `additionalProperties: false`；`probeSerial` 保持字符串原样传递。每个工具必须声明 `resolveMethod(args)`，用于失败和诊断中的精确动作归因。最终校验仍由 Bridge 完成。
 - 漂移测试（`test/mcp-tools.test.js`）要求每个工具对应现有的 Bridge 路由，每个路由要么被映射，要么列入显式排除清单，并守卫 `tools/list` 总字节数与单工具 schema 上限。
 - `workspace_config` 统一修改高频绑定（`elf`、`mcu`、`debugger`、`svd`、`iocPath`、`adapterSpeedKhz`、`transport`）、`svdHash`、`memorySource`、`probeSerial`、`debugSession`、`resetPermissions` 以及其他 `settings` 扩展键，并返回最新 `stateVersion`。修改非 `elf` 项时容忍旧 `elf` 文件已删除或移动。机器级工具路径写入用户设置，资源级外部 GDB 设置在多根工作区按 Bridge 主文件夹保存，其余设置写入工作区。修改工具路径、脚本、外部 GDB、RTT 日志文件设置或含 `mode` 的 `rtt.channels` 时，默认由宿主弹窗确认；若已在侧栏开启完全访问，则免弹窗执行。
-- `project_build` 在已绑定的受信任工作区中仅保存工作区内的已修改文档（拒绝未命名的脏文档），执行 IDE/CMake 构建并同步刷新 ELF 索引，返回 `stage`、`exitCode`、`buildDir`、`preset`、脱敏有界 `diagnosticTail`（≤ 8 KiB）、`elfCandidates` 与 `stateVersion`。
+- `project_build` 在已绑定的受信任工作区中仅保存工作区内的已修改文档（拒绝未命名的脏文档），用 `directory` 指定相对工程目录（`.` 表示根目录）。省略时沿用唯一的 CubeMX 工程，多工程要求明确选择。子工程在核验过的目录内执行 CMake preset，只有一个可选 preset 时可省略名称。构建后只在该工程内查找 ELF，同步刷新已绑定的 ELF 索引，刷新或发现失败时保留 `warnings`，不自动切换固件，返回 `stage`、`exitCode`、`buildDir`、`preset`、脱敏有界 `diagnosticTail`（≤ 8 KiB）、`elfCandidates` 与 `stateVersion`。
 - `flash_plan` 合并只读烧录预检与离线部署预览（传 `profile`/`scope` 时路由到 `deployment.plan`）。`flash_program` / `flash_verify` 先运行预检（`flashCommon.preflight`）；`ready === false` 时直接返回诊断。烧录成功响应剥离内部 OpenOCD Tcl `commands`/`lines` 与冗余 `preflight`，保持紧凑结果。
 - `probe_list` 支持 `scanTargets: true` 读取已连接芯片身份。`probe_select` 支持 `deviceId` 与 `rebindTarget: true`（用于在确认板卡恢复后重新核验并解除 `PROBE_TARGET_MISMATCH`；若观测读数为全 0 则拒绝重绑）。
 - `debug_control` 合并 `start`、`attach`、`pause`、`continue`、`stepOver`、`stepIn`、`stepOut`、`restart`、`stop`。`debug_inspect` 合并 `snapshot`、`threads`、`stack`、`scopes`、`variables`、`breakpoints`；`frame` 与 `reference` 是 Bridge 返回的字符串句柄，非 DAP 整数。`debug_breakpoints` 负责增删启停源码、函数与硬件数据断点。
@@ -123,7 +123,7 @@ MCP 固定暴露 `core`、`debug` 和 `cubemx` 的全部 **41 个工具**和 6 �
 - `target_control` 在非调试状态下暂停、继续或复位目标（需先 `chip_read`）。
 - `variables_list` 按 `query`/`userOnly` 分页搜索 ELF 符号，传入 `symbol` 时分页展开该变量的 DWARF 成员。`variables_read` 默认单次读取，传 `count >= 2` 时执行有界短采样（≤ 25 分钟）。`watch_update` 统一增删观测变量，`sampling_control` 统一 `start`、`stop`、`configure`。
 - `chart_history_query` 统一 `mode: "raw" | "summary" | "fft"`，读取历史归档而无需接触硬件。`chart_history_clear` 需显式 `panelId`；`chart_export_csv` 导出工作区相对 `.csv` 文件或 ≤ 32 KiB 内联内容。
-- `rtt_control` 合并 `start`、`stop`、`configure`、`record_start`、`record_stop`。`rtt_read` 支持事件驱动有界等待（`waitMs` 0..10000、`minBytes`，单通道同时最多 8 个等待者，超限报 `RTT_WAIT_LIMIT_EXCEEDED`），数据到达、取消或会话停止时立即唤醒。`rtt_write` 返回 `generation`、`beforeCursor`、`afterCursor`，可直接衔接下一次 `rtt_read`。
+- `rtt_control` 合并 `start`、`stop`、`configure`、`record_start`、`record_stop`。`rtt_read` 支持事件驱动有界等待（`waitMs` 0..10000、`minBytes`，单通道同时最多 8 个等待者，超限报 `RTT_WAIT_LIMIT_EXCEEDED`），数据到达、取消或会话停止时立即唤醒。`rtt_write` 返回 `generation`、`beforeCursor`、`afterCursor`。读取回包时用同一 `generation` 和 `beforeCursor`，因为写入完成之前可能已经收到回包。
 - `svd_list` 返回库条目与哈希（绑定改用 `workspace_config({ svdHash })`）；`svd_download` 在非交互 Agent 环境下对多候选或未接受许可明确返回 `SVD_CANDIDATE_AMBIGUOUS` / `SVD_LICENSE_REQUIRED` 而非阻塞弹窗。
 - `elf_analyze` 返回双口径内存指标：`allocatedBytes`/`allocatedPercent`（实际段占用为主指标）与 `spanBytes`/`spanPercent`（地址高水位跨度）及 `reservedBytes`/`unallocatedGapBytes`。
 - `cubemx_inspect` 合并 `mode: "summary" | "keys" | "commands" | "quick_check" | "status"`，其中 `commands` 暴露 CubeMX2 只读/写命令白名单。`cubemx_query` 跳过无需 `-p` 的命令（如 `peripherals description`），返回结构化 `ok`/`partial`/`error` 与逐项 `index`。`cubemx_prepare` 统一传统 `.ioc` 内联 `changes`/`deletions`/`changesFile`/`candidatePath` 与 `.ioc2` `operations`。`cubemx_generate` 以 `wait`（默认 `true`）统一同步等待与后台启动。`cubemx_operation` 合并 `deep_check` 与 `cancel`。`cubemx_init` 在已绑定的受信任工作区内初始化 `.ioc`/`.ioc2` 工程（替代已移除的独立 `project_initialize`）。
@@ -150,7 +150,7 @@ MCP 服务器不会因为用户的初始请求就选择 `remember`，也不会�
 
 ## 归档和批量读取
 
-`chart_history_query` 在历史 Worker 中按归档块的时间索引定位，跳过未选列。首次读取在等待写入前固定已写入和已排队数据的字节上限，等索引覆盖该上限后按上限裁剪末块。后续请求携带 `cursor`，多面板时继续指定相同的 `panelId`。游标绑定归档文件、scope 和清空代次，有效期 5 分钟，每个归档最多保留 64 个。新追加的同时间戳数据不会混入已有分页。归档已满或出错时检查 `historyTruncated`。
+`chart_history_query` 在历史 Worker 中按归档块的时间索引定位，跳过未选列。首次读取在等待写入前固定已写入和已排队数据的字节上限，等索引覆盖该上限后按上限裁剪末块。后续请求携带 `cursor`，多面板时继续指定相同的 `panelId`。游标绑定归档文件、scope 和清空代次，有效期 5 分钟，每个归档最多保留 64 个。新追加的同时间戳数据不会混入已有分页。归档已满或出错时检查 `historyTruncated`。`summaryScope: "page"` 表示每页独立统计。用 `mode: "summary"` 和 `cursor` 续页，按列累加计数、合并极值、按 `count` 加权计算均值，取最后一个非空页的 `last`。FFT 每次最多 8 个序列，raw 和 summary 最多 16 个。
 
 原始点每页默认 200 行，最多 1000 行或约 32000 个 JSON 字符。每页扫描最多约 16 MiB，按块检查。统计仅覆盖当前页，摘要模式（`mode: "summary"`）跳过行数限制和原始点回传，仍需检查 `nextCursor`。`mode: "fft"` 提取已打开波形图的频谱峰值。查询不会触发采样启动、重配置、目标读取或用户面板操作。
 

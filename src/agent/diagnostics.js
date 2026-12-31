@@ -5,6 +5,21 @@ const { DIAGNOSTICS_DATA } = require("./diagnosticsData");
 const { DIAGNOSTICS_EXTENDED } = require("./diagnosticsExtended");
 
 const DIAGNOSTICS = {
+    FLASH_PREFLIGHT_FAILED: [
+        "configuration",
+        "烧录预检未通过。",
+        ["检查 details.preflight 和 flash_plan 的提示，修正配置后重试。"],
+        false
+    ],
+    FLASH_OPERATION_FAILED: ["hardware", "烧录或校验失败。", ["先检查返回的日志与目标状态，不要自动重复烧录。"], false],
+    HISTORY_NOT_RECORDED: [
+        "history",
+        "尚无归档采样数据。",
+        ["通过 workspace_status 的 charts 段核对面板和已记录的变量。"],
+        false
+    ],
+    REQUEST_TOO_LARGE: ["input", "请求超过 Bridge 的大小限制。", ["缩小请求内容或拆分批次。"], false],
+    BATCH_FAILED: ["input", "全部批量读取失败。", ["根据 details 中的逐项错误检查请求。"], false],
     // --- RTT ---
     RTT_NOT_RUNNING: [
         "rtt_state",

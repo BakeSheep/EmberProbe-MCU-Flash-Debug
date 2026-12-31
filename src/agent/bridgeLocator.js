@@ -218,7 +218,19 @@ function matchRegistry(entries, target, exclude) {
 // Resolve all client roots against one registry snapshot. Never silently pick another
 // project for a later step of a single operation (including approval and export).
 function availableWorkspaces(options) {
-    return readRegistry(registryDirs(options)).filter(
+    let entries = readRegistry(registryDirs(options));
+    const workspace = options.env.EMBERPROBE_WORKSPACE;
+    if (workspace && !options.instance) {
+        const { best, disabled } = matchRegistry(entries, canonicalPath(workspace), new Set());
+        if (disabled) return [];
+        entries = best
+            .filter(
+                ({ entry, matchedRoot }) =>
+                    entry.primaryWorkspace && canonicalPath(matchedRoot) === canonicalPath(entry.primaryWorkspace)
+            )
+            .map(({ entry }) => entry);
+    }
+    return entries.filter(
         (e) =>
             hasEndpoint(e) &&
             (e.protocol ?? 1) >= MIN_BRIDGE_PROTOCOL &&
@@ -227,7 +239,8 @@ function availableWorkspaces(options) {
             isAlive(e.pid) &&
             e.primaryWorkspace &&
             (!options.instance || options.instance === e.instanceId) &&
-            (!options.env.EMBERPROBE_WORKSPACE ||
+            (!options.instance ||
+                !workspace ||
                 canonicalPath(options.env.EMBERPROBE_WORKSPACE) === canonicalPath(e.primaryWorkspace))
     );
 }
