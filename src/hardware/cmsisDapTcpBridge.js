@@ -289,6 +289,7 @@ class CmsisDapTcpBridge {
                             return;
                         }
                         let rsp = outcome.rsp;
+                        const advertisedSize1024 = rsp.equals(SIZE_1024);
                         if (
                             this.maxPacketSize &&
                             req.length === 2 &&
@@ -317,7 +318,7 @@ class CmsisDapTcpBridge {
                                         ? Math.min(requested, this.negotiatedLimit, this.transport.packetCount || 1)
                                         : 1;
                             }
-                            offered = offer > 1 && req.equals(PACKET_SIZE) && rsp.equals(SIZE_1024);
+                            offered = offer > 1 && req.equals(PACKET_SIZE) && advertisedSize1024;
                             telemetry.offeredLimit = offered ? offer : 1;
                             if (offered) rsp = Buffer.concat([rsp, PIPELINE_V1]);
                         } else if (isPktCountQuery) {

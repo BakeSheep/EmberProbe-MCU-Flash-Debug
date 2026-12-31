@@ -26,6 +26,7 @@ const KITTYLINK_MAX_DAP_PACKET = 1019;
 
 const FRAME_MAGIC = Buffer.from("KLY1", "ascii");
 const MAX_FRAME = 64 * 1024;
+const MAX_KITTYLINK_IN_FLIGHT = 4;
 const FRAME = Object.freeze({
     HELLO: 0x01,
     LEASE: 0x02,
@@ -81,7 +82,7 @@ class KittyLinkConnection {
         this.socket = socket;
         this._buffer = Buffer.alloc(0);
         this._queue = [];
-        this._active = null;
+        this._inflight = [];
         this._closed = false;
         this._closeError = null;
         socket.setNoDelay(true);
@@ -115,9 +116,18 @@ class KittyLinkConnection {
         return new Promise((resolve, reject) => {
             const timer = setTimeout(() => {
                 const index = this._queue.findIndex((entry) => entry.resolve === resolve);
-                if (index >= 0) this._queue.splice(index, 1);
-                else if (this._active?.resolve === resolve) this._active.timedOut = true;
-                reject(frameError("KittyLink request timed out", "KITTYLINK_TIMEOUT"));
+                if (index >= 0) {
+                    this._queue.splice(index, 1);
+                    reject(frameError("KittyLink request timed out", "KITTYLINK_TIMEOUT"));
+                    return;
+                }
+                const inFlight = this._inflight.find((entry) => entry.resolve === resolve);
+                if (inFlight) {
+                    inFlight.timedOut = true;
+                    const error = frameError("KittyLink request timed out", "KITTYLINK_TIMEOUT");
+                    this._fail(error);
+                    this.socket.destroy();
+                }
             }, timeoutMs);
             timer.unref?.();
             this._queue.push({ type, payload, expectedType, resolve, reject, timer, priority });
@@ -126,20 +136,21 @@ class KittyLinkConnection {
     }
 
     _pump() {
-        if (this._active || this._closed || !this._queue.length) return;
-        let index = 0;
-        for (let i = 1; i < this._queue.length; i += 1) {
-            if (this._queue[i].priority > this._queue[index].priority) index = i;
-        }
-        const [entry] = this._queue.splice(index, 1);
-        this._active = entry;
-        try {
-            this.socket.write(encodeFrame(entry.type, entry.payload));
-        } catch (error) {
-            this._active = null;
-            clearTimeout(entry.timer);
-            entry.reject(error);
-            this._pump();
+        while (!this._closed && this._queue.length && this._inflight.length < MAX_KITTYLINK_IN_FLIGHT) {
+            let index = 0;
+            for (let i = 1; i < this._queue.length; i += 1) {
+                if (this._queue[i].priority > this._queue[index].priority) index = i;
+            }
+            const [entry] = this._queue.splice(index, 1);
+            this._inflight.push(entry);
+            try {
+                this.socket.write(encodeFrame(entry.type, entry.payload));
+            } catch (error) {
+                const activeIndex = this._inflight.indexOf(entry);
+                if (activeIndex >= 0) this._inflight.splice(activeIndex, 1);
+                clearTimeout(entry.timer);
+                entry.reject(error);
+            }
         }
     }
 
@@ -159,21 +170,22 @@ class KittyLinkConnection {
             if (this._buffer.length < 9 + length) return;
             const payload = Buffer.from(this._buffer.subarray(9, 9 + length));
             this._buffer = this._buffer.subarray(9 + length);
-            const entry = this._active;
-            this._active = null;
-            if (entry) {
-                clearTimeout(entry.timer);
-                if (entry.timedOut) {
-                    /* Late answer after caller timeout; discard it. */
-                } else if (type !== entry.expectedType) {
-                    entry.reject(
-                        frameError(
-                            `Unexpected KittyLink response 0x${type.toString(16)} (expected 0x${entry.expectedType.toString(16)})`
-                        )
-                    );
-                } else {
-                    entry.resolve({ type, payload });
-                }
+            const entry = this._inflight.shift();
+            if (!entry) {
+                this._fail(frameError("Unexpected KittyLink response with no request in flight"));
+                return;
+            }
+            clearTimeout(entry.timer);
+            if (entry.timedOut) {
+                /* Late answer after caller timeout; discard it. */
+            } else if (type !== entry.expectedType) {
+                entry.reject(
+                    frameError(
+                        `Unexpected KittyLink response 0x${type.toString(16)} (expected 0x${entry.expectedType.toString(16)})`
+                    )
+                );
+            } else {
+                entry.resolve({ type, payload });
             }
             this._pump();
         }
@@ -290,10 +302,9 @@ class KittyLinkConnection {
         if (this._closed) return;
         this._closed = true;
         this._closeError = error;
-        if (this._active) {
-            clearTimeout(this._active.timer);
-            this._active.reject(error);
-            this._active = null;
+        for (const entry of this._inflight.splice(0)) {
+            clearTimeout(entry.timer);
+            entry.reject(error);
         }
         for (const entry of this._queue.splice(0)) {
             clearTimeout(entry.timer);
@@ -1244,7 +1255,7 @@ class KittyLinkService {
         return new CmsisDapTcpBridge({
             transport: {
                 packetSize: KITTYLINK_MAX_DAP_PACKET,
-                packetCount: 1,
+                packetCount: 4,
                 dapExchange: async (request) => {
                     const slot = currentSlot();
                     if (slot === null) throw frameError("KittyLink 槽位已断开", "KITTYLINK_DISCONNECTED");
@@ -1263,9 +1274,10 @@ class KittyLinkService {
                     if (slot !== null) await connection.dap(slot, Buffer.from([0x07])).catch(() => {});
                 }
             },
-            maxPacketCount: 1,
-            negotiatedLimit: 1,
+            maxPacketCount: 4,
+            negotiatedLimit: 4,
             maxPacketSize: KITTYLINK_MAX_DAP_PACKET,
+            pipelineReady: async () => 4,
             onError: (error) => this.output.appendLine(`Bridge error: ${error.message}`)
         });
     }

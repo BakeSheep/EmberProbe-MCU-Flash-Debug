@@ -5,9 +5,9 @@
 | 项目 | 内容 |
 | --- | --- |
 | 原始工程 | EmberProbe `v0.9.8`，Git 提交 `9c85481` |
-| 修改后版本 | EmberProbe `v0.9.21` |
+| 修改后版本 | EmberProbe `v0.9.22` |
 | 修改目录 | `E:\EmberProbe-MCU-Flash-Debug` |
-| 安装包 | `C:\Users\Administrator\Desktop\KittyLink-EmberProbe-0.9.21-win32-x64.vsix` |
+| 安装包 | `C:\Users\Administrator\Desktop\KittyLink-EmberProbe-0.9.22-win32-x64.vsix` |
 | 配套固件/网关仓库 | `C:\Users\Administrator\Desktop\DAPLink\KittyLink`，GitHub `youyucat/KittyLink` |
 
 本次修改的核心目标：在不改动原版 EmberProbe 日常 USB 调试能力的前提下，新增
@@ -105,6 +105,9 @@ Error: unable to find a matching CMSIS-DAP device
   - 桥接入口也拒绝超过 1019 字节的 DAP 包，避免 STM32F4 等大块 Flash 写入时
     触发 `DAP_TransferBlock` 超限、TCP 桥断开，随后出现
     `CMD_DAP_SWJ_CLOCK failed` / `CMD_DISCONNECT failed` / `CMD_LED failed`。
+  - DAPP v1 协商保存钳制前是否为 1024 字节的判定，因此钳制到 1019 后 OpenOCD 仍能
+    协商 4 深度 PacketCount。
+  - `KittyLinkConnection` 同一 KLY1 连接最多 4 条请求在途，响应按发送顺序匹配。
 - `src/backends/openocd/deployment.js`：
   - 为 KittyLink 生成 TCP profile/endpoint 身份，不再强制要求 USB 序列号。
 - `src/services/flashService.js`：
@@ -204,7 +207,7 @@ Agent MCP 新增工具：
 
 `package.json`：
 
-- 版本从 `0.9.8` 升至 `0.9.21`。
+- 版本从 `0.9.8` 升至 `0.9.22`。
 - 增加 KittyLink 命令和设置声明。
 - `files` 增加 `resources/kittylink/**/*`。
 
@@ -241,6 +244,9 @@ Agent MCP 新增工具：
 - 修改固定配对码后，如果网关正在运行，直接提供“立即重启”选项使新配对码生效。
 - 虚拟 COM 界面新增外部 COM 口复制按钮，并明确 `clientPort` 供 VOFA、外部
   串口工具和 Agent 使用，`bridgePort` 只供 EmberProbe 内部桥接使用。
+- KittyLink 端到端 DAP 流水线：DAPP v1 在 1019 字节钳制后仍能正确协商；同一 KLY1
+  连接最多 4 条请求在途；网关按连接顺序回包并批量提交同槽 USB 请求；发送端 Hub 支持
+  4 深度异步无线窗口，旧发送端自动回退单包。
 
 ## 4. 配套 KittyLink 固件/网关修改
 
@@ -300,7 +306,7 @@ Agent MCP 新增工具：
 
 ## 6. 验证记录
 
-- EmberProbe `npm run check:syntax`：446 个源文件通过。
+- EmberProbe `npm run check:syntax`：430 个源文件通过。
 - EmberProbe TypeScript 检查：通过。
 - EmberProbe 定向测试：
   - `kitty-link.test.js`
@@ -310,10 +316,12 @@ Agent MCP 新增工具：
   - `webview.test.js`
   - `configuration-store.test.js`
   - `i18n-keys.test.js`
-- EmberProbe `npm run test:fast`：170 个文件中 169 个通过；唯一失败是 Windows 8.3
-  临时目录路径差异导致的既有 `auto-detect` 环境测试，与本次 KittyLink 改动无关。
-- KittyLink 固件宿主测试：`75 + 2` 个用例通过。
-- KittyLink 网关 Rust 测试：全部通过（含新增 UART `WAIT` 和跨槽位独立性测试）。
+- EmberProbe `npm run test:fast`：170 个文件全部通过。
+- KittyLink 固件宿主测试：基础、Horco 板级和 Hub 流水线 3 组全部通过。
+- KittyLink Hub 模拟基准：相同 CSMA 链路、32 条 DAP 命令，同步停等 `11530 us`，
+  4 深度流水线 `10090 us`，约提升 14% 吞吐。
+- KittyLink 网关 Rust 测试：9 个单元测试和 4 个连接级集成测试全部通过
+  （含 UART `WAIT`、同槽批量 USB、跨槽位独立性和队列交接）。
 - ESP-IDF 5.5.6：Horco Radio 与 Wi-Fi 两个镜像均完整编译、链接和生成合并镜像。
 - 产物校验：`firmware/bin/*.bin` 和 `host/bin/kittylink-gateway.exe` 的 SHA-256 已写入
   KittyLink 仓库 `SHA256SUMS`。

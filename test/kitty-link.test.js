@@ -58,11 +58,19 @@ async function withFakeGateway(run, options = {}) {
     metrics.slotsQueries = 0;
     metrics.pingQueries = 0;
     metrics.leaseRequests ||= [];
+    metrics.dapRequests = 0;
+    metrics.maxDapInFlight = 0;
     const listedSlots = options.slots || [{ slot: 2, valid: true, online: true, alias: "motor", busy: false }];
     const helloSlots = options.helloSlots || [];
     const server = net.createServer((socket) => {
         sockets.add(socket);
-        const state = { buffer: Buffer.alloc(0) };
+        const state = { buffer: Buffer.alloc(0), heldDap: [], dapInFlight: 0 };
+        const flushHeldDap = () => {
+            for (const held of state.heldDap.splice(0)) {
+                socket.write(encodeFrame(held.responseType, held.payload));
+            }
+            state.dapInFlight = 0;
+        };
         socket.on("data", (chunk) => {
             state.buffer = Buffer.concat([state.buffer, chunk]);
             for (const frame of readFrames(state)) {
@@ -113,6 +121,14 @@ async function withFakeGateway(run, options = {}) {
                         dap.length === 2 && dap[0] === 0x00 && dap[1] === 0xff
                             ? Buffer.from([0, 0, 2, 0, 4])
                             : Buffer.concat([Buffer.from([0]), dap]);
+                    metrics.dapRequests += 1;
+                    if (options.dapBatchWindow) {
+                        state.heldDap.push({ responseType, payload });
+                        state.dapInFlight = state.heldDap.length;
+                        metrics.maxDapInFlight = Math.max(metrics.maxDapInFlight, state.dapInFlight);
+                        if (state.heldDap.length >= options.dapBatchWindow) flushHeldDap();
+                        continue;
+                    }
                 } else if (frame.type === FRAME.PING) {
                     metrics.pingQueries += 1;
                     responseType = FRAME.PING_RESPONSE;
@@ -179,6 +195,49 @@ function sendBridgeDap(socket, request) {
     });
 }
 
+function sendBridgeDapBatch(socket, requests) {
+    return new Promise((resolve, reject) => {
+        const expected = requests.length;
+        const replies = [];
+        let rx = Buffer.alloc(0);
+        const cleanup = () => {
+            socket.off("data", onData);
+            socket.off("error", onError);
+            socket.off("close", onClose);
+        };
+        const onData = (chunk) => {
+            rx = Buffer.concat([rx, chunk]);
+            while (rx.length >= 8) {
+                const length = rx.readUInt16LE(4);
+                if (rx.length < 8 + length) return;
+                replies.push({
+                    signature: rx.readUInt32LE(0),
+                    type: rx[6],
+                    payload: rx.subarray(8, 8 + length)
+                });
+                rx = rx.subarray(8 + length);
+                if (replies.length === expected) {
+                    cleanup();
+                    resolve(replies);
+                    return;
+                }
+            }
+        };
+        const onError = (error) => {
+            cleanup();
+            reject(error);
+        };
+        const onClose = () => {
+            cleanup();
+            reject(new Error("CMSIS-DAP TCP bridge closed before replying"));
+        };
+        socket.on("data", onData);
+        socket.once("error", onError);
+        socket.once("close", onClose);
+        socket.write(Buffer.concat(requests.map((request) => encodeTcpDapPacket(request, TCP_REQ_TYPE))));
+    });
+}
+
 async function main() {
     assert.deepStrictEqual(parseGatewayAddress("192.168.1.20:9123"), { host: "192.168.1.20", port: 9123 });
     assert.deepStrictEqual(parseGatewayAddress("gateway.local"), { host: "gateway.local", port: 8765 });
@@ -215,6 +274,29 @@ async function main() {
         assert.strictEqual((await connection.release(2)).ok, true);
         connection.close();
     });
+
+    {
+        const metrics = {};
+        await withFakeGateway(
+            async (port) => {
+                const connection = await KittyLinkConnection.connect("127.0.0.1", port);
+                await connection.hello({ pairingCode: "123456" });
+                await connection.lease(2);
+                const replies = await Promise.all(
+                    [1, 2, 3, 4].map((marker) => connection.dap(2, Buffer.from([0x05, marker])))
+                );
+                assert.deepStrictEqual(
+                    replies.map((reply) => reply[1]),
+                    [1, 2, 3, 4]
+                );
+                await connection.release(2);
+                connection.close();
+            },
+            { metrics, dapBatchWindow: 4 }
+        );
+        assert.strictEqual(metrics.dapRequests, 4);
+        assert.strictEqual(metrics.maxDapInFlight, 4);
+    }
 
     {
         const metrics = {};
@@ -915,6 +997,23 @@ async function main() {
     }
 
     {
+        const service = Object.create(KittyLinkService.prototype);
+        service.slot = 2;
+        service._dapInFlight = 0;
+        service._lastDapAt = 0;
+        service.output = { appendLine() {} };
+        const bridge = service._createDapBridge({
+            async dap() {
+                return Buffer.from([0x05, 0x00]);
+            }
+        });
+        assert.strictEqual(bridge.maxPacketCount, 4);
+        assert.strictEqual(bridge.negotiatedLimit, 4);
+        assert.strictEqual(bridge.transport.packetCount, 4);
+        assert.strictEqual(await bridge.pipelineReady(), 4);
+    }
+
+    {
         let largePacketLength = 0;
         const bridge = new CmsisDapTcpBridge({
             maxPacketSize: 1019,
@@ -945,6 +1044,65 @@ async function main() {
             const result = await sendBridgeDap(client, blockWrite);
             assert.deepStrictEqual([...result.payload], [0x06, 0x00]);
             assert.strictEqual(largePacketLength, 1019);
+        } finally {
+            client.destroy();
+            await bridge.stop();
+        }
+    }
+
+    {
+        let active = 0;
+        let peak = 0;
+        const bridge = new CmsisDapTcpBridge({
+            maxPacketSize: 1019,
+            maxPacketCount: 4,
+            negotiatedLimit: 4,
+            pipelineReady: async () => 4,
+            transport: {
+                packetSize: 1019,
+                packetCount: 4,
+                async dapExchange(request) {
+                    if (request.length === 2 && request[0] === 0x00 && request[1] === 0xff) {
+                        return Buffer.from([0x00, 0x02, 0x00, 0x04]);
+                    }
+                    if (request.length === 2 && request[0] === 0x00 && request[1] === 0xfe) {
+                        return Buffer.from([0x00, 0x01, 0x04]);
+                    }
+                    active += 1;
+                    peak = Math.max(peak, active);
+                    await new Promise((resolve) => setTimeout(resolve, 20));
+                    active -= 1;
+                    return Buffer.from([request[0], 0x00]);
+                }
+            }
+        });
+        const port = await bridge.start();
+        const client = await new Promise((resolve, reject) => {
+            const socket = net.createConnection({ host: "127.0.0.1", port }, () => resolve(socket));
+            socket.once("error", reject);
+        });
+        try {
+            const info = await sendBridgeDap(client, Buffer.from([0x00, 0xff]));
+            assert.strictEqual(info.payload.length, 9);
+            assert.strictEqual(info.payload.subarray(4).toString("ascii"), "DAPP\x01");
+            const ack = await sendBridgeDap(client, Buffer.from([0x00, 0xfe, 0x44, 0x41, 0x50, 0x50, 0x01]));
+            assert.deepStrictEqual([...ack.payload], [0x00, 0x01, 0x04]);
+            const replies = await sendBridgeDapBatch(
+                client,
+                [1, 2, 3, 4].map((marker) => Buffer.from([0x05, marker]))
+            );
+            assert.deepStrictEqual(
+                replies.map((reply) => [reply.payload[0], reply.payload[1]]),
+                [
+                    [0x05, 0],
+                    [0x05, 0],
+                    [0x05, 0],
+                    [0x05, 0]
+                ]
+            );
+            assert.strictEqual(peak, 4);
+            assert.strictEqual(bridge.lastConnectionTelemetry.clientAckedDappV1, true);
+            assert.strictEqual(bridge.lastConnectionTelemetry.finalPacketCount, 4);
         } finally {
             client.destroy();
             await bridge.stop();
