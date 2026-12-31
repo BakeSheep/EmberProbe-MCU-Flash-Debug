@@ -2,7 +2,7 @@
   "name": "emberprobe",
   "displayName": "EmberProbe - MCU Flash & Debug",
   "description": "Agent友好的现代化Cortex-M与RISC-V调试插件",
-  "version": "0.9.20",
+  "version": "0.9.21",
   "publisher": "BakeSheep",
   "repository": {
     "type": "git",
@@ -208,7 +208,7 @@
       },
       {
         "command": "emberprobe.kittyLink.virtualCom",
-        "title": "KittyLink: 安装/配置虚拟串口"
+        "title": "KittyLink: 创建/配置虚拟 COM（VOFA/Agent）"
       },
       {
         "command": "emberprobe.kittyLink.configureUart",

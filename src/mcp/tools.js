@@ -300,7 +300,7 @@ const TOOLS = [
         toolset: "core",
         title: "Read KittyLink target UART status",
         description:
-            "Read the KittyLink virtual COM port, internal COM bridge, local UART TCP endpoint, baud settings, counters and whether UART is waiting for a flash/debug/sampling operation to finish.",
+            "Read the KittyLink target UART status. virtualComPair.clientPort (externalComPort) is the real COM port for VOFA, external serial tools or an Agent; virtualComPair.bridgePort (internalBridgePort) is reserved for EmberProbe and must not be opened externally. Also returns the local UART TCP endpoint, baud settings, counters and whether UART is waiting for a flash/debug/sampling operation to finish.",
         methods: ["uart.status"],
         inputSchema: object(),
         request: () => ({ method: "uart.status" })

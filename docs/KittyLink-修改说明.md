@@ -5,9 +5,9 @@
 | 项目 | 内容 |
 | --- | --- |
 | 原始工程 | EmberProbe `v0.9.8`，Git 提交 `9c85481` |
-| 修改后版本 | EmberProbe `v0.9.20` |
+| 修改后版本 | EmberProbe `v0.9.21` |
 | 修改目录 | `E:\EmberProbe-MCU-Flash-Debug` |
-| 安装包 | `C:\Users\Administrator\Desktop\KittyLink-EmberProbe-0.9.20-win32-x64.vsix` |
+| 安装包 | `C:\Users\Administrator\Desktop\KittyLink-EmberProbe-0.9.21-win32-x64.vsix` |
 | 配套固件/网关仓库 | `C:\Users\Administrator\Desktop\DAPLink\KittyLink`，GitHub `youyucat/KittyLink` |
 
 本次修改的核心目标：在不改动原版 EmberProbe 日常 USB 调试能力的前提下，新增
@@ -115,12 +115,12 @@ Error: unable to find a matching CMSIS-DAP device
 
 ### 3.3 目标 UART、虚拟 COM 与 Agent 工具
 
-新增侧栏“目标串口 / Agent COM”区域，提供：
+新增侧栏“目标串口 / VOFA / Agent COM”区域，提供：
 
 - 当前串口状态、波特率、数据位、校验位、停止位。
 - 虚拟 COM 与内部桥接端口显示。
 - Raw UART TCP 地址显示。
-- “安装/配置虚拟串口”和“配置串口”操作。
+- “创建 VOFA/Agent 虚拟 COM”、“复制 COM 口”和“配置串口”操作。
 
 虚拟 COM 实现：
 
@@ -129,6 +129,20 @@ Error: unable to find a matching CMSIS-DAP device
 - 通过扩展内的 `ensure-com0com-pair.ps1` 调用 `setupc.exe` 创建 COM 端口对。
 - 安装/配对只执行一次，工作区状态中保存客户端 COM 和内部桥接 COM。
 - 虚拟 COM 的字节流由插件内部 `KittyLinkUartSession` 轮询接收端 UART1 完成。
+
+VOFA / 外部串口工具用法：
+
+- 在 KittyLink 面板点击“创建 VOFA/Agent 虚拟 COM”，首次使用时由插件完成
+  com0com 安装和端口配对。
+- 面板显示两个 COM 时，VOFA、串口调试助手或 Agent 打开 `clientPort`
+  （状态字段 `externalComPort`）；`bridgePort` 是 EmberProbe 内部桥接口，
+  不要用其他软件打开。
+- 面板支持一键复制外部 COM 口。外部工具不需要连接 UART TCP，也不需要为
+  KittyLink 单独改走 TCP。
+- 目标 UART 的波特率、数据位、校验位和停止位在 KittyLink 面板中配置。
+  VOFA 选择相同参数即可；在 VOFA 中修改波特率不会修改接收端目标 UART 配置。
+- 扩展窗口需要保持运行。com0com 的同一端同一时间只允许一个外部程序打开；
+  需要换工具时先关闭当前占用 `clientPort` 的程序。
 
 Agent MCP 新增工具：
 
@@ -190,7 +204,7 @@ Agent MCP 新增工具：
 
 `package.json`：
 
-- 版本从 `0.9.8` 升至 `0.9.20`。
+- 版本从 `0.9.8` 升至 `0.9.21`。
 - 增加 KittyLink 命令和设置声明。
 - `files` 增加 `resources/kittylink/**/*`。
 
@@ -225,10 +239,12 @@ Agent MCP 新增工具：
 - KittyLink 虚拟探针标题改为“KittyLink · 槽位 X（别名）”，本机显示“本机发送端直连”，
   远程显示“远程 <网关地址>”，CMSIS-DAP TCP 地址放入悬停提示。
 - 修改固定配对码后，如果网关正在运行，直接提供“立即重启”选项使新配对码生效。
+- 虚拟 COM 界面新增外部 COM 口复制按钮，并明确 `clientPort` 供 VOFA、外部
+  串口工具和 Agent 使用，`bridgePort` 只供 EmberProbe 内部桥接使用。
 
 ## 4. 配套 KittyLink 固件/网关修改
 
-插件不是单独工作的，配套的 KittyLink 仓库（`youyucat/KittyLink`，当前提交 `30b50ae`）
+插件不是单独工作的，配套的 KittyLink 仓库（`youyucat/KittyLink`，v0.1.0 固件/网关发布提交 `30b50ae`）
 做了以下修改：
 
 ### 4.1 固件

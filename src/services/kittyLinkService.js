@@ -493,13 +493,16 @@ class KittyLinkService {
     }
 
     uartStatusSnapshot() {
+        const pair = this._virtualComPair();
         const base = {
             connected: Boolean(this.connection && this.slot !== null),
             slot: this.slot ?? null,
             gateway: this.address || "",
             uartSupported: this.uartSupported === true,
             virtualComInstalled: this._com0comDriverInstalled(),
-            virtualComPair: this._virtualComPair()
+            virtualComPair: pair,
+            externalComPort: pair?.clientPort || "",
+            internalBridgePort: pair?.bridgePort || ""
         };
         if (!this._uartSession) {
             return {
@@ -1953,7 +1956,7 @@ class KittyLinkService {
         }
         if (this._com0comDriverInstalled()) return true;
         const confirmed = await this.vscode.window.showWarningMessage(
-            "将下载并安装开源签名的 com0com 3.0.0.0 虚拟串口驱动。Windows 会弹出一次管理员授权；驱动用于为 Agent 提供真实 COM 口。",
+            "将下载并安装开源签名的 com0com 3.0.0.0 虚拟串口驱动。Windows 会弹出一次管理员授权；驱动用于为 VOFA、外部串口工具和 Agent 提供真实 COM 口。",
             { modal: true },
             "下载并安装"
         );
@@ -2038,7 +2041,7 @@ class KittyLinkService {
         }
         if (this._uartSession.status().running) await this._uartSession.configure();
         this.vscode.window.showInformationMessage(
-            `KittyLink 虚拟串口已就绪：Agent 使用 ${pair.clientPort}，EmberProbe 内部桥接使用 ${pair.bridgePort}。`
+            `KittyLink 虚拟串口已就绪：VOFA、外部串口工具或 Agent 请打开 ${pair.clientPort}；${pair.bridgePort} 是 EmberProbe 内部端口，请勿打开。`
         );
         this._postStatus();
         return pair;

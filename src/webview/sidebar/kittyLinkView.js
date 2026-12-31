@@ -106,6 +106,9 @@
                       <button id="kittyLinkVirtualCom" class="mini" type="button" data-command="emberprobe.kittyLink.virtualCom" data-i18n="kitty.virtualCom">${t(
                           "kitty.virtualCom"
                       )}</button>
+                      <button id="kittyLinkCopyCom" class="mini" type="button" data-i18n="kitty.copyCom">${t(
+                          "kitty.copyCom"
+                      )}</button>
                       <button id="kittyLinkConfigureUart" class="mini" type="button" data-command="emberprobe.kittyLink.configureUart" data-i18n="kitty.configureUart">${t(
                           "kitty.configureUart"
                       )}</button>
@@ -138,6 +141,7 @@
         const revokeTrusted = document.getElementById("kittyLinkRevokeTrusted");
         const uartText = document.getElementById("kittyLinkUartText");
         const uartEndpoint = document.getElementById("kittyLinkUartEndpoint");
+        const copyCom = document.getElementById("kittyLinkCopyCom");
         let last = uiState.sidebarStatus?.kittyLink || null;
         let pendingSlot = null;
         let lastError = "";
@@ -323,6 +327,7 @@
 
             const uart = status.uart || {};
             const pair = uart.virtualComPair || null;
+            const externalComPort = connected && pair && uart.serialOpen ? pair.clientPort : "";
             const params = t("kitty.uartParams", {
                 baud: uart.baud || 115200,
                 dataBits: uart.dataBits || 8,
@@ -347,6 +352,17 @@
                 } else {
                     uartEndpoint.textContent = connected ? t("kitty.uartMcpOnly", { endpoint: "—" }) : "";
                 }
+            }
+            if (copyCom) {
+                copyCom.disabled = !externalComPort;
+                copyCom.onclick = () => {
+                    if (!externalComPort) return;
+                    api?.postMessage({ type: "kittyLinkCopyText", text: externalComPort });
+                    copyCom.textContent = t("kitty.copied");
+                    setTimeout(() => {
+                        copyCom.textContent = t("kitty.copyCom");
+                    }, 1200);
+                };
             }
             renderSlots(status);
         }

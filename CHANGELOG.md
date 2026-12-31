@@ -6,6 +6,13 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+## [0.9.21] - 2026-12-29
+
+### KittyLink 虚拟串口 / KittyLink virtual COM
+
+- KittyLink 目标串口面板新增外部 COM 口复制按钮，并明确 `clientPort` 供 VOFA、外部串口工具和 Agent 使用；`bridgePort` 固定作为 EmberProbe 内部桥接口。状态接口同步增加 `externalComPort` 与 `internalBridgePort` 字段。
+- Add an external COM copy action in the KittyLink target UART panel and clarify that `clientPort` is for VOFA, external serial tools, and Agents while `bridgePort` stays internal to EmberProbe. Add `externalComPort` and `internalBridgePort` status fields.
+
 ## [0.9.9] - 2026-12-29
 
 ### CLion 2026.3+ 正式发布与原生体验 / CLion 2026.3+ plugin release and native workflows

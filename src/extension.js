@@ -121,7 +121,7 @@ function activate(context) {
             const status = provider._kittyLinkService.status();
             const summary = status.connected
                 ? `已连接 ${status.address} 槽位 ${status.slot}，CMSIS-DAP TCP ${status.bridgePort}` +
-                  (status.uart?.virtualComPort ? `，虚拟串口 ${status.uart.virtualComPort}` : "")
+                  (status.uart?.externalComPort ? `，VOFA/外部串口 ${status.uart.externalComPort}` : "")
                 : status.gatewayRunning
                   ? `主机网关运行中，配对码 ${status.gateway?.pairingCode || "见输出"}`
                   : "KittyLink 未运行";

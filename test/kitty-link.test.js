@@ -367,6 +367,26 @@ async function main() {
     }
 
     {
+        const service = Object.create(KittyLinkService.prototype);
+        service.context = {
+            workspaceState: {
+                get: (key) =>
+                    key === "emberprobe.kittyLink.virtualCom" ? { clientPort: "com17", bridgePort: "COM18" } : undefined
+            }
+        };
+        service.connection = {};
+        service.slot = 2;
+        service.address = "192.168.10.49:8765";
+        service.uartSupported = true;
+        service._com0comDriverInstalled = () => true;
+        service._uartSession = null;
+        const status = service.uartStatusSnapshot();
+        assert.deepStrictEqual(status.virtualComPair, { clientPort: "COM17", bridgePort: "COM18" });
+        assert.strictEqual(status.externalComPort, "COM17");
+        assert.strictEqual(status.internalBridgePort, "COM18");
+    }
+
+    {
         const view = render(getModernWebviewContent({}, "zh"));
         try {
             view.assertHealthy();
@@ -376,6 +396,7 @@ async function main() {
             assert.ok(probe && kitty);
             assert.strictEqual(probe.parentElement, mcu.parentElement);
             assert.strictEqual(probe.nextElementSibling, kitty);
+            assert.strictEqual(view.document.getElementById("kittyLinkCopyCom").disabled, true);
             const addReceiver = view.document.querySelector(
                 '#kittyLinkSection [data-command="emberprobe.kittyLink.addReceiver"]'
             );
@@ -451,6 +472,11 @@ async function main() {
                     { slot: 2, bridgePort: 12345, alias: "C", primary: true },
                     { slot: 4, bridgePort: 12346, alias: "D", primary: false }
                 ],
+                uart: {
+                    state: "ready",
+                    serialOpen: true,
+                    virtualComPair: { clientPort: "COM17", bridgePort: "COM18" }
+                },
                 slots: [
                     { slot: 2, valid: true, online: true, alias: "C", rssi: -40, busy: true },
                     { slot: 4, valid: true, online: true, alias: "D", rssi: -42, busy: true }
@@ -459,6 +485,13 @@ async function main() {
             assert.ok(view.document.getElementById("kittyLinkStatusText").textContent.includes("2 个槽位"));
             assert.strictEqual(view.document.getElementById("kittyLinkDisconnect").disabled, false);
             assert.strictEqual(view.document.getElementById("kittyLinkConnectAll").disabled, false);
+            assert.strictEqual(view.document.getElementById("kittyLinkCopyCom").disabled, false);
+            assert.ok(view.document.getElementById("kittyLinkUartEndpoint").textContent.includes("COM17"));
+            assert.ok(view.document.getElementById("kittyLinkUartEndpoint").textContent.includes("COM18"));
+            view.document.getElementById("kittyLinkCopyCom").click();
+            assert.ok(
+                view.messages.some((message) => message.type === "kittyLinkCopyText" && message.text === "COM17")
+            );
             view.document.getElementById("kittyLinkConnectAll").click();
             assert.ok(view.messages.some((message) => message.type === "kittyLinkConnectAll"));
             const ownedSlots = [...view.document.querySelectorAll("#kittyLinkSlotList .kittylink-slot-row.owned")];

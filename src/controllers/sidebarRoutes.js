@@ -274,6 +274,10 @@ const SIDEBAR_ROUTES = {
         const address = String(message.address || "").trim();
         if (address) await vscode.env.clipboard.writeText(address);
     },
+    kittyLinkCopyText: async ({ vscode }, message) => {
+        const text = String(message.text || "").trim();
+        if (text) await vscode.env.clipboard.writeText(text);
+    },
     kittyLinkLoginGateway: async ({ host, post }) => {
         try {
             await host._kittyLinkService.connectInteractive({ authenticateOnly: true, remote: true });
