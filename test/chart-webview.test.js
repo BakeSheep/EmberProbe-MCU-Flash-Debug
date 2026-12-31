@@ -252,6 +252,27 @@ async function controls() {
             ["a", "b"]
         );
         assert.ok(!calls.some(([op, text]) => op === "fillText" && text === "a"));
+        await scenario("Immutable retained history arrays reuse range summaries across compositions", () => {
+            let summaryCalls = 0;
+            const countedVP = {
+                ...VP,
+                summarizeRanges(arr) {
+                    summaryCalls++;
+                    return VP.summarizeRanges(arr);
+                }
+            };
+            const retained = series.map((part) => ({ ...part, immutableRange: true }));
+            const makeOptions = { ...options, VP: countedVP, series: retained };
+            paint(makeOptions);
+            assert.equal(summaryCalls, 2);
+            paint({ ...makeOptions, series: [...retained] });
+            assert.equal(summaryCalls, 2, "retained arrays do not require another summary");
+            const replacement = { ...retained[1], arr: retained[1].arr.slice() };
+            paint({ ...makeOptions, series: [retained[0], replacement] });
+            assert.equal(summaryCalls, 3, "new array gets its own summary");
+            paint({ ...makeOptions, series: [...series] });
+            assert.equal(summaryCalls, 5, "non-immutable callers are not cached");
+        });
         chartState.cursors = { A: -1, B: 200 };
         paint({ ...options, norm: true });
         paint(options);
