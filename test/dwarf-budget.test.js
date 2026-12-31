@@ -741,6 +741,26 @@ async function partialParse() {
             }
         }
     );
+    await scenario("Charge CU paths, member expressions and pruned offsets before committing the CU", () => {
+        const { fixture, node, attr, base } = require("./helpers/dwarf-tree");
+        const path = "x".repeat(12000);
+        const expr = attr(c.DW_AT_data_member_location, 0x18, Array(12000).fill(1));
+        const member = (id) => node(id, c.DW_TAG_member, [expr]);
+        const locals = Array.from({ length: 2500 }, (_, i) => node("local" + i, c.DW_TAG_variable));
+        for (const units of [
+            [node("a", 0x11, [attr(0x1b, 8, path)]), node("b", 0x11, [attr(0x1b, 8, path)])],
+            [[member("a")], [member("b")]],
+            [[base("int")], [node("fn", 0x2e, [], locals)]]
+        ]) {
+            const { buffer } = fixture(units);
+            assert.strictEqual(parseDwarfInternal(buffer).partial, null);
+            const limited = parseDwarfInternal(buffer, { filePath: __filename, budgets: { memoryBytes: 16384 } });
+            assert.strictEqual(limited.partial?.budget, "memory");
+            assert.strictEqual(limited.partial.loadedUnits, 1);
+            assert.strictEqual(limited.partial.droppedUnits, 1);
+        }
+    });
+
     console.log("DWARF budget, global budget and partial-parse tests passed");
 })().catch((error) => {
     console.error(error);
