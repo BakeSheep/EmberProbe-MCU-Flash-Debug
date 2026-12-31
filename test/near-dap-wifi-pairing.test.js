@@ -520,7 +520,9 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
         return Buffer.from([cmd, 0x00]);
     }
 
-    function handleStreamCtrl(req, socket) {
+    const firstBatch = () => encodeTcpDapPacket(buildBatchPayload([101, 202, 303]), TCP_STREAM_DATA_TYPE, 1);
+
+    function handleStreamCtrl(req) {
         const sub = req[0];
         if (sub === STREAM_SUBCMD_START) {
             streamRunning = true;
@@ -535,11 +537,6 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             rsp.writeUInt32LE(40000000, 16); // timerClockHz
             rsp.writeUInt32LE(40000, 20); // timerLoadTicks
             rsp.writeUInt32LE(1000 * 1000, 24); // actualRateMHz (1000 Hz * 1000)
-            setTimeout(() => {
-                if (streamRunning && !socket.destroyed) {
-                    socket.write(encodeTcpDapPacket(buildBatchPayload([101, 202, 303]), TCP_STREAM_DATA_TYPE, 1));
-                }
-            }, 5);
             return rsp;
         }
         if (sub === STREAM_SUBCMD_STOP || sub === STREAM_SUBCMD_STATS) {
@@ -585,8 +582,8 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                     });
                     socket.write(encodeTcpDapPacket(st, TCP_STATUS_RSP_TYPE));
                 } else if (frame.type === TCP_STREAM_CTRL_REQ_TYPE) {
-                    const rsp = handleStreamCtrl(frame.payload, socket);
-                    socket.write(encodeTcpDapPacket(rsp, TCP_STREAM_CTRL_RSP_TYPE));
+                    const rsp = encodeTcpDapPacket(handleStreamCtrl(frame.payload), TCP_STREAM_CTRL_RSP_TYPE);
+                    socket.write(frame.payload[0] === STREAM_SUBCMD_START ? Buffer.concat([rsp, firstBatch()]) : rsp);
                 }
             }
         });
@@ -600,6 +597,7 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
                 port: typeof addr === "object" && addr ? addr.port : 0,
                 memory,
                 wasStreamStopped: () => streamStopped,
+                sendBatch: () => streamClient.write(firstBatch()),
                 dropClient: () => streamClient?.destroy(),
                 close: () =>
                     new Promise((done) => {
@@ -910,10 +908,19 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             assert.ok(session.transport instanceof NearDapWifiTransport);
             assertFields(session.transport, { serialNumber: "NEARDAP-E2826BF1714E", targetMac: "E2826BF1714E" });
 
-            await waitFor(() => received.length >= 3, "expected >=3 Wi-Fi streamed frames");
-            assert.ok(received.length >= 3, `expected >=3 Wi-Fi streamed frames, got ${received.length}`);
-            assert.strictEqual(received[0].samples[0].bytes.readUInt32LE(0), 101);
-            assert.strictEqual(received[2].samples[0].bytes.readUInt32LE(0), 303);
+            // The START reply and first batch share a write. Send the control batch only after startup.
+            await waitFor(() => session.transport.streamRxFrames >= 1);
+            assert.deepStrictEqual(
+                received.map((f) => f.samples[0].bytes.readUInt32LE(0)),
+                [101, 202, 303]
+            );
+            server.sendBatch();
+            await waitFor(() => received.length >= 6, "expected both Wi-Fi batches");
+            assert.deepStrictEqual(
+                received.slice(3).map((f) => f.samples[0].bytes.readUInt32LE(0)),
+                [101, 202, 303]
+            );
+            assert.ok(received.every((frame, i) => !i || frame.t > received[i - 1].t));
 
             // No access token, pairing or authentication exchange is needed for LAN read/write.
             const item = { name: "scratch", address: 0x20000100, size: 4 };

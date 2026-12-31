@@ -219,7 +219,12 @@ class FakeNearDapDevice {
         return p;
     }
 
-    pushStreamBatch(
+    pushStreamBatch(...args) {
+        const payload = this.buildStreamBatch(...args);
+        if (payload) this.enqueueRx(encodeBinFrame(BIN_CMD_STREAM_DATA, this.streamSeq & 0xffff, payload, 0, 1360));
+    }
+
+    buildStreamBatch(
         sampleCount,
         startIdx,
         baseTsUs,
@@ -275,7 +280,7 @@ class FakeNearDapDevice {
                 }
             }
         }
-        this.enqueueRx(encodeBinFrame(BIN_CMD_STREAM_DATA, this.streamSeq & 0xffff, payload, 0, 1360));
+        return payload;
     }
 
     _handleDap(req) {
@@ -799,6 +804,51 @@ class FakeNearDapDevice {
 }
 
 (async () => {
+    await scenario(
+        "START races, stale batches and uint32 wrap stay scoped to the accepted Near-DAP stream",
+        async () => {
+            const clock = new FakeClock();
+            const device = new FakeNearDapDevice({ startInBinary: true, pushFinalOnStop: false });
+            const counts = [],
+                gaps = [];
+            const session = new NearDapSamplingSession(device.connection(clock), {
+                onSampleFrames: (frames) => counts.push(frames.length),
+                onSampleGap: (gap) => gaps.push(gap)
+            });
+            session.setSamplingPlan({ graphItems: [{ name: "a", address: 0x20000000, size: 4 }], graphIntervalMs: 1 });
+            await session.start();
+            try {
+                const transport = session.transport;
+                const start = transport.streamStart.bind(transport);
+                const send = (seq, idx, sid = device.sessionId) => {
+                    device.streamSeq = seq;
+                    const payload = device.buildStreamBatch(2, idx, 1000000n);
+                    payload.writeUInt16LE(sid, 2);
+                    transport.onStreamData(0, payload, clock.now());
+                };
+                transport.streamStart = async (...args) => {
+                    const reply = await start(...args);
+                    send(1, 0, reply.sessionId + 1);
+                    send(0xfffffffe, 0xfffffffc);
+                    send(0xffffffff, 0xfffffffe);
+                    assert.deepStrictEqual(counts, []);
+                    return reply;
+                };
+                session.setSamplingEnabled(true);
+                await session.waitForIdle();
+                assert.deepStrictEqual(counts, [2, 2]);
+                send(0xffffffff, 0xfffffffe);
+                send(1, 2);
+                send(0, 0);
+                assert.deepStrictEqual(counts, [2, 2, 2]);
+                assert.strictEqual(gaps.length, 1);
+                assertFields(gaps[0], { reason: "neardap_frame_loss", droppedFrames: 2 });
+            } finally {
+                await session.stop({ discardPending: true });
+            }
+        }
+    );
+
     await scenario(
         "Win32SerialPort keeps DTR/RTS inactive, handles overlapped IO_PENDING, and closes cleanly",
         async () => {
@@ -1651,6 +1701,16 @@ class FakeNearDapDevice {
                 assert.strictEqual(gaps.length, 1);
                 assertFields(gaps[0], { reason: "neardap_sample_gap", droppedFrames: 4 });
                 assert.strictEqual(sSafe.stats().nearDapStreamStats.seqGaps, 0);
+                await sSafe.readChipInfo();
+                assert.ok(devSafe.streamConfig, "unlimited streaming resumes after a temporary SWD read");
+                assert.strictEqual(gaps.at(-1).reason, "neardap_swd_bus_pause");
+                sSafe.setSamplingPlan({
+                    graphItems: [{ name: "a", address: 0x20000000, size: 4 }],
+                    graphIntervalMs: 0.04
+                });
+                await sSafe.waitForIdle();
+                assert.strictEqual(devSafe.streamConfig.rateHz, 25000);
+                assert.strictEqual(devSafe.streamConfig.flags & STREAM_FLAG_AUTO_MAX_RATE, 0);
                 await sSafe.stop({ discardPending: true });
 
                 // 2. Timed-out STREAM_STOP clears _streamActive so close() does not retry stop again or hang on disconnect
