@@ -3,6 +3,7 @@ const assert = require("assert");
 
 const { EventEmitter } = require("events");
 const { run } = require("../src/samplingWorker");
+const { scenario } = require("./helpers/scenario");
 
 const { SamplingCoordinator } = require("../src/services/samplingCoordinator");
 
@@ -48,6 +49,7 @@ function harness({ unlimited = false } = {}) {
         session,
         sample: (t, consumers, samples = [{ name: "g", bytes: [1, 2, 3, 4] }]) =>
             handlers.onSample(samples, t, consumers),
+        gap: (marker) => handlers.onSampleGap(marker),
         advance: (ms) => (clock += ms),
         ack: () => port.emit("message", { ack: true }),
         posted: () => messages.filter((message) => message.event === "samples"),
@@ -178,6 +180,24 @@ async function testProviderWiring() {
 }
 
 (async () => {
+    scenario("Age eviction combines a probe gap and lost graph data before the surviving batch", () => {
+        const h = harness();
+        h.sample(1, graph);
+        h.gap({ startT: 2, endT: 3, reason: "probe_ring_overflow", droppedFrames: 1 });
+        h.sample(4, graph);
+        h.advance(30001);
+        h.sample(5, graph);
+        h.ack();
+        const [marker, next] = h.posted()[1].batch;
+        assert.deepStrictEqual(marker.gap, {
+            startT: 2,
+            endT: 4,
+            reason: "probe_ring_overflow",
+            droppedFrames: 1,
+            batches: 1
+        });
+        assert.strictEqual(next.t, 5);
+    });
     testSidebarCoalescing();
     await testProviderWiring();
     console.log("sampling host backlog tests passed");
