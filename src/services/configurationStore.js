@@ -292,6 +292,45 @@ class ConfigurationStore {
         await this.onChanged(changes);
         return this.snapshot();
     }
+
+    async resetWorkspace() {
+        const state = this.context.workspaceState;
+        const stateKeys = typeof state.keys === "function" ? [...state.keys()] : Object.values(this.cacheKeys);
+        const clearedStateKeys = [];
+        for (const key of stateKeys) {
+            if (state.get(key) !== undefined) {
+                await state.update(key, undefined);
+                clearedStateKeys.push(key);
+            }
+        }
+        const targets = this.vscode.ConfigurationTarget;
+        const clearedSettings = [];
+        const cfg = this.vscode.workspace.getConfiguration("emberprobe");
+        const settingKeys = Object.keys(SETTINGS);
+        if (targets?.Workspace !== undefined && typeof cfg.inspect === "function") {
+            for (const key of settingKeys) {
+                if (cfg.inspect(key)?.workspaceValue !== undefined) {
+                    await cfg.update(key, undefined, targets.Workspace);
+                    clearedSettings.push(key);
+                }
+            }
+        }
+        if (targets?.WorkspaceFolder !== undefined) {
+            for (const folder of this.vscode.workspace.workspaceFolders || []) {
+                const scoped = this.vscode.workspace.getConfiguration("emberprobe", folder.uri);
+                if (typeof scoped.inspect !== "function") continue;
+                for (const key of settingKeys) {
+                    if (scoped.inspect(key)?.workspaceFolderValue !== undefined) {
+                        await scoped.update(key, undefined, targets.WorkspaceFolder);
+                        clearedSettings.push(`${folder.name || folder.uri.fsPath}:${key}`);
+                    }
+                }
+            }
+        }
+        this.revision++;
+        await this.onChanged({ reset: true, elf: "", svd: "", mcu: "", debugger: "", iocPath: "" });
+        return { clearedStateKeys, clearedSettings };
+    }
 }
 
 module.exports = { ConfigurationStore };

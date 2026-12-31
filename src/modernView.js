@@ -70,20 +70,32 @@ function firmwareRow() {
         v.cubemxStatus === t(lang, "cubemx.ready") || v.cubemxStatus === t(lang, "cubemx2.ready"));
     const error = v.cubemxFirmwareError || (ready ? "" : v.cubemxStatus) || "";
     const status = v.cubemxFirmwareError ? tr("cubemx.firmwareUnknown") : error;
-    const packages = packs.map((pack) => {
-        const versions = pack.versions?.join(", ") || "—";
-        const name = (pack.vendor ? pack.vendor + "::" : "") + pack.name;
-        return `<div class="cubemx-package" title="${esc(name)}">
-            <span class="cubemx-package-name">${esc(pack.name)}</span>
-            <span><span data-i18n="cubemx.currentVersion">${tr("cubemx.currentVersion")}</span>
-                <span class="cubemx-current-version">${esc(versions)}</span></span></div>`;
-    });
+    let summaryHtml = "";
+    if (!error && packs.length) {
+        const packTooltip = packs.map((pack) => {
+            const name = (pack.vendor ? pack.vendor + "::" : "") + pack.name;
+            const versions = pack.versions?.join(", ") || "—";
+            return `${name}: ${versions}`;
+        }).join("\n");
+        if (packs.length === 1) {
+            const versions = packs[0].versions?.join(", ") || "—";
+            const summary = `${packs[0].name} · ${versions}`;
+            summaryHtml = `<small class="cubemx-summary" title="${esc(packTooltip)}">${esc(summary)}</small>`;
+        } else {
+            const installed = packs.filter((pack) => pack.versions?.length > 0).length;
+            const total = packs.length;
+            const summary = installed === total
+                ? tr("cubemx.packsInstalled", { count: total })
+                : tr("cubemx.packsPartial", { installed, total });
+            summaryHtml = `<small class="cubemx-summary" data-packs-installed="${installed}" data-packs-total="${total}" title="${esc(packTooltip)}">${esc(summary)}</small>`;
+        }
+    }
     return `<div class="tree-row cubemx-config-row">${codicon("package")}
         <div class="row-copy cubemx-firmware">
             <span class="cubemx-firmware-label" data-i18n="${titleKey}" data-i18n-title="${titleKey}"
                 title="${tr(titleKey)}">${tr(titleKey)}</span>
             <small class="cubemx-status" title="${esc(error)}"${error ? "" : " hidden"}>${esc(status)}</small>
-            ${packages.join("")}
+            ${summaryHtml}
         </div>
         <span class="tag" data-i18n="common.optional">${tr("common.optional")}</span>
         ${sidebarRefresh("cubemxRefresh", "cubemx.refreshFirmware", "cubemx-refresh",
