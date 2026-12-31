@@ -71,7 +71,7 @@ function firmwareRow() {
     const error = v.cubemxFirmwareError || (ready ? "" : v.cubemxStatus) || "";
     const status = v.cubemxFirmwareError ? tr("cubemx.firmwareUnknown") : error;
     let summaryHtml = "";
-    if (!error && packs.length) {
+    if (!v.cubemxFirmwareError && packs.length) {
         const packTooltip = packs.map((pack) => {
             const name = (pack.vendor ? pack.vendor + "::" : "") + pack.name;
             const versions = pack.versions?.join(", ") || "—";

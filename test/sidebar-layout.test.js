@@ -124,6 +124,25 @@ scenario("List all installed CubeMX2 pack versions and warn only for incompatibl
         );
         page.assertHealthy();
     });
+    // Pack requirements remain visible even when the CubeMX2 executable itself is not installed yet.
+    withView(
+        getModernWebviewContent(
+            {
+                cubemxStatus: "未找到 CubeMX2",
+                cubemxFirmware: {
+                    generator: "cubemx2",
+                    packs: [{ name: "stm32c5xx_dfp", requiredVersion: "2.1.0", versions: [], state: "missing" }]
+                }
+            },
+            "zh"
+        ),
+        (page) => {
+            const row = page.document.querySelector(".cubemx-config-row");
+            assert.strictEqual(row.querySelector(".cubemx-status").textContent, "未找到 CubeMX2");
+            assert.strictEqual(row.querySelector(".cubemx-summary").textContent, "stm32c5xx_dfp · —");
+            page.assertHealthy();
+        }
+    );
 });
 
 scenario("A backend settings notification updates the chip row and summary in place", () => {
