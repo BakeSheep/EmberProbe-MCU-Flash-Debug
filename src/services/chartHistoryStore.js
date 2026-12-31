@@ -323,17 +323,22 @@ class ChartHistoryStore {
             if (!series) continue;
             const time = Number(sample.t ?? tick);
             if (!Number.isFinite(time) || time < state.tick - WINDOW_MS) continue;
-            const tail = series.parts.at(-1);
-            if (tail && time < tail.block.times[tail.end - 1]) continue;
+            // Searches and summaries require monotone times even within one Worker append.
+            let batch = reservations.get(series);
+            if (!batch) {
+                const tail = series.parts.at(-1);
+                batch = { count: 0, textBytes: 0, bytes: 0, lastT: tail ? tail.block.times[tail.end - 1] : -Infinity };
+                reservations.set(series, batch);
+            }
+            if (time < batch.lastT) continue;
+            batch.lastT = time;
             const value = sample.value == null ? null : Number(sample.value);
             const valueText = sample.valueText ?? (Object.is(value, -0) ? "-0" : null);
             const text =
                 value !== null && valueText != null && String(valueText) !== String(value) ? String(valueText) : null;
             const textBytes = text === null ? 0 : text.length * 2 + 96;
-            const batch = reservations.get(series) || { count: 0, textBytes: 0, bytes: 0 };
             batch.count++;
             batch.textBytes += textBytes;
-            reservations.set(series, batch);
             prepared.push({ series, time, value, text, textBytes });
         }
         if (!this._makeRoom(reservations)) return this.markLimited(scope, tick);
@@ -368,7 +373,10 @@ class ChartHistoryStore {
             this.bytes += textBytes;
             series.count++;
             this._track(part.block.live);
-            this._trim(series, state.tick - WINDOW_MS);
+        }
+        // All accepted times are inside the window. Adjust the eviction heap once per overfull series.
+        for (const series of reservations.keys()) {
+            if (series.count > MAX_POINTS) this._trim(series, state.tick - WINDOW_MS);
         }
         state.revision++;
         return { limited: state.limited };
