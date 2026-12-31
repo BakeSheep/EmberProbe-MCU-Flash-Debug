@@ -41,7 +41,7 @@ function stagePackage(manifest, stage, target) {
         const link = openOcdSourceUrl(manifest.version);
         fs.appendFileSync(
             path.join(stage, "README.md"),
-            `\n\n[Windows / Linux OpenOCD 对应源码 · Corresponding source (GPLv3, v${manifest.version})](${link})\n`
+            `\n\n[Windows / Linux / macOS ARM64 OpenOCD 对应源码 · Corresponding source (GPLv3, v${manifest.version})](${link})\n`
         );
     }
     // All stages use the same bundle. VSCE can package this directory without another prepublish build.
@@ -116,20 +116,21 @@ async function packagePlatform(manifest, stageRoot, target, driver) {
 
 async function main() {
     const local = process.argv[2] === "--local";
-    const output = path.resolve(process.argv[local ? 3 : 2] || path.join(ROOT, "dist"));
+    const macOnly = process.argv[2] === "--darwin-arm64";
+    const output = path.resolve(process.argv[local || macOnly ? 3 : 2] || path.join(ROOT, "dist"));
     const manifest = require("../package.json");
     let driver;
     if (!local) {
         verifyElfWasm(undefined, { checkSources: true });
         verifyProbeRs(PROBE_RS_ROOT, true);
-        driver = driverFiles();
+        if (!macOnly) driver = driverFiles();
     }
     runNpm(["run", "bundle"], ROOT);
     fs.mkdirSync(output, { recursive: true });
     const stageRoot = fs.mkdtempSync(path.join(output, ".platform-vsix-"));
     try {
         const packages = [];
-        for (const target of local ? [null] : RELEASE_VSIX_TARGETS)
+        for (const target of local ? [null] : macOnly ? ["darwin-arm64"] : RELEASE_VSIX_TARGETS)
             packages.push(await packagePlatform(manifest, stageRoot, target, driver));
         for (const file of packages) {
             const destination = path.join(output, path.basename(file));

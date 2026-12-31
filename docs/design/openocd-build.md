@@ -51,7 +51,7 @@
 
 `0007-cmsis-dap-tcp.patch` 只修改 `src/jtag/drivers/cmsis_dap_tcp.c`，保留其余补丁、适配器注册表、USB HID 和 USB bulk 驱动。所有 CMSIS-DAP TCP 连接使用改进后的分帧、短读写与超时处理。驱动仅在包长查询收到带 `DAPP` 和版本字节 1 的特定应答时，才在下一次包数查询回传标记。未提供能力的端点仍使用标准查询。桥接端按当前无线状态决定是否启用多包传输。显式指定的外部 OpenOCD 路径保持原样。
 
-完整 xPack 构建继续使用 `native/openocd/build.sh`。当前两平台基线升级（`782e24ef5` + 9 个补丁，含 `0010-emberprobe-tcl-noecho.patch` 保留非空 `JIM_EXIT` 无回显 Tcl RPC 响应并兼容 `0c6fe7435` 的 `exit`/`shutdown` 断开语义）使用 `native/openocd/rebuild.sh`，从锁定的上游 OpenOCD `782e24ef5`、Jim Tcl `0.84`（`d5243a25c`）与 `libjaylink` `0.5.0`（`5b9ab7b06`）重新编译完整 OpenOCD 并替换 `openocd/scripts`，沿用原包的动态库和授权文件。此路径只适用于脚本中固定的输入。构建身份以 `rebuildScriptSha256` 记录离线配方，完整构建则记录 XBB 镜像摘要。两种构建均核验补丁、源码、两平台二进制和分发清单。
+完整 xPack 构建继续使用 `native/openocd/build.sh`。当前 Windows/Linux 两平台基线升级（`782e24ef5` + 9 个补丁，含 `0010-emberprobe-tcl-noecho.patch` 保留非空 `JIM_EXIT` 无回显 Tcl RPC 响应并兼容 `0c6fe7435` 的 `exit`/`shutdown` 断开语义）使用 `native/openocd/rebuild.sh`，从锁定的上游 OpenOCD `782e24ef5`、Jim Tcl `0.84`（`d5243a25c`）与 `libjaylink` `0.5.0`（`5b9ab7b06`）重新编译完整 OpenOCD 并替换 `openocd/scripts`，沿用原包的动态库和授权文件。此路径只适用于脚本中固定的输入。构建身份以 `rebuildScriptSha256` 记录离线配方，完整构建则记录 XBB 镜像摘要。两种构建均核验补丁、源码、两平台二进制和分发清单。
 
 复现本次离线构建时，将以下文件置于同一输入目录。脚本会在解包前逐项校验 SHA-256。
 
@@ -64,11 +64,24 @@
 
 ```sh
 bash native/openocd/rebuild.sh /tmp/openocd-input /tmp/openocd-build
+# 按下节在 Apple Silicon 上构建，先把 darwin-arm64.tar.gz 放到同一 output 目录。
 npm run openocd:package -- --input /tmp/openocd-build/output
 npm run check:openocd-bundle
 python3 native/openocd/local-tcp/check-io.py /tmp/openocd-build/archive/openocd/src/jtag/drivers/cmsis_dap_tcp.c
 python3 native/openocd/local-tcp/check-loopback.py /tmp/openocd-build/linux/bin/openocd
 ```
+
+## macOS ARM64
+
+在 Apple Silicon 上安装 Xcode 命令行工具、Node.js 24、Autoconf、Automake、GNU libtool 和 pkg-config。把同一构建的 `emberprobe-openocd-source.tar.gz` 放入输入目录，核对分发清单的 SHA-256，再运行：
+
+```sh
+bash native/openocd/build-darwin.sh /tmp/openocd-input
+```
+
+脚本校验源码清单，直接编译已应用九个补丁的源码及内置 Jim Tcl 和 libjaylink。libusb、libftdi1、HIDAPI 由锁定源码编译，使用相对主程序的动态库路径和本地临时签名。产物 `darwin-arm64.tar.gz` 写回输入目录。将它与同一构建的 `win32-x64.tar.gz`、`linux-x64.tar.gz` 和源码包一起传给 `openocd:package`。只重建 macOS 时可复制现有两个 x64 资源并去掉文件名的 `openocd-` 前缀。三端保留共同的源码身份，macOS 的 `BUILD-INFO.json` 另记编译器、SDK 和配方摘要，源码包同步收录该配方。
+
+CI 解压 macOS ARM64 的 VSIX 和 CLion ZIP，在隔离环境中从各自的资源安装并启动 OpenOCD，核对主程序、依赖路径、签名及代表性目标脚本。发布流程沿用该门槛，按相同摘要复核最终安装包，源码包仍作为独立附件发布。这些检查不连接实板。
 
 <a name="stm32c0-and-stm32c5"></a>
 
@@ -113,7 +126,7 @@ AT32 复用锁定构建内的 `artery/at32f4x.cfg` 和 `artery` 驱动。自动�
 
 APM32F003 的主 Flash 基址、FMC 接口和选项字节与 `stm32f1x` 不同，工程识别先阻止选到通用 APM32F0 配置。GD32F105/F107、F20x、F403、E1x 和 C1x3 需进一步核对器件标识以及页布局或驱动流程。
 
-`targetHelpers` 在清单中登记共享 Tcl 文件，打包时随两个运行时更新。离线测试在真实 OpenOCD 中用 `noinit` 和寄存器替身覆盖 ID、容量和设计者不匹配以及正常路径。
+`targetHelpers` 在清单中登记共享 Tcl 文件，打包时随三个运行时更新。离线测试在真实 OpenOCD 中用 `noinit` 和寄存器替身覆盖 ID、容量和设计者不匹配以及正常路径。
 
 ## GD32F303 双 Bank
 

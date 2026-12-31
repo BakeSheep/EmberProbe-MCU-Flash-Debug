@@ -8,6 +8,7 @@ const { originalPayloadDigest, scriptAdditions } = require("./package-openocd-ta
 const {
     ROOT,
     PLATFORMS,
+    DARWIN_FILES,
     SOURCE_FILE,
     PATCHES,
     DISTRIBUTION,
@@ -26,7 +27,12 @@ const {
 async function stageScriptSources(input, destination, overrides, root, staging) {
     const source = await archiveJson(input, "source-manifest.json");
     const entries = new Map((await inspectArchive(input)).map((entry) => [entry.path, entry]));
-    const additions = ["source-manifest.json"];
+    const recipe = "recipes/build-darwin.sh";
+    fs.mkdirSync(path.join(staging, "recipes"));
+    const bytes = fs.readFileSync(path.join(root, "native/openocd/build-darwin.sh"));
+    fs.writeFileSync(path.join(staging, recipe), bytes);
+    source.files[recipe] = sha256(bytes);
+    const additions = ["source-manifest.json", recipe];
     for (const override of overrides) {
         const name = safePath(override.path);
         assert.ok(/^target\/[^\s]+\.cfg$/.test(name), "Only target Tcl scripts can override a compiled build");
@@ -115,31 +121,38 @@ async function packageRuntime(input, root = ROOT, options = {}) {
         fs.mkdirSync(path.join(staging, "resources"), { recursive: true });
         fs.mkdirSync(path.join(staging, "native/openocd"), { recursive: true });
         const stagedSource = path.join(staging, SOURCE_FILE);
-        if (manifest.scriptOverrides?.length)
-            await stageScriptSources(sourceInput, stagedSource, manifest.scriptOverrides, root, staging);
-        else fs.copyFileSync(sourceInput, stagedSource);
+        await stageScriptSources(sourceInput, stagedSource, manifest.scriptOverrides || [], root, staging);
         manifest.source = { file: SOURCE_FILE, sha256: sha256(fs.readFileSync(stagedSource)) };
         const recipes = "rebuildScriptSha256" in identity ? ["rebuild.sh"] : [];
-        for (const name of ["build-lock.json", "build.sh", "prepare-build.js", ...recipes, ...PATCHES])
+        for (const name of [
+            "build-lock.json",
+            "build.sh",
+            "build-darwin.sh",
+            "prepare-build.js",
+            ...recipes,
+            ...PATCHES
+        ])
             fs.copyFileSync(path.join(root, "native/openocd", name), path.join(staging, "native/openocd", name));
         for (const platform of PLATFORMS) {
             const raw = path.join(input, `${platform}.tar.gz`);
             const inventory = await inspectArchive(raw);
-            checkBuild(await archiveJson(raw, "BUILD-INFO.json"), identity, platform);
+            checkBuild(await archiveJson(raw, "BUILD-INFO.json"), identity, platform, root);
             const binary = platform === "win32-x64" ? "bin/openocd.exe" : "bin/openocd";
             const requiredFiles = [
                 binary,
                 "distro-info/licenses/openocd-0.12.0/COPYING",
                 ...(platform === "win32-x64"
                     ? ["bin/libusb-1.0.dll", "bin/libftdi1.dll"]
-                    : [
-                          "libexec/libusb-1.0.so.0",
-                          "libexec/libftdi1.so.2",
-                          "libexec/libhidapi-hidraw.so.0",
-                          "libexec/libudev.so.1",
-                          "distro-info/licenses/libudev-241/LICENSE.LGPL2.1",
-                          "distro-info/licenses/libudev-241/SOURCE.txt"
-                      ])
+                    : platform === "darwin-arm64"
+                      ? DARWIN_FILES
+                      : [
+                            "libexec/libusb-1.0.so.0",
+                            "libexec/libftdi1.so.2",
+                            "libexec/libhidapi-hidraw.so.0",
+                            "libexec/libudev.so.1",
+                            "distro-info/licenses/libudev-241/LICENSE.LGPL2.1",
+                            "distro-info/licenses/libudev-241/SOURCE.txt"
+                        ])
             ];
             const entries = new Map(inventory.map((entry) => [entry.path, entry]));
             for (const name of requiredFiles) assert.ok(entries.has(name), `Missing runtime dependency: ${name}`);
@@ -225,7 +238,7 @@ async function packageRuntime(input, root = ROOT, options = {}) {
             SOURCE_FILE,
             "resources/openocd-targets-manifest.json"
         ]);
-        console.log(`Packaged both OpenOCD runtimes and corresponding sources (${manifest.build.buildId})`);
+        console.log(`Packaged all OpenOCD runtimes and corresponding sources (${manifest.build.buildId})`);
         return manifest;
     } finally {
         fs.rmSync(staging, { recursive: true, force: true });

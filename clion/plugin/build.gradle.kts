@@ -61,8 +61,9 @@ fun stageNative(target: String) = tasks.register<Sync>("stageNative_" + target.r
     from(repoRoot) {
         into("emberprobe-runtime")
         include("resources/probe-rs/$target/**")
+        include("resources/openocd-$target.tar.gz")
         if (target != "darwin-arm64") {
-            include("resources/openocd-$target.tar.gz", "resources/xrdap/$target/**")
+            include("resources/xrdap/$target/**")
             include("dist/sampling-timer/node_modules/@koromix/koffi-$target/**")
         }
         if (target == "win32-x64") {
@@ -98,7 +99,7 @@ intellijPlatform {
         name = "EmberProbe - MCU Flash & Debug"
         version = productVersion
         changeNotes = """
-            Windows and Linux include modified OpenOCD (GPLv3).
+            Windows x64, Linux x64 and macOS ARM64 include modified OpenOCD (GPLv3).
             <a href="$sourceUrl">Download the corresponding source for EmberProbe $productVersion</a> free of charge.
         """.trimIndent()
         ideaVersion {
@@ -139,7 +140,7 @@ val stageEmberProbeRuntime by tasks.registering(Sync::class) {
         include("resources/openocd-targets/**", "resources/xrdap/*", "resources/probe-rs-targets/**")
         include("native/vendor/libwdi/COPYING") // GPLv3 text, also for OpenOCD
         include("native/openocd/*.patch", "native/openocd/build-lock.json", "native/openocd/README.md")
-        include("native/openocd/build.sh", "native/openocd/prepare-build.js", "native/openocd/rebuild.sh")
+        include("native/openocd/build.sh", "native/openocd/build-darwin.sh", "native/openocd/prepare-build.js", "native/openocd/rebuild.sh")
     }
 }
 

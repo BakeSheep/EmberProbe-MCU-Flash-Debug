@@ -253,7 +253,7 @@
           "emberprobe.openocdPath": {
             "type": "string",
             "default": "openocd",
-            "description": "OpenOCD 可执行文件路径。在 Windows/Linux x64 上，留空或填写 'openocd' 时使用内置版本。使用外部版本时填写 OpenOCD ≥ 0.12.0 的绝对路径。 / OpenOCD executable path. On Windows/Linux x64, leave blank or enter 'openocd' to use the bundled version. Enter an absolute path to use external OpenOCD ≥ 0.12.0.",
+            "description": "OpenOCD 可执行文件路径。在 Windows/Linux x64 和 macOS ARM64 上，留空或填写 'openocd' 时使用内置版本。使用外部版本时填写 OpenOCD ≥ 0.12.0 的绝对路径。 / OpenOCD executable path. On Windows/Linux x64 and macOS ARM64, leave blank or enter 'openocd' to use the bundled version. Enter an absolute path to use external OpenOCD ≥ 0.12.0.",
             "order": 1
           },
           "emberprobe.gdbPath": {
@@ -1583,6 +1583,7 @@
     "native/openocd/0010-emberprobe-tcl-noecho.patch",
     "native/openocd/build-lock.json",
     "native/openocd/build.sh",
+    "native/openocd/build-darwin.sh",
     "native/openocd/prepare-build.js",
     "native/openocd/rebuild.sh",
     "native/openocd/README.md"

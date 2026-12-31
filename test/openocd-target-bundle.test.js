@@ -17,7 +17,11 @@ const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
     await verifyBundle();
     assert.strictEqual(manifest.targets.length, 52);
     assert.strictEqual(new Set(manifest.targets.map((target) => target.path)).size, manifest.targets.length);
-    assert.deepStrictEqual(manifest.archives.map((archive) => archive.platform).sort(), ["linux-x64", "win32-x64"]);
+    assert.deepStrictEqual(manifest.archives.map((archive) => archive.platform).sort(), [
+        "darwin-arm64",
+        "linux-x64",
+        "win32-x64"
+    ]);
     const c5Patch = fs.readFileSync(path.join(root, "native/openocd/0004-emberprobe-c5-local-loaders.patch"), "utf8");
     const loaders = manifest.flashLoaders.filter((loader) => loader.devId);
     assert.deepStrictEqual(loaders.map((loader) => loader.devId).sort(), ["0x44E", "0x44F", "0x45A"]);
@@ -35,7 +39,7 @@ const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
             "every original file, link and permission must survive repacking"
         );
         assert.strictEqual(entries.get(archive.binary).sha256, archive.binarySha256, "executable bytes changed");
-        if (archive.platform === "linux-x64") assert.ok(entries.get(archive.binary).mode & 0o111);
+        if (archive.platform !== "win32-x64") assert.ok(entries.get(archive.binary).mode & 0o111);
         for (const target of manifest.targets) {
             const bytes = fs.readFileSync(path.join(root, "resources", "openocd-targets", target.path));
             assert.strictEqual(sha256(bytes), target.sha256);
@@ -88,7 +92,7 @@ const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
         assert.strictEqual(provenance.originalPayloadSha256, archive.originalPayloadSha256);
         assert.strictEqual(provenance.binarySha256, archive.binarySha256);
     }
-    console.log("Both patched OpenOCD archives preserve reviewed payloads and contain all catalog configurations");
+    console.log("All patched OpenOCD archives preserve reviewed payloads and contain all catalog configurations");
 })().catch((error) => {
     console.error(error);
     process.exitCode = 1;

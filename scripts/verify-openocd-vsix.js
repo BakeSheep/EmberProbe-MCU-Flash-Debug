@@ -16,6 +16,7 @@ async function verifyOpenOcdVsix(file, root = ROOT, target = "") {
         ...PATCHES.map((name) => `native/openocd/${name}`),
         "native/openocd/build-lock.json",
         "native/openocd/build.sh",
+        "native/openocd/build-darwin.sh",
         "native/openocd/prepare-build.js",
         "native/openocd/rebuild.sh",
         "native/openocd/README.md",

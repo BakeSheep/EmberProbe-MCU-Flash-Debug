@@ -8,7 +8,17 @@ const tar = require("tar");
 const { archiveInventory, originalPayloadDigest, scriptAdditions } = require("./package-openocd-targets");
 
 const ROOT = path.resolve(__dirname, "..");
-const PLATFORMS = ["win32-x64", "linux-x64"];
+const PLATFORMS = ["win32-x64", "linux-x64", "darwin-arm64"];
+const DARWIN_FILES = [
+    "libexec/libusb-1.0.0.dylib",
+    "libexec/libftdi1.dylib",
+    "libexec/libhidapi.dylib",
+    "distro-info/licenses/libusb-1.0.29/COPYING",
+    "distro-info/licenses/libftdi1-1.5/COPYING.LIB",
+    "distro-info/licenses/hidapi-hidapi-0.15.0/LICENSE-bsd.txt",
+    "distro-info/licenses/jimtcl-0.84/LICENSE",
+    "distro-info/licenses/libjaylink-0.5.0/COPYING"
+];
 const SOURCE_FILE = "native/openocd/emberprobe-openocd-source.tar.gz";
 // Applied in this order; 0003 is pending upstream review 9699, and 0008/0009 are
 // pinned upstream backports recorded in build-lock.json.
@@ -95,7 +105,11 @@ function buildIdentity(root = ROOT, fromBundle = false) {
     };
 }
 
-function checkBuild(info, identity, platform) {
+function checkBuild(info, identity, platform, root = ROOT) {
+    if (platform === "darwin-arm64") {
+        const recipe = fs.readFileSync(path.join(root, "native/openocd/build-darwin.sh"));
+        assert.strictEqual(info.recipeSha256, sha256(recipe), "Darwin build recipe mismatch");
+    }
     assert.deepStrictEqual(info.identity, identity, "Build does not match the reviewed sources and recipes");
     assert.strictEqual(info.platform, platform, "Build platform mismatch");
     assert.strictEqual(info.buildId, sha256(JSON.stringify(identity)), "Mixed build identity");
@@ -177,7 +191,12 @@ async function verifyBundle(root = ROOT) {
     assert.strictEqual(manifest.source.file, SOURCE_FILE);
     const sourcePath = path.join(root, safePath(manifest.source.file));
     assert.strictEqual(sha256(fs.readFileSync(sourcePath)), manifest.source.sha256, "Source archive changed");
-    await verifySources(sourcePath, identity, manifest.scriptOverrides || []);
+    const source = await verifySources(sourcePath, identity, manifest.scriptOverrides || []);
+    assert.strictEqual(
+        source.files["recipes/build-darwin.sh"],
+        sha256(fs.readFileSync(path.join(root, "native/openocd/build-darwin.sh"))),
+        "Darwin source recipe mismatch"
+    );
     for (const archive of manifest.archives) {
         const file = path.join(root, "resources", safePath(archive.file));
         assert.strictEqual(sha256(fs.readFileSync(file)), archive.sha256, "Runtime archive changed");
@@ -188,7 +207,10 @@ async function verifyBundle(root = ROOT) {
             archive.originalPayloadSha256
         );
         assert.strictEqual(entries.get(archive.binary)?.sha256, archive.binarySha256);
-        if (archive.platform === "linux-x64") assert.ok(entries.get(archive.binary).mode & 0o111);
+        if (archive.platform !== "win32-x64") assert.ok(entries.get(archive.binary).mode & 0o111);
+        if (archive.platform === "darwin-arm64") {
+            for (const name of DARWIN_FILES) assert.ok(archive.requiredFiles.includes(name), name);
+        }
         for (const required of archive.requiredFiles)
             assert.ok(entries.has(required), `Runtime dependency missing: ${required}`);
         for (const target of manifest.targets) {
@@ -205,7 +227,7 @@ async function verifyBundle(root = ROOT) {
                 override.sha256,
                 `Runtime script changed: ${override.path}`
             );
-        checkBuild(await archiveJson(file, `${archive.prefix}BUILD-INFO.json`), identity, archive.platform);
+        checkBuild(await archiveJson(file, `${archive.prefix}BUILD-INFO.json`), identity, archive.platform, root);
         const provenance = await archiveJson(file, `${archive.prefix}distro-info/emberprobe-targets.json`);
         assert.deepStrictEqual(provenance, {
             upstream: manifest.upstream,
@@ -225,6 +247,7 @@ async function verifyBundle(root = ROOT) {
 module.exports = {
     ROOT,
     PLATFORMS,
+    DARWIN_FILES,
     SOURCE_FILE,
     PATCHES,
     DISTRIBUTION,

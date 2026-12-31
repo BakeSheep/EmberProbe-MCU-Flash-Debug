@@ -80,7 +80,7 @@ const {
     assert.strictEqual(shouldUseBundledDefault("openocd", { asAbsolutePath: () => "/missing/archive.tar.gz" }), false);
     // The default runtime is this run's one real extraction; its executable also loads the target configurations below.
     let runtime = null;
-    if (["linux", "win32"].includes(process.platform) && process.arch === "x64") {
+    if (["linux-x64", "win32-x64", "darwin-arm64"].includes(`${process.platform}-${process.arch}`)) {
         assert.strictEqual(shouldUseBundledDefault("openocd", mockContext), true);
         assert.strictEqual(shouldUseBundledDefault("", mockContext), true);
         if (process.platform === "linux") assert.strictEqual(archive, linuxArchive);

@@ -81,7 +81,7 @@ XR-DAP 可连续采样固定地址的结构体、数组和类。波形窗口与�
 
 - 减少查看的变量，或让它们集中在相邻地址；
 - 保持 `emberprobe.samplingAdapterSpeedKhz` 与 `emberprobe.adapterSpeedKhz` 为 `0`（默认），让独立采样自动验证 Cortex-M 的 SWD 时钟。限速时优先选择能满足波形目标的较低时钟，波形速率的悬停提示显示实际时钟（`SWD: N kHz`）。如需固定时钟，停止采样后在 **绘图设置** 的 **采样时钟** 关闭 **自适应**，再用滑条设定 1–20 MHz，或修改 `emberprobe.samplingAdapterSpeedKhz`。
-- 使用内置 OpenOCD，也就是让 `emberprobe.openocdPath` 保持默认值 `openocd`（Windows 和 Linux x64）。
+- 使用内置 OpenOCD，也就是让 `emberprobe.openocdPath` 保持默认值 `openocd`（Windows x64、Linux x64 和 macOS ARM64）。
 
 侧栏查看列表中的结构体、数组和运行时对象只在展开时采样，折叠后不再读取，其中的变量也一起停止；再次展开后恢复。全部折叠时探针保持连接，提示展开变量。波形窗口按自己的列表采样，不受侧栏折叠影响。
 

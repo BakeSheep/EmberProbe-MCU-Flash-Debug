@@ -8,7 +8,7 @@ MCP 的 `config_get` 读取全部设置，`config_set` 接受表中的设置键�
 
 | 分组 | 设置 | 用途 |
 | --- | --- | --- |
-| 工具与路径 | `openocdPath` | OpenOCD 路径。Windows/Linux x64 上留空或填 `openocd` 使用内置版本 |
+| 工具与路径 | `openocdPath` | OpenOCD 路径。Windows/Linux x64 和 macOS ARM64 上留空或填 `openocd` 使用内置版本 |
 | | `gdbPath` | ARM GDB 路径 |
 | | `armToolchainPath` | 工具链 bin 目录 |
 | | `armToolchainPrefix` | 工具链前缀 |
