@@ -58,7 +58,8 @@ const HOST_CONFIRMATION_KEYS = new Set([
     "nearDap.peer",
     "nearDap.peerSave",
     "nearDap.wifiHost",
-    "nearDap.memoryAp"
+    "nearDap.memoryAp",
+    "kittyLink.slotBindings"
 ]);
 
 const AGENT_FORBIDDEN_KEYS = new Set([

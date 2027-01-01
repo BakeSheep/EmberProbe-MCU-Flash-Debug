@@ -222,7 +222,8 @@ const openocdCard = window.EmberProbeOpenocdCard?.create({
     clearNotice,
     initialUsesLegacyHealth: window.__BACKEND_INITIAL__?.usesLegacyHealthChannel
 });
-const kittyLinkView = window.EmberProbeKittyLinkView?.create({ document, api, t, uiState });
+const recommendedVarsView = window.EmberProbeRecommendedVarsView?.create({ document, liveBox, state, getLang: () => LANG, isTypesReady: () => availableTypesReady, onToggle: (sym) => sbToggleAvailable(sym) });
+const kittyLinkView = window.EmberProbeKittyLinkView?.create({ document, api, t, uiState, onActiveSlotChange: (slotCtx) => recommendedVarsView?.setActiveSlot(slotCtx) });
 const memoryView = window.EmberProbeMemoryView?.create({ api, t, uiState });
 const bootloaderView = window.EmberProbeBootloaderView?.create({ api, t, flashNotices: noticeArea("flash") });
 const agentControls = EmberProbeAgentControls.create({ document, api, state, setNotice, t });
@@ -598,6 +599,7 @@ function renderValues() {
     );
     sbWatchReorder?.refresh();
     valueTree.syncRuntimeExpansions();
+    recommendedVarsView?.render();
 }
 function sbRenderScalarRow(item) {
     const row = document.createElement("div");
@@ -814,6 +816,7 @@ function renderAvailable() {
     const allCount = document.getElementById("allCount");
     allCount.textContent = userVarsOnly ? pool.length + "/" + state.available.length : String(state.available.length);
     allCount.title = userVarsOnly ? t("sb.filteredCount", { shown: pool.length, total: state.available.length }) : "";
+    recommendedVarsView?.render();
     // The error is in the diagnostics notice above the list.
     if (variableError) return availableBox.replaceChildren();
     const query = document.getElementById("varSearch").value.trim().toLowerCase();

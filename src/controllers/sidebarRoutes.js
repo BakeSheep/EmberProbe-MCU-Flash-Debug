@@ -248,6 +248,79 @@ const SIDEBAR_ROUTES = {
             post({ type: "kittyLinkError", message: error.message || String(error) });
         }
     },
+    kittyLinkBuildAndFlashSlot: async ({ host, post, vscode }, message) => {
+        const slot = Number(message.slot);
+        const { runSlotBuild } = require("../services/kittyLinkBindings");
+        const { runDownload } = require("../services/flashCommand");
+        try {
+            if (!host._kittyLinkService._ownsSlot(slot)) {
+                await host._kittyLinkService.connectInteractive({ slot });
+            }
+            const probeId = host._kittyLinkService.virtualProbeIdForSlot(slot);
+            if (probeId) {
+                await host._connectedProbes?.refresh?.().catch(() => {});
+                await host._connectedProbes?.select?.(probeId).catch(() => {});
+            }
+            const binding = host._kittyLinkService.getSlotBinding(slot);
+            if (binding) {
+                await host._kittyLinkService.applyBindingForSlot(slot);
+                if (binding.buildCommand || binding.cmakePreset) {
+                    if ((await vscode.workspace?.saveAll?.(false)) === false) {
+                        throw new Error("Could not save all files before building");
+                    }
+                    await runSlotBuild({
+                        vscode,
+                        runner: host._flashService?.runner,
+                        binding
+                    });
+                }
+            }
+            await runDownload(host, vscode, { skipPreFlashBuild: true });
+            post({ type: "kittyLinkStatus", ...host._kittyLinkService.status() });
+        } catch (error) {
+            post({ type: "kittyLinkError", message: error.message || String(error) });
+        }
+    },
+    kittyLinkBuildAndFlashAll: async ({ host, post, vscode }) => {
+        const { runSlotBuild } = require("../services/kittyLinkBindings");
+        const { runDownload } = require("../services/flashCommand");
+        try {
+            await host._kittyLinkService.refreshSlots?.({ quiet: true }).catch(() => {});
+            const status = host._kittyLinkService.status();
+            const targets = (status.slots || []).filter((slot) => slot.online && slot.binding);
+            if (!targets.length) {
+                throw new Error("没有已绑定且在线的 KittyLink 接收端");
+            }
+            if ((await vscode.workspace?.saveAll?.(false)) === false) {
+                throw new Error("Could not save all files before building");
+            }
+            for (const target of targets) {
+                if (!host._kittyLinkService._ownsSlot(target.slot)) {
+                    await host._kittyLinkService.connectInteractive({ slot: target.slot });
+                }
+                const probeId = host._kittyLinkService.virtualProbeIdForSlot(target.slot);
+                if (probeId) {
+                    await host._connectedProbes?.refresh?.().catch(() => {});
+                    await host._connectedProbes?.select?.(probeId).catch(() => {});
+                }
+                const binding = host._kittyLinkService.getSlotBinding(target.slot);
+                if (binding) {
+                    await host._kittyLinkService.applyBindingForSlot(target.slot);
+                    if (binding.buildCommand || binding.cmakePreset) {
+                        await runSlotBuild({
+                            vscode,
+                            runner: host._flashService?.runner,
+                            binding
+                        });
+                    }
+                }
+                await runDownload(host, vscode, { skipPreFlashBuild: true });
+            }
+            post({ type: "kittyLinkStatus", ...host._kittyLinkService.status() });
+        } catch (error) {
+            post({ type: "kittyLinkError", message: error.message || String(error) });
+        }
+    },
     kittyLinkConnectAll: async ({ host, post }) => {
         try {
             await host._kittyLinkService.connectAllOnlineInteractive();

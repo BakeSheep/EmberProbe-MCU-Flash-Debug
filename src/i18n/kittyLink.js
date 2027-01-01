@@ -53,7 +53,13 @@ module.exports = Object.freeze({
         "kitty.noReceivers": "暂无接收端",
         "kitty.online": "在线",
         "kitty.offline": "离线",
-        "kitty.unknown": "状态未知"
+        "kitty.unknown": "状态未知",
+        "kitty.buildAndFlash": "编译烧录",
+        "kitty.buildAndFlashTitle": "编译并烧录 {label}",
+        "kitty.buildAndFlashAll": "全部编译烧录",
+        "kitty.buildingFlashing": "编译烧录中…",
+        "kitty.bindingSwitched": "已切换至 {label}（{elf}）",
+        "kitty.chipMismatch": "防烧错拦截：槽位绑定预期芯片 {expected}，但当前连接芯片为 {actual}"
     }),
     en: Object.freeze({
         "kitty.title": "KittyLink",
@@ -107,6 +113,12 @@ module.exports = Object.freeze({
         "kitty.noReceivers": "No receivers",
         "kitty.online": "Online",
         "kitty.offline": "Offline",
-        "kitty.unknown": "Status unknown"
+        "kitty.unknown": "Status unknown",
+        "kitty.buildAndFlash": "Build & Flash",
+        "kitty.buildAndFlashTitle": "Build and flash {label}",
+        "kitty.buildAndFlashAll": "Build & flash all",
+        "kitty.buildingFlashing": "Building & flashing…",
+        "kitty.bindingSwitched": "Switched to {label} ({elf})",
+        "kitty.chipMismatch": "Chip mismatch guard: bound slot expects {expected}, but connected chip is {actual}"
     })
 });

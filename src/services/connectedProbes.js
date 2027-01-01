@@ -760,6 +760,10 @@ class ConnectedProbes {
             throw error;
         }
         this._selectionChanged();
+        const kittySlot = this.host._kittyLinkService?._virtualSlotFromValue?.(device.id);
+        if (Number.isInteger(kittySlot)) {
+            await this.host._kittyLinkService.applyBindingForSlot(kittySlot);
+        }
         // The card's tooltip announced the script it switches to; the configuration row shows it.
         if (probe !== current) await this.host._showDebuggerConfig();
         const updated = (await this.refresh()) || this.view(inventory);

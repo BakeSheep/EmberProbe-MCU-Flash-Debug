@@ -660,6 +660,10 @@ function createServices(host, context, { vscode }) {
             extensionPath: context.extensionPath,
             post: (message) => host._webviewView?.webview.postMessage(message),
             isProbeBusy: () => !!(probe.probeCoordinator.anyActive() || debugBridge.hasAnySession),
+            onSlotActivated: async ({ slot, alias, binding }) => {
+                const { applySlotBinding } = require("./services/kittyLinkBindings");
+                return applySlotBinding({ host, vscode, slot, alias, binding });
+            },
             onConnectionChanged: () => {
                 void host._connectedProbes
                     ?.refresh?.()

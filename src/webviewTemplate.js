@@ -57,6 +57,7 @@ const PAGE_PRELUDE = {
         "bootloaderView.js",
         "openocdCard.js",
         "kittyLinkView.js",
+        "recommendedVarsView.js",
         "peripherals.js",
         "rtt.js",
         "rtos.js",

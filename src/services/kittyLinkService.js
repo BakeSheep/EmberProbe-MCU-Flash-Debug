@@ -15,6 +15,7 @@ const {
     normalizeComPortName,
     normalizeUartConfig
 } = require("./kittyLinkUartService");
+const { readSlotBindings, resolveSlotBinding } = require("./kittyLinkBindings");
 
 const COM0COM_DOWNLOAD_URL =
     "https://sourceforge.net/projects/com0com/files/com0com/3.0.0.0/com0com-3.0.0.0-i386-and-x64-signed.zip/download";
@@ -247,14 +248,14 @@ class KittyLinkConnection {
         return JSON.parse(frame.payload.toString("utf8"));
     }
 
-    async dap(slot, request) {
+    async dap(slot, request, timeoutMs = 12000) {
         const body = Buffer.isBuffer(request) ? request : Buffer.from(request);
         if (!body.length || body.length > 1019) throw frameError("DAP packet must contain 1..1019 bytes");
         const frame = await this.request(
             FRAME.DAP,
             Buffer.concat([Buffer.from([slot & 0xff]), body]),
             FRAME.DAP_RESPONSE,
-            12000,
+            timeoutMs,
             10
         );
         if (!frame.payload.length) throw frameError("Empty KittyLink DAP response");
@@ -391,6 +392,7 @@ class KittyLinkService {
         extensionPath,
         post = null,
         onConnectionChanged = null,
+        onSlotActivated = null,
         isProbeBusy = null
     }) {
         this.vscode = vscode;
@@ -399,6 +401,7 @@ class KittyLinkService {
         this.extensionPath = extensionPath;
         this.post = typeof post === "function" ? post : null;
         this.onConnectionChanged = typeof onConnectionChanged === "function" ? onConnectionChanged : null;
+        this.onSlotActivated = typeof onSlotActivated === "function" ? onSlotActivated : null;
         this.isProbeBusy = typeof isProbeBusy === "function" ? isProbeBusy : () => false;
         this.output =
             typeof vscode.window?.createOutputChannel === "function"
@@ -734,6 +737,73 @@ class KittyLinkService {
         return this.virtualProbeCards().find((card) => card.selected) || this.virtualProbeCards()[0] || null;
     }
 
+    virtualProbeIdForSlot(slotNumber) {
+        const entry = this._activeSlotEntries().find((item) => item.slot === slotNumber);
+        if (!entry) return "";
+        return `kittylink:${entry.address || this.address}:${entry.slot}`;
+    }
+
+    getSlotBinding(slotNumber) {
+        if (!Number.isInteger(slotNumber)) return null;
+        const bindings = readSlotBindings(this.vscode);
+        const slotInfo = this.slots.find((candidate) => candidate.slot === slotNumber);
+        return resolveSlotBinding(bindings, { slot: slotNumber, alias: slotInfo?.alias || "" });
+    }
+
+    activeSlotBinding() {
+        const selectedSlot = this._selectedVirtualSlot();
+        const targetSlot = Number.isInteger(selectedSlot) ? selectedSlot : this.slot;
+        return this.getSlotBinding(targetSlot);
+    }
+
+    activeFlashTarget() {
+        const entries = this._activeSlotEntries();
+        if (!entries.length) return null;
+        const selectedSlot = this._selectedVirtualSlot();
+        const entry =
+            (selectedSlot === null ? null : entries.find((item) => item.slot === selectedSlot)) ||
+            entries.find((item) => item.slot === this.slot);
+        if (!entry) return null;
+        const connection =
+            entry.slot === this.slot
+                ? this.connection
+                : this.extraSessions?.get?.(entry.slot)?.connection || this.connection;
+        if (!connection || connection._closed) return null;
+        const slotInfo = this.slots.find((item) => item.slot === entry.slot) || null;
+        return {
+            connection,
+            slot: entry.slot,
+            alias: slotInfo?.alias || "",
+            binding: this.getSlotBinding(entry.slot),
+            connectionDescriptor: this._virtualProbeDescriptorFor(entry)
+        };
+    }
+
+    async applyBindingForSlot(slotNumber) {
+        if (!Number.isInteger(slotNumber)) return null;
+        const binding = this.getSlotBinding(slotNumber);
+        if (!binding || !this.onSlotActivated) return null;
+        const slotInfo = this.slots.find((candidate) => candidate.slot === slotNumber);
+        try {
+            return await this.onSlotActivated({ slot: slotNumber, alias: slotInfo?.alias || "", binding });
+        } catch (error) {
+            this.output.appendLine(`KittyLink slot binding apply failed (slot ${slotNumber}): ${error.message}`);
+            return null;
+        }
+    }
+
+    _bindingSummary(binding) {
+        if (!binding) return null;
+        return {
+            key: binding.key,
+            label: binding.label,
+            elf: binding.elf,
+            mcu: binding.mcu,
+            expectedChip: binding.expectedChip,
+            hasBuild: Boolean(binding.buildCommand || binding.cmakePreset)
+        };
+    }
+
     status() {
         let gatewayAddresses = [];
         if (this.gateway?.info?.endpoint) {
@@ -750,6 +820,10 @@ class KittyLinkService {
         } catch {
             backend = null;
         }
+        const bindings = readSlotBindings(this.vscode);
+        const resolveFor = (slotObj) =>
+            this._bindingSummary(resolveSlotBinding(bindings, { slot: slotObj.slot, alias: slotObj.alias || "" }));
+        const activeBinding = this._bindingSummary(this.activeSlotBinding());
         return {
             gatewayRunning: Boolean(this.gateway && this.gateway.exitCode === null),
             gateway: this.gateway ? { ...this.gateway.info } : null,
@@ -763,13 +837,18 @@ class KittyLinkService {
             localMode: this.connectionMode === "local",
             address: this.address,
             slot: this.slot,
-            activeSlots: this._activeSlotEntries().map((entry) => ({
-                slot: entry.slot,
-                bridgePort: entry.bridge.boundPort,
-                alias: this.slots.find((slot) => slot.slot === entry.slot)?.alias || "",
-                primary: entry.slot === this.slot,
-                bridgeError: entry.bridge.lastError?.message || ""
-            })),
+            activeBinding,
+            activeSlots: this._activeSlotEntries().map((entry) => {
+                const alias = this.slots.find((slot) => slot.slot === entry.slot)?.alias || "";
+                return {
+                    slot: entry.slot,
+                    bridgePort: entry.bridge.boundPort,
+                    alias,
+                    binding: resolveFor({ slot: entry.slot, alias }),
+                    primary: entry.slot === this.slot,
+                    bridgeError: entry.bridge.lastError?.message || ""
+                };
+            }),
             connectingAll: this.connectingAll,
             bridgeError:
                 this.bridge?.lastError?.message ||
@@ -781,7 +860,7 @@ class KittyLinkService {
             backendDisplayName: backend?.displayName || backend?.id || "",
             openOcdReady: !backend || backend.facets?.debug?.usesOpenOcd === true,
             uart: this.uartStatusSnapshot(),
-            slots: this.slots.map((slot) => ({ ...slot }))
+            slots: this.slots.map((slot) => ({ ...slot, binding: resolveFor(slot) }))
         };
     }
 
@@ -1368,6 +1447,7 @@ class KittyLinkService {
                     : slot
             )
         );
+        await this.applyBindingForSlot(state.slot);
         this.onConnectionChanged?.();
         const alias = this.slots.find((slot) => slot.slot === state.slot)?.alias;
         if (this.status().openOcdReady === false) {
@@ -1756,6 +1836,7 @@ class KittyLinkService {
             this.output.appendLine(`KittyLink UART start failed: ${error.message}`);
         });
         this._setSlots(slots.map((slot) => (slot.slot === this.slot ? { ...slot, busy: true } : slot)));
+        await this.applyBindingForSlot(this.slot);
         this.onConnectionChanged?.();
         if (this.status().openOcdReady === false) {
             this.vscode.window.showWarningMessage(

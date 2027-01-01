@@ -357,6 +357,71 @@
             "default": "0.0.0.0:8765",
             "description": "KittyLink 主机网关监听地址，局域网电脑 B、C 将连接此端口。 / Listen address for the KittyLink gateway on computer A.",
             "order": 45
+          },
+          "emberprobe.kittyLink.fastFlash": {
+            "type": "boolean",
+            "default": true,
+            "description": "连接 KittyLink 接收端且目标为 STM32F4 时，优先使用原生 0x8A KittyFlash（硬件 CRC32 增量跳擦 + LZ4 压缩 + 异步擦写重叠）；接收端不支持时自动回退 OpenOCD。 / Prefer native 0x8A KittyFlash for STM32F4 targets over KittyLink, automatically falling back to OpenOCD if unsupported.",
+            "order": 46
+          },
+          "emberprobe.kittyLink.fastFlashSwdKhz": {
+            "type": "number",
+            "default": 4000,
+            "minimum": 100,
+            "maximum": 20000,
+            "description": "KittyFlash 0x8A 模式下的 SWD 时钟频率（kHz），默认 4000（兼顾杜邦线稳定性与 Flash 编程上限）。 / SWD clock in kHz for KittyFlash 0x8A (default 4000).",
+            "order": 47
+          },
+          "emberprobe.kittyLink.slotBindings": {
+            "type": "object",
+            "scope": "resource",
+            "default": {},
+            "description": "将 KittyLink 接收端别名或槽位（如 heavyA、heavyC、infantry、sentry 或 slot:0）绑定到对应的 ELF、MCU、SVD 与编译命令，切换槽位时自动切换固件上下文并支持单槽一键编译烧录。 / Bind KittyLink receiver aliases or slots (e.g. heavyA, heavyC, slot:0) to ELF, MCU, SVD, and build commands for automatic context switching and per-slot build-and-flash.",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "description": "显示名称（如 重装A板 (F427)）。 / Display label."
+                },
+                "aliases": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "可选：额外匹配的接收端别名列表（如 [\"heavyA\", \"重装A板\"]）。 / Optional additional receiver aliases that match this binding."
+                },
+                "elf": {
+                  "type": "string",
+                  "description": "工作区相对 ELF 路径（如 build_heavy_a/basic_framework.elf）。 / Workspace-relative ELF path."
+                },
+                "mcu": {
+                  "type": "string",
+                  "description": "OpenOCD 目标脚本（如 stm32f4x.cfg）。 / OpenOCD target script."
+                },
+                "svd": {
+                  "type": "string",
+                  "description": "工作区相对 SVD 路径（如 STM32F407.svd）。 / Workspace-relative SVD path."
+                },
+                "buildCommand": {
+                  "type": "string",
+                  "description": "该槽位对应的编译命令（如 powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 heavyA）。 / Shell build command for this slot."
+                },
+                "cmakePreset": {
+                  "type": "string",
+                  "description": "该槽位对应的 CMake Preset 名称（未配置 buildCommand 时使用）。 / CMake preset name used when buildCommand is empty."
+                },
+                "expectedChip": {
+                  "type": "string",
+                  "description": "预期目标芯片型号或 IDCODE（如 STM32F427 或 0x419），烧录前不匹配将拦截。 / Expected chip name or IDCODE checked before flashing."
+                },
+                "branch": {
+                  "type": "string",
+                  "description": "可选：关联的 Git 分支名提示。 / Optional expected Git branch hint."
+                }
+              }
+            },
+            "order": 46
           }
         }
       },

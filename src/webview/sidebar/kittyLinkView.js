@@ -3,7 +3,7 @@
     if (typeof module === "object" && module.exports) module.exports = factory();
     else root.EmberProbeKittyLinkView = factory();
 })(globalThis, function () {
-    function create({ document, api, t, uiState }) {
+    function create({ document, api, t, uiState, onActiveSlotChange }) {
         const probeConfig = document.getElementById("probeConfig");
         const noticeGlobal = document.getElementById("noticeGlobal");
         if (probeConfig && noticeGlobal) noticeGlobal.after(probeConfig);
@@ -74,6 +74,9 @@
                       <button id="kittyLinkConnectAll" class="mini" type="button" data-i18n="kitty.connectAll">${t(
                           "kitty.connectAll"
                       )}</button>
+                      <button id="kittyLinkBuildAndFlashAll" class="mini primary" type="button" data-i18n="kitty.buildAndFlashAll">${t(
+                          "kitty.buildAndFlashAll"
+                      )}</button>
                       <button class="mini" type="button" data-command="emberprobe.kittyLink.renameReceiver" data-i18n="kitty.renameReceiver">${t(
                           "kitty.renameReceiver"
                       )}</button>
@@ -118,6 +121,15 @@
             section.querySelectorAll("[data-command]").forEach((button) => button.setAttribute("data-config-free", ""));
             if (probeConfig) probeConfig.after(section);
             else document.getElementById("mcuConfigSection")?.before(section);
+
+            // 将接收端槽位列表置顶到烧录键(.primary-actions)正上方，切换接收端后直接点烧录
+            const slotsGroup = section.querySelector(".kittylink-slots-group");
+            const flashSection = document.getElementById("flashDebugSection");
+            const primaryActions = flashSection?.querySelector(".primary-actions");
+            if (slotsGroup && primaryActions) {
+                slotsGroup.classList.add("kittylink-slots-above-flash");
+                primaryActions.before(slotsGroup);
+            }
         }
 
         const summary = document.getElementById("kittyLinkSummary");
@@ -134,6 +146,7 @@
         const loginGateway = document.getElementById("kittyLinkLoginGateway");
         const disconnect = document.getElementById("kittyLinkDisconnect");
         const connectAll = document.getElementById("kittyLinkConnectAll");
+        const buildAndFlashAll = document.getElementById("kittyLinkBuildAndFlashAll");
         const slotList = document.getElementById("kittyLinkSlotList");
         const gatewayAddress = document.getElementById("kittyLinkGatewayAddress");
         const pairCode = document.getElementById("kittyLinkPairCode");
@@ -144,6 +157,7 @@
         const copyCom = document.getElementById("kittyLinkCopyCom");
         let last = uiState.sidebarStatus?.kittyLink || null;
         let pendingSlot = null;
+        let buildingSlot = null;
         let lastError = "";
 
         function renderSlots(status) {
@@ -192,23 +206,33 @@
                 const main = document.createElement("span");
                 main.className = "kittylink-slot-name";
                 main.textContent = `槽位 ${slot.slot} · ${slot.alias || `接收端 ${slot.slot}`}`;
+                if (slot.binding?.label) {
+                    const badge = document.createElement("span");
+                    badge.className = "kittylink-slot-binding";
+                    badge.textContent = slot.binding.label;
+                    badge.title = slot.binding.elf || slot.binding.label;
+                    main.append(badge);
+                }
                 const meta = document.createElement("span");
                 meta.className = "kittylink-slot-meta";
-                const state = pending
-                    ? t("kitty.connecting")
-                    : ownedBySelf
-                      ? t("kitty.connected")
-                      : queuedBySelf
-                        ? t("kitty.queuedPosition", {
-                              position: status.queuePosition || slot.waitingClients || 1
-                          })
-                        : otherBusy
-                          ? t("kitty.otherBusy")
-                          : slot.online
-                            ? t("kitty.online")
-                            : slot.scanVerified === false
-                              ? t("kitty.unknown")
-                              : t("kitty.offline");
+                const isBuilding = buildingSlot === slot.slot;
+                const state = isBuilding
+                    ? t("kitty.buildingFlashing")
+                    : pending
+                      ? t("kitty.connecting")
+                      : ownedBySelf
+                        ? t("kitty.connected")
+                        : queuedBySelf
+                          ? t("kitty.queuedPosition", {
+                                position: status.queuePosition || slot.waitingClients || 1
+                            })
+                          : otherBusy
+                            ? t("kitty.otherBusy")
+                            : slot.online
+                              ? t("kitty.online")
+                              : slot.scanVerified === false
+                                ? t("kitty.unknown")
+                                : t("kitty.offline");
                 const rssi = slot.online && Number.isFinite(slot.rssi) && slot.rssi > -128 ? ` · ${slot.rssi} dBm` : "";
                 const waiting =
                     otherBusy && Number(slot.waitingClients) > 0
@@ -231,7 +255,25 @@
                     render(last);
                     api?.postMessage({ type: "kittyLinkConnectSlot", slot: slot.slot });
                 };
-                return button;
+                if (!slot.binding) return button;
+                const item = document.createElement("div");
+                item.className = "kittylink-slot-item";
+                const flashBtn = document.createElement("button");
+                flashBtn.type = "button";
+                flashBtn.className = "mini primary kittylink-slot-flash";
+                flashBtn.textContent = t("kitty.buildAndFlash");
+                flashBtn.title = t("kitty.buildAndFlashTitle", { label: slot.binding.label || slot.binding.key });
+                flashBtn.disabled = isBuilding || (!ownedBySelf && slot.online !== true);
+                flashBtn.onclick = (event) => {
+                    event.stopPropagation();
+                    if (flashBtn.disabled) return;
+                    buildingSlot = slot.slot;
+                    lastError = "";
+                    render(last);
+                    api?.postMessage({ type: "kittyLinkBuildAndFlashSlot", slot: slot.slot });
+                };
+                item.append(button, flashBtn);
+                return item;
             });
             slotList.replaceChildren(...rows);
         }
@@ -319,6 +361,13 @@
             if (stop) stop.disabled = !gatewayRunning;
             if (disconnect) disconnect.disabled = !connected && !queued;
             if (connectAll) connectAll.disabled = status.connectingAll === true || !connected;
+            if (buildAndFlashAll) {
+                const boundOnlineCount = (Array.isArray(status.slots) ? status.slots : []).filter(
+                    (slot) => slot.online && slot.binding
+                ).length;
+                buildAndFlashAll.hidden = boundOnlineCount === 0;
+                buildAndFlashAll.disabled = buildingSlot !== null || boundOnlineCount === 0;
+            }
             if (connectGateway) connectGateway.disabled = connected || queued;
             if (loginGateway) loginGateway.disabled = connected || queued;
             if (remoteDetails) {
@@ -365,6 +414,28 @@
                 };
             }
             renderSlots(status);
+            if (typeof onActiveSlotChange === "function") {
+                const activeList = Array.isArray(status.activeSlots) ? status.activeSlots : [];
+                const activeNum = Number.isInteger(status.slot)
+                    ? status.slot
+                    : activeList.length
+                      ? Number(activeList[0].slot)
+                      : null;
+                const slotObj =
+                    Number.isInteger(activeNum) && Array.isArray(status.slots)
+                        ? status.slots.find((item) => Number(item.slot) === activeNum) || null
+                        : null;
+                const activeEntry =
+                    Number.isInteger(activeNum)
+                        ? activeList.find((item) => Number(item.slot) === activeNum) || null
+                        : null;
+                onActiveSlotChange({
+                    slot: activeNum,
+                    alias: slotObj?.alias || activeEntry?.alias || "",
+                    binding: slotObj?.binding || activeEntry?.binding || status.activeBinding || null,
+                    connected: Boolean(status.connected)
+                });
+            }
         }
 
         if (refresh)
@@ -374,6 +445,13 @@
             };
         if (connectGateway) connectGateway.onclick = () => api?.postMessage({ type: "kittyLinkConnectRemote" });
         if (connectAll) connectAll.onclick = () => api?.postMessage({ type: "kittyLinkConnectAll" });
+        if (buildAndFlashAll)
+            buildAndFlashAll.onclick = () => {
+                buildingSlot = -1;
+                lastError = "";
+                render(last);
+                api?.postMessage({ type: "kittyLinkBuildAndFlashAll" });
+            };
         if (loginGateway) loginGateway.onclick = () => api?.postMessage({ type: "kittyLinkLoginGateway" });
         if (setPairCode)
             setPairCode.onclick = () =>
@@ -390,21 +468,25 @@
         return {
             render: () => render(),
             onStatus(message) {
+                buildingSlot = null;
                 if (message?.connected || message?.queued) lastError = "";
                 render(message || {});
             },
             onError(message) {
                 pendingSlot = null;
+                buildingSlot = null;
                 lastError = String(message || "");
                 render(last || {});
             },
             routes: {
                 kittyLinkStatus: (message) => {
+                    buildingSlot = null;
                     if (message?.connected || message?.queued) lastError = "";
                     render(message || {});
                 },
                 kittyLinkError: (message) => {
                     pendingSlot = null;
+                    buildingSlot = null;
                     lastError = String(message?.message || "");
                     render(last || {});
                 }
