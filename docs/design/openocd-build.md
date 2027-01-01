@@ -4,7 +4,7 @@
 
 ## 运行时与目标别名
 
-`resources/openocd-win32-x64.tar.gz` 和 `resources/openocd-linux-x64.tar.gz` 包含基于上游 OpenOCD `782e24ef5`（Jim Tcl 0.84、libjaylink 0.5.0，沿用 xPack 0.12.0-7 动态依赖库）构建的 EmberProbe 版本，带 scatter 读取、STM32C5/H5、GD32F30x/AT32 双 Bank、CMSIS-DAP TCP/DAPP v1 及上游稳定性回溯补丁与已审查的目标配置。重新打包保留可执行文件、脚本、库、许可证、权限及链接目标。以下别名复用原有目标实现。
+`resources/openocd-win32-x64.tar.gz`、`resources/openocd-linux-x64.tar.gz` 和 `resources/openocd-darwin-arm64.tar.gz` 包含基于上游 OpenOCD `782e24ef5`（Jim Tcl 0.84、libjaylink 0.5.0；Windows/Linux 沿用 xPack 0.12.0-7 动态依赖库，macOS ARM64 由锁定源码编译 libusb/libftdi1/HIDAPI）构建的 EmberProbe 版本，带 scatter 读取、STM32C5/H5、GD32F30x/AT32 双 Bank、CMSIS-DAP TCP/DAPP v1 及上游稳定性回溯补丁与已审查的目标配置。重新打包保留可执行文件、脚本、库、许可证、权限及链接目标。以下别名复用原有目标实现。
 
 | 增加的配置 | 使用的实现 | 用途 |
 | --- | --- | --- |
