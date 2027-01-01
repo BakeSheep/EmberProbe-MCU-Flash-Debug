@@ -217,7 +217,9 @@ function buildChartHistoryItems(items, elfSymbols, runtimeLeaves = []) {
         if (item.isComposite) continue;
         const leaf = byName.get(item.name);
         const same = leaf && ["type", "address", "bitOffset", "bitSize"].every((key) => leaf[key] === item[key]);
-        byName.set(item.name, same ? { ...leaf, ...item } : item);
+        // History descriptors need scalar metadata, not the DWARF graphs used for acquisition.
+        const { runtimeLayout: _runtime, compositeLayout: _composite, layoutExpansions: _expansions, ...scalar } = item;
+        byName.set(item.name, same ? { ...leaf, ...scalar } : scalar);
     }
     return [...byName.values()];
 }
