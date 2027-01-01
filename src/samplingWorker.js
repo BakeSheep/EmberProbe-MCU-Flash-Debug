@@ -128,7 +128,7 @@ function trimBacklog(queued, queuedBytes, gap, time) {
         nextBytes -= oldest.bytes;
         if (oldest.gap) {
             if (nextGap?.generation === oldest.generation) {
-                nextGap.gap.endT = oldest.gap.endT;
+                nextGap.gap.endT = Math.max(nextGap.gap.endT, oldest.gap.endT);
                 nextGap.gap.sidebar ||= oldest.gap.sidebar;
                 delete nextGap.gap.chart;
             } else nextGap = { generation: oldest.generation, gap: oldest.gap };
@@ -142,7 +142,7 @@ function trimBacklog(queued, queuedBytes, gap, time) {
         const firstT = oldest.frames ? oldest.frames[0].t : oldest.t;
         if (nextGap?.generation === oldest.generation) {
             nextGap.gap.endT = Math.max(nextGap.gap.endT, oldest.t);
-            nextGap.gap.batches++;
+            nextGap.gap.batches = (nextGap.gap.batches ?? 0) + 1;
             if (chart) delete nextGap.gap.chart;
         } else {
             nextGap = {
@@ -185,6 +185,18 @@ function takeFlushBatch(queued, queuedBytes, gap) {
     return { batch, queuedBytes: nextBytes };
 }
 
+function packBatch(batch) {
+    const transfer = [];
+    for (const entry of batch) {
+        const packet = packFrames(entry.frames);
+        if (!packet) continue;
+        delete entry.frames;
+        entry.packet = packet;
+        transfer.push(packet.data.buffer, packet.times.buffer);
+    }
+    return transfer;
+}
+
 function buildStopArgs(args, parkIdle, onPark) {
     if (!args[0] || typeof args[0] !== "object") return args;
     const next = { ...args[0] };
@@ -193,14 +205,26 @@ function buildStopArgs(args, parkIdle, onPark) {
     return [next];
 }
 
-async function startWithIdleRetry(session, idle, recreate) {
+// Keep just the latest sampling configuration while trying a parked serial handle.
+// Replay in host order on a cold retry. Never repeat reads, writes or other operations.
+function rememberIdleSetup(setup, method, args, delivery) {
+    const plan = method === "setWatch" || method === "setSamplingPlan";
+    const key = plan ? "plan" : method;
+    if (plan) setup.delete("setIntervalMs");
+    setup.delete(key);
+    setup.set(key, (target) => (delivery !== undefined ? target[method](...args, delivery) : target[method](...args)));
+}
+
+async function startWithIdleRetry(session, idle, setup, isCurrent, recreate) {
     try {
-        return { session, result: await session.start(idle) };
+        return await session.start(idle);
     } catch (error) {
-        if (!["NEARDAP_IO", "NEARDAP_BINARY_UNAVAILABLE"].includes(error?.code)) throw error;
-        await Promise.resolve(session.stop({ discardPending: true })).catch(() => {});
+        if (!isCurrent() || !["NEARDAP_IO", "NEARDAP_BINARY_UNAVAILABLE"].includes(error?.code)) throw error;
+        if ((await session.stop({ discardPending: true })) === false || !isCurrent()) throw error;
         const fresh = recreate();
-        return { session: fresh, result: await fresh.start() };
+        for (const apply of setup.values()) await apply(fresh);
+        if (!isCurrent()) throw error;
+        return fresh.start();
     }
 }
 
@@ -227,6 +251,7 @@ function run(
         finishDrain = null,
         parkedSerial = null,
         pendingIdleSerial = null,
+        idleSetup = null,
         sessionOptions = { ...options, isolated: false },
         session = null;
     function releaseParkedSerial() {
@@ -358,14 +383,7 @@ function run(
         queuedBytes = flushed.queuedBytes;
         gap = null;
         waiting = true;
-        const transfer = [];
-        for (const entry of flushed.batch) {
-            const packet = packFrames(entry.frames);
-            if (!packet) continue;
-            delete entry.frames;
-            entry.packet = packet;
-            transfer.push(packet.data.buffer, packet.times.buffer);
-        }
+        const transfer = packBatch(flushed.batch);
         port.postMessage({ event: "samples", batch: flushed.batch, state: state() }, transfer);
     }
     function clearBacklog() {
@@ -421,6 +439,7 @@ function run(
             dropNotified = false;
             droppedBatches = 0;
             pendingIdleSerial = reused;
+            idleSetup = reused ? new Map() : null;
             sessionOptions = { ...message.options, isolated: false };
             session = createSession(sessionOptions);
             return;
@@ -458,13 +477,18 @@ function run(
             } else if (method === "start" && pendingIdleSerial) {
                 const idle = pendingIdleSerial;
                 pendingIdleSerial = null;
-                const started = await startWithIdleRetry(session, idle, () => {
-                    session = createSession(sessionOptions);
-                    return session;
-                });
-                session = started.session;
-                result = started.result;
+                const setup = idleSetup;
+                const current = () => setup === idleSetup;
+                const recreate = () => (session = createSession(sessionOptions));
+                try {
+                    result = await startWithIdleRetry(session, idle, setup, current, recreate);
+                } finally {
+                    if (current()) idleSetup = null;
+                }
             } else if (method === "stop") {
+                idleSetup = null;
+                pendingIdleSerial?.closeIdle?.();
+                pendingIdleSerial = null;
                 parkIdle = args[0]?.parkIdle === true;
                 const stopArgs = buildStopArgs(args, parkIdle, (serial) => {
                     if (!serial?.closeIdle) return false;
@@ -481,11 +505,14 @@ function run(
                 }
             } else if (drainsOnStop && setsGeneration) {
                 const delivery = { generation, preserveSidebarFrames };
-                result =
-                    method === "setWatch"
-                        ? await session.setWatch(args[0], args[1], delivery)
-                        : await session[method](args[0], delivery);
-            } else result = await session[method](...args);
+                const config = method === "setWatch" ? [args[0], args[1]] : [args[0]];
+                if (idleSetup) rememberIdleSetup(idleSetup, method, config, delivery);
+                result = await session[method](...config, delivery);
+            } else {
+                if (idleSetup && (method === "setIntervalMs" || method === "setPauseReason"))
+                    rememberIdleSetup(idleSetup, method, args);
+                result = await session[method](...args);
+            }
             updateHostHold();
             port.postMessage({
                 id,
@@ -502,6 +529,7 @@ function run(
         }
     });
     port.on("close", () => {
+        idleSetup = null;
         releaseParkedSerial();
         pendingIdleSerial?.closeIdle?.();
         pendingIdleSerial = null;

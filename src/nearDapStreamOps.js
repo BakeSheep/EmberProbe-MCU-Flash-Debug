@@ -308,6 +308,7 @@ function sameHardwareStreamConfig(left, right) {
     if (!Array.isArray(a) || !Array.isArray(b) || !a.length || a.length !== b.length) return false;
     if (
         left.sampleRateHz !== right.sampleRateHz ||
+        left.autoMaxRate !== right.autoMaxRate ||
         left.useDeltaTs !== right.useDeltaTs ||
         left.maxBatchBytes !== right.maxBatchBytes ||
         left.maxFlushMs !== right.maxFlushMs

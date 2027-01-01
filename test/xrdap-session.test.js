@@ -981,6 +981,38 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
 }
 
 (async () => {
+    await scenario("XR-DAP discards an in-flight poll only on cancellation", async () => {
+        for (const discardPending of [true, false]) {
+            const { probe: native } = fakeXrDap();
+            const clock = new FakeClock();
+            const values = [];
+            const session = new XrDapSamplingSession(
+                { native, clock, xrdapMemoryAp: 0 },
+                {
+                    onSampleFrames: (frames) => values.push(...frames.map((f) => f.samples[0].bytes.readUInt32LE()))
+                }
+            );
+            session.setSamplingPlan({ graphItems: [{ name: "x", address: 0x20000000, size: 4 }], graphIntervalMs: 1 });
+            session.setSamplingEnabled(true);
+            await session.start();
+            const poll = native.subPoll;
+            let stopping;
+            native.subPoll = async (handle, buffer) => {
+                native.subPoll = poll;
+                const meta = await poll();
+                packTestFrames(
+                    [{ tick: 0, probeUs: 1, hostUnixUs: 1, presentBitmap: 1, failBitmap: 0, values: [42] }],
+                    1
+                ).copy(buffer);
+                stopping = session.stop({ discardPending });
+                return { ...meta, writtenFrames: 1 };
+            };
+            await clock.advance(1);
+            assert.strictEqual(await stopping, true);
+            assert.deepStrictEqual(values, discardPending ? [] : [42]);
+        }
+    });
+
     await scenario("A clock fallback invalidates queued writes before reconnecting the selected AP", async () => {
         const clock = new FakeClock();
         let starts = 0;

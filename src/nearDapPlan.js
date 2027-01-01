@@ -228,14 +228,13 @@ function decodeStreamBatchToFrames(batch, plan, sync, hostNowMs, faultedVarMask 
     const hostBaseUs = BigInt(Math.round(sync.hostBaseMs * 1000));
     let lastDeliveredUs = sync.lastDeliveredUs;
 
-    let droppedSamples = 0;
+    // Both counters are uint32 on the wire. At 100 kHz the sample index wraps in under 12 hours.
     const prevEndIdx = sync.lastEndSampleIdx;
     const prevSeq = sync.lastFrameSeq;
-    const seqGap = prevSeq !== null && batch.frameSeq > prevSeq + 1;
-    const idxGap = prevEndIdx !== null && batch.firstSampleIdx > prevEndIdx;
-    if (idxGap) droppedSamples = batch.firstSampleIdx - prevEndIdx;
+    const seqGap = prevSeq !== null && ((batch.frameSeq - prevSeq) | 0) > 1;
+    const droppedSamples = prevEndIdx === null ? 0 : Math.max(0, (batch.firstSampleIdx - prevEndIdx) | 0);
 
-    if (seqGap || idxGap) {
+    if (seqGap || droppedSamples) {
         const gapStartT = lastDeliveredUs !== null ? Number(lastDeliveredUs) / 1000 : hostNowMs;
         const nextRelUs = firstProbeUs >= probeBaseUs ? firstProbeUs - probeBaseUs : 0n;
         const gapEndT = Math.max(gapStartT, sync.hostBaseMs + Number(nextRelUs) / 1000);
@@ -260,7 +259,7 @@ function decodeStreamBatchToFrames(batch, plan, sync, hostNowMs, faultedVarMask 
 
     for (let i = 0; i < sampleCount; i++) {
         const entry = batchSamples[i];
-        const sampleIdx = batch.firstSampleIdx + i;
+        const sampleIdx = (batch.firstSampleIdx + i) >>> 0;
         const relUs = entry.tsUs >= probeBaseUs ? entry.tsUs - probeBaseUs : 0n;
         const rawHostUs = hostBaseUs + relUs;
         const nextUs = lastDeliveredUs === null || rawHostUs > lastDeliveredUs ? rawHostUs : lastDeliveredUs + 1n;
@@ -321,7 +320,7 @@ function decodeStreamBatchToFrames(batch, plan, sync, hostNowMs, faultedVarMask 
 
     sync.lastDeliveredUs = lastDeliveredUs;
     sync.lastFrameSeq = batch.frameSeq;
-    sync.lastEndSampleIdx = batch.firstSampleIdx + sampleCount;
+    sync.lastEndSampleIdx = (batch.firstSampleIdx + sampleCount) >>> 0;
 
     return { frames, gaps, graphFrames, sidebarFrames, sampleBytes, droppedSamples };
 }
