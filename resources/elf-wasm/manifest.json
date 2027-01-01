@@ -2,7 +2,7 @@
   "protocol": 1,
   "target": "wasm32-unknown-unknown",
   "file": "emberprobe_elf_wasm.wasm",
-  "size": 1108377,
-  "sha256": "ac6c17f6706ecc731531e20f77216f943c9539d5a676b1df7134f4a4503b967d",
-  "sourceSha256": "3c0faffaccd50bcfec40b5e5bd69cd00ee3491da1070190d15b25fdb1c52fc4b"
+  "size": 1111208,
+  "sha256": "0de061e3e559e6287fd0dadcba5788a067e52fca56222d4637e100824925c984",
+  "sourceSha256": "d4293ecaa911cee4260a4e67f20fb2db1b26f89b0b45607c0c55db9c83a6d0ff"
 }

@@ -652,7 +652,7 @@ async function run() {
             }
 
             // 4. Structured DWARF_BUDGET_EXCEEDED on ep_alloc OOM and high-memory WebAssembly.RuntimeError trap,
-            // while non-OOM low-memory traps (e.g. memory access out of bounds) keep their RuntimeError identity.
+            // while explicit bounds traps keep their RuntimeError identity at any memory size.
             const origInstance = WebAssembly.Instance;
             try {
                 let trapMode = "alloc";
@@ -696,17 +696,20 @@ async function run() {
                     wasmOom: true,
                     wasmTrapped: true
                 });
-                memBytes = 2 * 1024 * 1024;
                 trapMode = "oob";
-                assert.throws(
-                    () => oomBridge.invoke(OP.ELF_HEADER, null, Buffer.alloc(0)),
-                    (err) =>
-                        err instanceof WebAssembly.RuntimeError &&
-                        err.message === "memory access out of bounds" &&
-                        err.wasmTrapped === true &&
-                        !err.wasmOom &&
-                        err.code !== "DWARF_BUDGET_EXCEEDED"
-                );
+                for (const mib of [400, 2]) {
+                    memBytes = mib * 1024 * 1024;
+                    assert.throws(
+                        () => oomBridge.invoke(OP.ELF_HEADER, null, Buffer.alloc(0)),
+                        (err) =>
+                            err instanceof WebAssembly.RuntimeError &&
+                            err.message === "memory access out of bounds" &&
+                            err.wasmMemoryBytes === memBytes &&
+                            err.wasmTrapped === true &&
+                            !err.wasmOom &&
+                            err.code !== "DWARF_BUDGET_EXCEEDED"
+                    );
+                }
                 trapMode = "oom_msg";
                 assert.throws(() => oomBridge.invoke(OP.ELF_HEADER, null, Buffer.alloc(0)), {
                     code: "DWARF_BUDGET_EXCEEDED",
