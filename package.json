@@ -2,7 +2,7 @@
   "name": "emberprobe",
   "displayName": "EmberProbe - MCU Flash & Debug",
   "description": "Agent友好的现代化Cortex-M与RISC-V调试插件",
-  "version": "0.9.9",
+  "version": "0.9.22",
   "publisher": "BakeSheep",
   "repository": {
     "type": "git",
@@ -167,6 +167,58 @@
         "title": "EmberProbe: 检查 OpenOCD 环境"
       },
       {
+        "command": "emberprobe.kittyLink.startGateway",
+        "title": "KittyLink: 启动主机网关"
+      },
+      {
+        "command": "emberprobe.kittyLink.stopGateway",
+        "title": "KittyLink: 停止主机网关"
+      },
+      {
+        "command": "emberprobe.kittyLink.setPairingCode",
+        "title": "KittyLink: 设置固定配对码"
+      },
+      {
+        "command": "emberprobe.kittyLink.revokeTrustedClients",
+        "title": "KittyLink: 清除已授权电脑"
+      },
+      {
+        "command": "emberprobe.kittyLink.connect",
+        "title": "KittyLink: 连接接收端"
+      },
+      {
+        "command": "emberprobe.kittyLink.connectAll",
+        "title": "KittyLink: 同时连接全部在线接收端"
+      },
+      {
+        "command": "emberprobe.kittyLink.addReceiver",
+        "title": "KittyLink: 添加接收端"
+      },
+      {
+        "command": "emberprobe.kittyLink.renameReceiver",
+        "title": "KittyLink: 重命名接收端"
+      },
+      {
+        "command": "emberprobe.kittyLink.clearReceiver",
+        "title": "KittyLink: 清除接收端配对"
+      },
+      {
+        "command": "emberprobe.kittyLink.disconnect",
+        "title": "KittyLink: 断开接收端"
+      },
+      {
+        "command": "emberprobe.kittyLink.virtualCom",
+        "title": "KittyLink: 创建/配置虚拟 COM（VOFA/Agent）"
+      },
+      {
+        "command": "emberprobe.kittyLink.configureUart",
+        "title": "KittyLink: 配置目标串口"
+      },
+      {
+        "command": "emberprobe.kittyLink.status",
+        "title": "KittyLink: 查看状态"
+      },
+      {
         "command": "mcu-vscode.installMcpServer",
         "title": "EmberProbe: 安装 MCP 服务器到客户端"
       },
@@ -293,6 +345,83 @@
             "scope": "machine",
             "description": "STM32CubeMX2 启动器路径。在用户设置中配置，本机所有工作区共享；留空时依次通过官方 Cube 注册信息或 Cube CLI、安装目录、PATH 和 Windows 快捷方式检测。 / STM32CubeMX2 launcher path. Configure in User settings for all workspaces on this machine; leave empty to detect via official Cube registration or Cube CLI, then installation directories, PATH and Windows shortcuts.",
             "order": 7
+          },
+          "emberprobe.kittyLink.gatewayPath": {
+            "type": "string",
+            "default": "",
+            "description": "KittyLink 主机网关 kittylink-gateway 可执行文件路径。留空使用随扩展打包的程序或 PATH。 / Path to the kittylink-gateway executable. Empty uses the bundled helper or PATH.",
+            "order": 44
+          },
+          "emberprobe.kittyLink.listen": {
+            "type": "string",
+            "default": "0.0.0.0:8765",
+            "description": "KittyLink 主机网关监听地址，局域网电脑 B、C 将连接此端口。 / Listen address for the KittyLink gateway on computer A.",
+            "order": 45
+          },
+          "emberprobe.kittyLink.fastFlash": {
+            "type": "boolean",
+            "default": true,
+            "description": "连接 KittyLink 接收端且目标为 STM32F4 时，优先使用原生 0x8A KittyFlash（硬件 CRC32 增量跳擦 + LZ4 压缩 + 异步擦写重叠）；接收端不支持时自动回退 OpenOCD。 / Prefer native 0x8A KittyFlash for STM32F4 targets over KittyLink, automatically falling back to OpenOCD if unsupported.",
+            "order": 46
+          },
+          "emberprobe.kittyLink.fastFlashSwdKhz": {
+            "type": "number",
+            "default": 4000,
+            "minimum": 100,
+            "maximum": 20000,
+            "description": "KittyFlash 0x8A 模式下的 SWD 时钟频率（kHz），默认 4000（兼顾杜邦线稳定性与 Flash 编程上限）。 / SWD clock in kHz for KittyFlash 0x8A (default 4000).",
+            "order": 47
+          },
+          "emberprobe.kittyLink.slotBindings": {
+            "type": "object",
+            "scope": "resource",
+            "default": {},
+            "description": "将 KittyLink 接收端别名或槽位（如 heavyA、heavyC、infantry、sentry 或 slot:0）绑定到对应的 ELF、MCU、SVD 与编译命令，切换槽位时自动切换固件上下文并支持单槽一键编译烧录。 / Bind KittyLink receiver aliases or slots (e.g. heavyA, heavyC, slot:0) to ELF, MCU, SVD, and build commands for automatic context switching and per-slot build-and-flash.",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "description": "显示名称（如 重装A板 (F427)）。 / Display label."
+                },
+                "aliases": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "可选：额外匹配的接收端别名列表（如 [\"heavyA\", \"重装A板\"]）。 / Optional additional receiver aliases that match this binding."
+                },
+                "elf": {
+                  "type": "string",
+                  "description": "工作区相对 ELF 路径（如 build_heavy_a/basic_framework.elf）。 / Workspace-relative ELF path."
+                },
+                "mcu": {
+                  "type": "string",
+                  "description": "OpenOCD 目标脚本（如 stm32f4x.cfg）。 / OpenOCD target script."
+                },
+                "svd": {
+                  "type": "string",
+                  "description": "工作区相对 SVD 路径（如 STM32F407.svd）。 / Workspace-relative SVD path."
+                },
+                "buildCommand": {
+                  "type": "string",
+                  "description": "该槽位对应的编译命令（如 powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 heavyA）。 / Shell build command for this slot."
+                },
+                "cmakePreset": {
+                  "type": "string",
+                  "description": "该槽位对应的 CMake Preset 名称（未配置 buildCommand 时使用）。 / CMake preset name used when buildCommand is empty."
+                },
+                "expectedChip": {
+                  "type": "string",
+                  "description": "预期目标芯片型号或 IDCODE（如 STM32F427 或 0x419），烧录前不匹配将拦截。 / Expected chip name or IDCODE checked before flashing."
+                },
+                "branch": {
+                  "type": "string",
+                  "description": "可选：关联的 Git 分支名提示。 / Optional expected Git branch hint."
+                }
+              }
+            },
+            "order": 46
           }
         }
       },
@@ -1557,6 +1686,7 @@
     "scripts/probe-rs-targets.js",
     "resources/driver-helper/win32-x64/*",
     "resources/xrdap/**/*",
+    "resources/kittylink/**/*",
     "media/**/*",
     "README.md",
     "README_EN.md",

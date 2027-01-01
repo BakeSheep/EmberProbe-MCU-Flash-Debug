@@ -237,7 +237,7 @@ const TOOLS = [
         toolset: "core",
         title: "List debug probes",
         description:
-            "List attached USB debug probes with serials and driver state (plus discovered network/serial endpoints when configured); the workspace's probe has selected: true.",
+            "List attached USB debug probes plus KittyLink virtual probes (serial kittylink-slot-N) when multiple receiver slots are connected; the workspace's probe has selected: true.",
         methods: ["probe.list"],
         inputSchema: object({
             family: str("Probe family filter, e.g. stlink, jlink, cmsis-dap; default all"),
@@ -255,7 +255,7 @@ const TOOLS = [
         toolset: "core",
         title: "Select a connected debug probe",
         description:
-            "Set the workspace's probe to the device the user chose. Get its exact id from probe_list. Stop active debug and sampling sessions before changing the selection.",
+            "Set the workspace's probe to the device the user chose. For KittyLink, select each kittylink-slot-N virtual probe to read that receiver without disconnecting the other active slots. Stop active debug and sampling sessions before changing the selection.",
         methods: ["probe.select"],
         inputSchema: object({ deviceId: str("Exact device id from probe_list", { minLength: 1, maxLength: 512 }) }, [
             "deviceId"
@@ -272,6 +272,97 @@ const TOOLS = [
         hardware: true,
         inputSchema: object({ deviceId: str("Exact device id from probe_list", { minLength: 1, maxLength: 512 }) }),
         request: (args) => ({ method: "probe.scan.targets", params: args, timeoutMs: 60000 })
+    },
+    {
+        name: "kittylink_slots",
+        toolset: "core",
+        title: "Read KittyLink receiver slots",
+        description:
+            "List KittyLink gateway/receiver slots, online state, ownership, active local bridges and queue counts before selecting or connecting receivers.",
+        methods: ["kittylink.slots"],
+        inputSchema: object(),
+        request: () => ({ method: "kittylink.slots" })
+    },
+    {
+        name: "kittylink_connect_all",
+        toolset: "core",
+        title: "Connect all online KittyLink receivers",
+        description:
+            "Connect the first available KittyLink receiver and open independent client connections, leases and virtual probes for every other free online slot. Call kittylink_slots and probe_list afterward.",
+        methods: ["kittylink.connectAll"],
+        hardware: true,
+        mutates: true,
+        inputSchema: object(),
+        request: () => ({ method: "kittylink.connectAll", timeoutMs: 30000 })
+    },
+    {
+        name: "uart_status",
+        toolset: "core",
+        title: "Read KittyLink target UART status",
+        description:
+            "Read the KittyLink target UART status. virtualComPair.clientPort (externalComPort) is the real COM port for VOFA, external serial tools or an Agent; virtualComPair.bridgePort (internalBridgePort) is reserved for EmberProbe and must not be opened externally. Also returns the local UART TCP endpoint, baud settings, counters and whether UART is waiting for a flash/debug/sampling operation to finish.",
+        methods: ["uart.status"],
+        inputSchema: object(),
+        request: () => ({ method: "uart.status" })
+    },
+    {
+        name: "uart_configure",
+        toolset: "core",
+        title: "Configure KittyLink target UART",
+        description:
+            "Set the target UART line parameters on the connected KittyLink receiver. UART traffic automatically waits while another operation owns the probe.",
+        methods: ["uart.configure"],
+        hardware: true,
+        inputSchema: object({
+            baud: int("Target baud rate", 300, 10000000),
+            dataBits: int("Data bits", 5, 8),
+            parity: str("Parity", { enum: ["none", "odd", "even"] }),
+            stopBits: int("Stop bits", 1, 2)
+        }),
+        request: (args) => ({ method: "uart.configure", params: args })
+    },
+    {
+        name: "uart_read",
+        toolset: "core",
+        title: "Read target UART data",
+        description:
+            "Read real-time bytes from the connected KittyLink receiver's target UART or virtual COM stream. Returns empty data when timeoutMs elapses; a flash/debug/sampling operation pauses UART without interrupting it.",
+        methods: ["uart.read"],
+        hardware: true,
+        inputSchema: object({
+            maxBytes: int("Maximum bytes to return", 1, 65536),
+            timeoutMs: int("Wait for data up to this many milliseconds", 0, 30000),
+            encoding: str("Data format", { enum: ["utf8", "hex", "base64"] })
+        }),
+        request: (args) => ({ method: "uart.read", params: args, timeoutMs: 40000 })
+    },
+    {
+        name: "uart_write",
+        toolset: "core",
+        title: "Write target UART data",
+        description:
+            "Queue bytes for the connected KittyLink receiver's target UART. Keep writes small and use uart_read to observe the response.",
+        methods: ["uart.write"],
+        hardware: true,
+        mutates: true,
+        inputSchema: object(
+            {
+                data: str("Data to send", { maxLength: 8192 }),
+                encoding: str("Input encoding", { enum: ["utf8", "hex", "base64"] })
+            },
+            ["data"]
+        ),
+        request: (args) => ({ method: "uart.write", params: args })
+    },
+    {
+        name: "uart_close",
+        toolset: "core",
+        title: "Close KittyLink target UART",
+        description: "Close the KittyLink target UART session and stop its background polling.",
+        methods: ["uart.close"],
+        mutates: true,
+        inputSchema: object(),
+        request: () => ({ method: "uart.close" })
     },
     {
         name: "chip_read",
@@ -413,7 +504,7 @@ const TOOLS = [
         toolset: "core",
         title: "Read variables once",
         description:
-            "Read global variables from the latest ELF/DWARF, reusing live sampling or briefly connecting. Types come from DWARF unless given.",
+            "Read global variables from the latest ELF/DWARF on the selected probe, reusing live sampling or briefly connecting. For multiple KittyLink receivers, call probe_select with each kittylink-slot-N device first.",
         methods: ["variables.read"],
         hardware: true,
         inputSchema: object({ variables }, ["variables"]),

@@ -163,9 +163,9 @@ function runCmakeCliBuild({ vscode, runner, buildDir, spawnFn }) {
 }
 
 /**
- * @param {{ host?: any, vscode?: any, elfPath?: string, deps?: { existsSync?: typeof fs.existsSync, findCmakeBuildDir?: typeof findCmakeBuildDir, spawn?: typeof spawn } }} options
+ * @param {{ host?: any, vscode?: any, elfPath?: string, slotBinding?: any, deps?: { existsSync?: typeof fs.existsSync, findCmakeBuildDir?: typeof findCmakeBuildDir, spawn?: typeof spawn } }} options
  */
-async function runPreFlashBuild({ host, vscode, elfPath, deps = {} }) {
+async function runPreFlashBuild({ host, vscode, elfPath, slotBinding, deps = {} }) {
     if (vscode?.workspace?.isTrusted === false) {
         throw createBuildError("flash.buildUntrusted", "Workspace is not trusted");
     }
@@ -176,6 +176,16 @@ async function runPreFlashBuild({ host, vscode, elfPath, deps = {} }) {
     try {
         if ((await vscode?.workspace?.saveAll?.(false)) === false)
             throw createBuildError("flash.saveFailed", "Could not save all files before building");
+
+        if (slotBinding && (slotBinding.buildCommand || slotBinding.cmakePreset)) {
+            const { runSlotBuild } = require("./kittyLinkBindings");
+            return await runSlotBuild({
+                vscode,
+                runner: host?._flashService?.runner,
+                binding: slotBinding,
+                spawnFn: deps.spawn || spawn
+            });
+        }
 
         const cmakeTools = vscode?.extensions?.getExtension?.(CMAKE_TOOLS_EXTENSION_ID);
         if (vscode?.workspace?.buildBeforeFlash || (cmakeTools && vscode?.commands?.executeCommand)) {

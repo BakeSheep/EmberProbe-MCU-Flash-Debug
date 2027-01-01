@@ -40,6 +40,7 @@ const { BridgeRegistry, cleanupStaleEntries } = require("./services/bridgeRegist
 const { McpRegistration } = require("./services/mcpRegistration");
 const { ChipInfoService } = require("./services/chipInfoService");
 const { ProbeConnectionService } = require("./services/probeConnectionService");
+const { KittyLinkService } = require("./services/kittyLinkService");
 const { ProbeDriverService } = require("./services/probeDriverService");
 const { waitForJlinkReady } = require("./services/jlinkProbeReady");
 const { toUiError } = require("./services/errorEnvelope");
@@ -652,6 +653,23 @@ function createServices(host, context, { vscode }) {
     return {
         ...probe,
         ...sampling,
+        kittyLinkService: new KittyLinkService({
+            vscode,
+            context,
+            probeConnectionService: probe.probeConnectionService,
+            extensionPath: context.extensionPath,
+            post: (message) => host._webviewView?.webview.postMessage(message),
+            isProbeBusy: () => !!(probe.probeCoordinator.anyActive() || debugBridge.hasAnySession),
+            onSlotActivated: async ({ slot, alias, binding }) => {
+                const { applySlotBinding } = require("./services/kittyLinkBindings");
+                return applySlotBinding({ host, vscode, slot, alias, binding });
+            },
+            onConnectionChanged: () => {
+                void host._connectedProbes
+                    ?.refresh?.()
+                    .catch((error) => console.error("KittyLink probe refresh failed:", error.message));
+            }
+        }),
         extensionUpdates: new ExtensionUpdates({ vscode, context, notices: () => host._notices }),
         samplingConfiguration: new SamplingConfiguration({ host, vscode }),
         nativeSamplingService: new NativeSamplingService({

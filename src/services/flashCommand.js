@@ -7,6 +7,7 @@ const { COMMAND_FAILURE_TITLES } = require("./noticeService");
 const { toUiError } = require("./errorEnvelope");
 const { isBuildBeforeFlashEnabled, isBuildRunning, runPreFlashBuild } = require("./preFlashBuild");
 const { ACTIVE_PROFILE_KEY } = require("./deploymentController");
+const { tryKittyFlash } = require("./kittyFlashService");
 
 function checkDownloadBusy(host, notify, warn) {
     // A second click while flashing must not replace the running download's progress.
@@ -57,6 +58,40 @@ function buildSelection(host, vscode) {
     ]);
 }
 
+async function tryKittyFastFlash({ host, vscode, deployment, cleanElfPath, onProgress, assertActive, notify }) {
+    const kittyConfig = vscode?.workspace?.getConfiguration?.("emberprobe");
+    if (deployment || !cleanElfPath || kittyConfig?.get?.("kittyLink.fastFlash", true) === false) return false;
+    const kittyTarget = host._kittyLinkService?.activeFlashTarget?.() || null;
+    if (!kittyTarget) return false;
+    const swdKhz = kittyConfig?.get?.("kittyLink.fastFlashSwdKhz", 4000) ?? 4000;
+    const mcuCore = host._context.workspaceState.get(CACHE_KEYS.mcuCore) || "";
+    const detectedChip =
+        host._lastChipInfo || host._probeConnectionService?.getSuccessfulConnection?.()?.targetChip || null;
+    const kfResult = await tryKittyFlash({
+        target: kittyTarget,
+        elfPath: cleanElfPath,
+        mcuCore,
+        detectedChip,
+        swdKhz,
+        onProgress,
+        assertActive
+    });
+    if (!kfResult?.used) return false;
+    host._firmwareRecord?.record?.({
+        elfPath: cleanElfPath,
+        connection: kittyTarget.connectionDescriptor || {
+            probe: "cmsis-dap.cfg",
+            target: mcuCore || kittyTarget.binding?.expectedChip || "stm32f4x"
+        }
+    });
+    const summary =
+        kfResult.wireBytes === 0
+            ? `KittyFlash 0x8A: 固件未变化（跳过 ${kfResult.skipped}/${kfResult.totalSectors} 扇区，${kfResult.elapsedMs} ms）`
+            : `KittyFlash 0x8A 烧录完成（跳过 ${kfResult.skipped}/${kfResult.totalSectors} 扇区，传输 ${(kfResult.wireBytes / 1024).toFixed(1)} KB，耗时 ${kfResult.elapsedMs} ms）`;
+    notify({ level: "success", key: "msg.downloadSuccess", message: summary });
+    return true;
+}
+
 // The sidebar's program command: stops sampling, programs the selected ELF (or active deployment profile)
 // through FlashService while holding the download lease, then refreshes the ELF bindings and resumes
 // sampling that was running. host is the MainViewProvider.
@@ -98,7 +133,33 @@ async function runDownload(host, vscode, resource) {
         if (deploymentPreflight?.cancelled) return null;
     }
 
-    const build = isBuildBeforeFlashEnabled(vscode);
+    const skipPreFlashBuild = resource && typeof resource === "object" && resource.skipPreFlashBuild === true;
+    const slotBinding = host._kittyLinkService?.activeSlotBinding?.() || null;
+    if (slotBinding?.expectedChip) {
+        const { checkExpectedChip } = require("./kittyLinkBindings");
+        const detectedChip =
+            host._lastChipInfo || host._probeConnectionService?.getSuccessfulConnection?.()?.targetChip || null;
+        const chipCheck = checkExpectedChip({ chipInfo: detectedChip, binding: slotBinding });
+        if (!chipCheck.ok) {
+            return fail(
+                Object.assign(
+                    new Error(
+                        host._t("kitty.chipMismatch", {
+                            expected: chipCheck.expected,
+                            actual: chipCheck.actual
+                        })
+                    ),
+                    {
+                        code: "KITTYLINK_CHIP_MISMATCH",
+                        i18nKey: "kitty.chipMismatch",
+                        i18nParams: { expected: chipCheck.expected, actual: chipCheck.actual }
+                    }
+                )
+            );
+        }
+    }
+
+    const build = !skipPreFlashBuild && isBuildBeforeFlashEnabled(vscode);
     const selection = build ? buildSelection(host, vscode) : null;
     const assertSelection = () => {
         if (flashResolved) router.assertOperationCurrent(flashResolved, "flash");
@@ -120,7 +181,7 @@ async function runDownload(host, vscode, resource) {
         const cleanElfPath = elfPath ? cleanWindowsPath(elfPath) : "";
         notify({ level: "info", busy: true, key: "flash.building" });
         try {
-            await runPreFlashBuild({ host, vscode, elfPath: cleanElfPath });
+            await runPreFlashBuild({ host, vscode, elfPath: cleanElfPath, slotBinding });
         } catch (error) {
             host._notices.clear("flash", "download-busy");
             return fail(error, "", "notice.buildFailed");
@@ -201,6 +262,10 @@ async function runDownload(host, vscode, resource) {
                     code: "PROBE_CONFIGURATION_CHANGED"
                 });
         };
+        if (await tryKittyFastFlash({ host, vscode, deployment, cleanElfPath, onProgress, assertActive, notify })) {
+            downloaded = true;
+            return true;
+        }
         if (flashResolved) {
             if (typeof flashResolved.facet.prepareDownload === "function") {
                 const prepared = await flashResolved.facet.prepareDownload({

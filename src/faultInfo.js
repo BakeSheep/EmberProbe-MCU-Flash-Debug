@@ -229,21 +229,12 @@ async function readFaultInfo(options) {
             }
         }
     };
-    const execution = await runOpenOcdOnce({
+    const execution = await (options.run || runOpenOcdOnce)({
+        ...options,
         executable: options.executable,
         probe: options.probe,
         target: options.target,
         transport: options.transport,
-        probeSerial: options.probeSerial,
-        adapterSerial: options.adapterSerial,
-        adapterBackend: options.adapterBackend,
-        cmsisDapQuirk: options.cmsisDapQuirk,
-        dapPowerDownOnExit: options.dapPowerDownOnExit,
-        openocdFlashPreset: options.openocdFlashPreset,
-        targetCheck: options.targetCheck,
-        adapterSpeedKhz: options.adapterSpeedKhz,
-        inventory: options.inventory,
-        cwd: options.cwd,
         timeoutMs: 15000,
         waitForCloseOnTimeout: true,
         buildCommands: () => cmds,

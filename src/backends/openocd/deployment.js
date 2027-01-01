@@ -13,6 +13,21 @@ async function prepareOpenOcdDeploymentIdentity(host, plan) {
     const pick = host._probeConnectionService.getSuccessfulConnection();
     let probeSerial = pick?.probe === debuggerCfg ? pick.probeSerial || "" : "";
     let deviceId = pick?.probe === debuggerCfg ? pick.deviceId || "" : "";
+    const selection = pick?.probe === debuggerCfg ? pick.selectionIdentity : null;
+    if (selection?.kind === "tcp" && String(selection.profile || "").startsWith("kittylink:")) {
+        return {
+            target: plan.profile.target || config.mcu.replace(/\.cfg$/i, ""),
+            script: config.mcu,
+            probe: debuggerCfg,
+            probeSerial: "",
+            transport: config.transport || "auto",
+            bridgedIdentity: {
+                kind: "tcp",
+                endpoint: selection.endpoint,
+                profile: selection.profile
+            }
+        };
+    }
 
     // If the user has not manually clicked a probe card, auto-bind when exactly 1 USB probe matches.
     if (!probeSerial && host._connectedProbes?.scan) {

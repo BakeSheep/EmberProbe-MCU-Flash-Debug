@@ -11,6 +11,20 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - CLion 按 Windows x64、Linux x64 和 macOS ARM64 分发。OpenOCD 完整对应源码可从插件更新说明中的链接单独下载。
 - Ship separate CLion packages for Windows x64, Linux x64 and macOS ARM64. Download the full corresponding OpenOCD source separately from the link in the plugin change notes.
 
+## [0.9.22] - 2026-12-31
+
+### KittyLink 传输流水线 / KittyLink transport pipeline
+
+- KittyLink 端到端启用 4 深度 DAP 流水线：修复包长钳制后的 DAPP v1 协商，允许同一 KLY1 连接多请求在途，并保持响应顺序；网关按连接流水读取、批量下发同槽请求，发送端 `0x87` Hub 支持异步无线窗口和旧固件单包回退。
+- Enable a four-deep end-to-end KittyLink DAP pipeline: preserve DAPP v1 negotiation after packet-size clamping, allow multiple in-flight requests per KLY1 connection with ordered replies, batch same-slot gateway requests, and add an asynchronous transmitter `0x87` Hub window with legacy single-packet fallback.
+
+## [0.9.21] - 2026-12-29
+
+### KittyLink 虚拟串口 / KittyLink virtual COM
+
+- KittyLink 目标串口面板新增外部 COM 口复制按钮，并明确 `clientPort` 供 VOFA、外部串口工具和 Agent 使用；`bridgePort` 固定作为 EmberProbe 内部桥接口。状态接口同步增加 `externalComPort` 与 `internalBridgePort` 字段。
+- Add an external COM copy action in the KittyLink target UART panel and clarify that `clientPort` is for VOFA, external serial tools, and Agents while `bridgePort` stays internal to EmberProbe. Add `externalComPort` and `internalBridgePort` status fields.
+
 ## [0.9.9] - 2026-12-29
 
 ### CLion 2026.3+ 正式发布与原生体验 / CLion 2026.3+ plugin release and native workflows

@@ -75,7 +75,14 @@ const { scenario } = require("./helpers/scenario");
         "debug.control": "_debugControlService.control",
         "debug.select": "_selectDebugSession",
         "debug.breakpoints.list": "_debugControlService.listBreakpoints",
-        "debug.breakpoints.update": "_debugControlService.updateBreakpoints"
+        "debug.breakpoints.update": "_debugControlService.updateBreakpoints",
+        "uart.status": "_kittyLinkService.uartStatusSnapshot",
+        "kittylink.slots": "_kittyLinkService.status",
+        "kittylink.connectAll": "_kittyLinkService.connectAllOnlineInteractive",
+        "uart.configure": "_kittyLinkService.setUartConfig",
+        "uart.read": "_kittyLinkService.uartRead",
+        "uart.write": "_kittyLinkService.uartWrite",
+        "uart.close": "_kittyLinkService.uartClose"
     };
     for (const [method, target] of Object.entries(expected)) {
         calls.length = 0;
@@ -125,6 +132,68 @@ const { scenario } = require("./helpers/scenario");
         async () => inventory
     );
     assert.strictEqual(await unmarked["probe.list"]({}), inventory);
+    const multiKitty = createAgentRoutes(
+        {
+            _connectedProbes: {
+                selectedDeviceId: async () => "kittylink:192.168.1.20:8765:3"
+            },
+            _kittyLinkService: {
+                status: () => ({
+                    gatewayRunning: true,
+                    gateway: { serial: "TRANSMITTER-1" }
+                }),
+                virtualProbeCards: () => [
+                    {
+                        id: "kittylink:192.168.1.20:8765:1",
+                        backendId: "openocd",
+                        family: "cmsis-dap",
+                        name: "KittyLink Virtual CMSIS-DAP",
+                        title: "KittyLink · 槽位 1（云台）",
+                        serial: "kittylink-slot-1",
+                        trustedSerial: "kittylink-slot-1",
+                        defaultConfig: "cmsis-dap.cfg",
+                        selected: false,
+                        selectable: true,
+                        matchesDebugger: true
+                    },
+                    {
+                        id: "kittylink:192.168.1.20:8765:3",
+                        backendId: "openocd",
+                        family: "cmsis-dap",
+                        name: "KittyLink Virtual CMSIS-DAP",
+                        title: "KittyLink · 槽位 3（底盘）",
+                        serial: "kittylink-slot-3",
+                        trustedSerial: "kittylink-slot-3",
+                        defaultConfig: "cmsis-dap.cfg",
+                        selected: true,
+                        selectable: true,
+                        matchesDebugger: true
+                    }
+                ]
+            }
+        },
+        async () => ({
+            available: true,
+            devices: [
+                {
+                    id: "usb-transmitter",
+                    family: "cmsis-dap",
+                    name: "XR-DAP-S3 CMSIS-DAP",
+                    serial: "TRANSMITTER-1",
+                    selectable: true,
+                    selected: true
+                }
+            ]
+        })
+    );
+    const multiListed = await multiKitty["probe.list"]({});
+    assert.strictEqual(multiListed.devices[0].selectable, false);
+    assert.strictEqual(multiListed.devices[0].reasonKey, "probe.managedByKittyLink");
+    assert.deepStrictEqual(
+        multiListed.devices.filter((device) => device.source === "kittylink").map((device) => device.serial),
+        ["kittylink-slot-1", "kittylink-slot-3"]
+    );
+    assert.strictEqual(multiListed.devices.find((device) => device.serial === "kittylink-slot-3").selected, true);
     await routes["chip.read"]();
     assert.deepStrictEqual(calls.at(-1).args, [true]);
     await bridge.call("cubemx.check");
@@ -149,7 +218,14 @@ const { scenario } = require("./helpers/scenario");
             "rtt.start",
             "rtt.stop",
             "rtt.write",
-            "rtt.input.permission"
+            "rtt.input.permission",
+            "uart.status",
+            "kittylink.slots",
+            "kittylink.connectAll",
+            "uart.configure",
+            "uart.read",
+            "uart.write",
+            "uart.close"
         ])
     );
     // Data breakpoints go to the sidebar's watchpoint group in the built-in debugger, not to VS Code breakpoints;

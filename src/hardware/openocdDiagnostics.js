@@ -9,6 +9,9 @@ function connectionDetails(options) {
         rtos: options.rtos || "",
         probeSerial: options.probeSerial || "",
         adapterSpeedKhz: options.adapterSpeedKhz || 0,
+        ...(options.backendKind ? { backendKind: options.backendKind } : {}),
+        ...(options.bridgedTcp ? { bridgedTcp: true } : {}),
+        ...(options.cmsisDapTcp ? { cmsisDapTcp: options.cmsisDapTcp } : {}),
         ...(options.adapterBackend ? { adapterBackend: options.adapterBackend } : {}),
         ...(options.cmsisDapQuirk && options.cmsisDapQuirk !== "auto" ? { cmsisDapQuirk: options.cmsisDapQuirk } : {}),
         ...(options.openocdFlashPreset ? { openocdFlashPreset: options.openocdFlashPreset } : {}),
@@ -222,6 +225,28 @@ function diagnoseFlashBounds(lines, make) {
 const GENERIC_FALLBACK_LINE =
     /^(?:shutdown error|program_error\b|\*\*\s*Programming\s+Failed\s*\*\*$|embedded:startup\.tcl:\d+:\s*Error:\s*$|.+\.cfg:\d+:\s*Error:\s*$)/i;
 
+function diagnoseTcpBridgeFailure(text, tcpContext, make) {
+    if (
+        !tcpContext ||
+        !/cmsis-dap:\s*unable to connect to device|cmsis-dap:\s*unable to find a matching cmsis-dap device|error on socket ['"]failed to connect['"]/i.test(
+            text
+        )
+    ) {
+        return null;
+    }
+    return make(
+        "KITTYLINK_BRIDGE_UNAVAILABLE",
+        "probe_connection",
+        "OpenOCD 无法连接 KittyLink 本地 CMSIS-DAP TCP 桥；这不是电脑 USB 探针未连接。",
+        [
+            "确认当前 VS Code 窗口仍显示 KittyLink 已连接，并且本地 CMSIS-DAP TCP 端口有效。",
+            "重新执行 KittyLink: 连接接收端，再立即烧录或启动调试。",
+            "重载 VS Code、切换工作区或断开 KittyLink 后，需要重新连接接收端。"
+        ],
+        false
+    );
+}
+
 function fallbackOpenOcdCause(tail, retained = tail) {
     const findSpecific = (items) =>
         items
@@ -398,6 +423,8 @@ function diagnoseOpenOcdFailure(lines, details = {}) {
             false
         );
     }
+    const bridgeFailure = diagnoseTcpBridgeFailure(text, tcpContext, make);
+    if (bridgeFailure) return bridgeFailure;
     // Keep explicit busy/access/disconnect diagnostics above, but outrank generic init, timeout and Flash errors.
     const communicationFailure = diagnoseProbeCommunication(text, make);
     if (communicationFailure) return communicationFailure;

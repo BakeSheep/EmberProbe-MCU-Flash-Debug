@@ -253,7 +253,9 @@ try {
     const config = doc.getElementById("mcuConfigSection");
     assert.strictEqual(config.nextElementSibling.id, "agentConfigSection");
     assert.strictEqual(config.nextElementSibling.nextElementSibling.id, "flashDebugSection");
-    assert.strictEqual(config.previousElementSibling.id, "noticeGlobal");
+    assert.strictEqual(config.previousElementSibling.id, "kittyLinkSection");
+    assert.strictEqual(config.previousElementSibling.previousElementSibling.id, "probeConfig");
+    assert.strictEqual(config.previousElementSibling.previousElementSibling.previousElementSibling.id, "noticeGlobal");
     assert.strictEqual(config.open, false, "the configuration card is folded on first use");
     const summary = doc.getElementById("mcuConfigSummary");
     assert.strictEqual(summary.textContent, "STM32F4x · ST-Link");

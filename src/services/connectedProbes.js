@@ -94,9 +94,9 @@ function displayContributedCard(card, aliasKeys, globalState) {
         ...(card.tooltip ? { tooltip: card.tooltip } : {}),
         serial: card.serial || "",
         trustedSerial: card.trustedSerial || "",
-        defaultConfig: "",
+        defaultConfig: card.defaultConfig || "",
         icon: card.icon || "usb",
-        matchesDebugger: false,
+        matchesDebugger: card.matchesDebugger === true,
         selected: card.selected === true,
         selectable: card.selectable === true,
         canEditAlias: Boolean(key),
@@ -163,9 +163,9 @@ class ConnectedProbes {
                     void primary.facets.discovery.onSerialAttachments(attachments);
                 }
             }
-            return result;
+            return this._appendKittyLinkCards(result);
         }
-        if (!this._usesLegacyNativeCatalog()) return (await systemPromise).inventory;
+        if (!this._usesLegacyNativeCatalog()) return this._appendKittyLinkCards((await systemPromise).inventory);
         try {
             const cwd = this.host._commandContext().cwd;
             const listProbes = this.host._nativeSamplingService.listProbes;
@@ -180,13 +180,22 @@ class ConnectedProbes {
         } catch (error) {
             const { inventory } = await systemPromise.catch(() => ({ inventory: {} }));
             if (error.code !== "PROBE_RS_NOT_INSTALLED") console.error("probe-rs inventory:", error.message);
-            return {
+            return this._appendKittyLinkCards({
                 ...inventory,
                 available: false,
                 devices: [],
                 ...(error?.code ? { error: { code: error.code, message: error.message } } : {})
-            };
+            });
         }
+    }
+    _appendKittyLinkCards(inventory) {
+        const service = this.host._kittyLinkService;
+        const added =
+            service?.virtualProbeCards?.() || (service?.virtualProbeCard?.() ? [service.virtualProbeCard()] : []);
+        if (!added.length || !inventory || typeof inventory !== "object") return inventory;
+        const addedIds = new Set(added.map((card) => card.id));
+        const cards = Array.isArray(inventory.cards) ? inventory.cards.filter((entry) => !addedIds.has(entry.id)) : [];
+        return { ...inventory, cards: [...cards, ...added] };
     }
     selection() {
         if (this._selection?.state !== this.host._context.workspaceState)
@@ -270,13 +279,61 @@ class ConnectedProbes {
             const alias = globalState?.get(key);
             return { ...merged, canEditAlias: true, ...(typeof alias === "string" && alias ? { alias } : {}) };
         });
+        const kittyStatus = this.host._kittyLinkService?.status?.();
+        if (kittyStatus?.gatewayRunning === true) {
+            const gatewaySerial = String(kittyStatus.gateway?.serial || "").trim();
+            const physicalCmsis = view.devices.filter((device) => !device.contributed && device.family === "cmsis-dap");
+            const named = physicalCmsis.filter((device) =>
+                /xrobot|xr-dap|cmsis-dap/i.test(
+                    [device.name, device.product, device.title, device.serial].filter(Boolean).join(" ")
+                )
+            );
+            const managed = gatewaySerial
+                ? physicalCmsis.filter((device) =>
+                      [device.serial, device.descriptorSerial, device.trustedSerial].includes(gatewaySerial)
+                  )
+                : named.length
+                  ? named
+                  : physicalCmsis.length === 1
+                    ? physicalCmsis
+                    : [];
+            const managedIds = new Set(managed.map((device) => device.id));
+            if (managedIds.size) {
+                view.devices = view.devices.map((device) =>
+                    managedIds.has(device.id)
+                        ? { ...device, selectable: false, selected: false, reasonKey: "probe.managedByKittyLink" }
+                        : device
+                );
+                if (managedIds.has(view.deviceId)) {
+                    view.state = "none";
+                    view.deviceId = "";
+                    view.probeSerial = "";
+                    view.source = "";
+                }
+            }
+        }
         const appendContributed = () => {
             if (!contributedCards.length) return view;
             const seen = new Set(view.devices.map((device) => device.id));
             const extras = contributedCards
                 .filter((card) => card?.id && !seen.has(card.id))
                 .map((card) => displayContributedCard(card, aliasKeys, globalState));
-            if (extras.length) view.devices = [...view.devices, ...extras];
+            const virtualSelected = extras.find((card) => card.id.startsWith("kittylink:") && card.selected);
+            if (virtualSelected) {
+                view.devices = [
+                    virtualSelected,
+                    ...extras.filter((card) => card !== virtualSelected),
+                    ...view.devices.map((device) => ({ ...device, selected: false }))
+                ];
+                Object.assign(view, {
+                    state: "selected",
+                    source: "kittylink",
+                    deviceId: virtualSelected.id,
+                    error: null
+                });
+            } else if (extras.length) {
+                view.devices = [...view.devices, ...extras];
+            }
             return view;
         };
         // Only the default resolver uses OpenOCD target history to infer a selection.
@@ -703,6 +760,10 @@ class ConnectedProbes {
             throw error;
         }
         this._selectionChanged();
+        const kittySlot = this.host._kittyLinkService?._virtualSlotFromValue?.(device.id);
+        if (Number.isInteger(kittySlot)) {
+            await this.host._kittyLinkService.applyBindingForSlot(kittySlot);
+        }
         // The card's tooltip announced the script it switches to; the configuration row shows it.
         if (probe !== current) await this.host._showDebuggerConfig();
         const updated = (await this.refresh()) || this.view(inventory);

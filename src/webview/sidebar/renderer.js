@@ -222,11 +222,12 @@ const openocdCard = window.EmberProbeOpenocdCard?.create({
     clearNotice,
     initialUsesLegacyHealth: window.__BACKEND_INITIAL__?.usesLegacyHealthChannel
 });
+const recommendedVarsView = window.EmberProbeRecommendedVarsView?.create({ document, liveBox, state, getLang: () => LANG, isTypesReady: () => availableTypesReady, onToggle: (sym) => sbToggleAvailable(sym), onWriteBack: (payload) => api.postMessage({ type: "writeBackToConfig", ...payload }) });
+const kittyLinkView = window.EmberProbeKittyLinkView?.create({ document, api, t, uiState, onActiveSlotChange: (slotCtx) => recommendedVarsView?.setActiveSlot(slotCtx) });
 const memoryView = window.EmberProbeMemoryView?.create({ api, t, uiState });
 const bootloaderView = window.EmberProbeBootloaderView?.create({ api, t, flashNotices: noticeArea("flash") });
 const agentControls = EmberProbeAgentControls.create({ document, api, state, setNotice, t });
 const easterEgg = window.EmberProbeSidebarEasterEgg?.create({ document, version: window.__APP_VERSION__, t });
-const mcuConfigSection = document.getElementById("mcuConfigSection");
 const configuration = window.EmberProbeSidebarConfiguration.create({
     document,
     t,
@@ -252,6 +253,7 @@ function renderBackendStatus(backend) {
     bootloaderView?.onBackend?.(backend);
 }
 for (const id of [
+    "kittyLinkSection",
     "mcuConfigSection",
     "agentConfigSection",
     "mcpClientsSection",
@@ -432,17 +434,11 @@ function renderConnectedProbes(m) {
 const revealIncompleteConfiguration = (event) => configuration.revealIncomplete(event, uiState, api);
 function revealConnectedProbes() {
     if (!probeConfig) return;
-    if (mcuConfigSection && !mcuConfigSection.open) {
-        mcuConfigSection.open = true;
-        uiState.sections ||= {};
-        uiState.sections.mcuConfigSection = true;
-        api?.setState?.(uiState);
-    }
     probeConfig.open = true;
     probeConfig.scrollIntoView?.({ block: "nearest" });
 }
 if (probeConfig) {
-    probeConfig.open = !!(uiState && uiState.probeConfigOpen);
+    probeConfig.open = !(uiState && uiState.probeConfigOpen === false);
     probeConfig.addEventListener("toggle", () => {
         uiState.probeConfigOpen = probeConfig.open;
         if (api && api.setState) api.setState(uiState);
@@ -507,6 +503,7 @@ function rerenderDynamic() {
     liveStatus(lastLive);
     rttView?.render();
     openocdCard?.render();
+    kittyLinkView?.render();
     chipStatus(lastChip);
     svdStatus(lastSvd);
     if (lastConnectedProbes) renderConnectedProbes(lastConnectedProbes);
@@ -602,6 +599,7 @@ function renderValues() {
     );
     sbWatchReorder?.refresh();
     valueTree.syncRuntimeExpansions();
+    recommendedVarsView?.render();
 }
 function sbRenderScalarRow(item) {
     const row = document.createElement("div");
@@ -818,6 +816,7 @@ function renderAvailable() {
     const allCount = document.getElementById("allCount");
     allCount.textContent = userVarsOnly ? pool.length + "/" + state.available.length : String(state.available.length);
     allCount.title = userVarsOnly ? t("sb.filteredCount", { shown: pool.length, total: state.available.length }) : "";
+    recommendedVarsView?.render();
     // The error is in the diagnostics notice above the list.
     if (variableError) return availableBox.replaceChildren();
     const query = document.getElementById("varSearch").value.trim().toLowerCase();
@@ -1319,6 +1318,7 @@ window.EmberProbeMessages.connect(window, {
     ...agentControls.routes,
     agentAccess: (m) => renderAgentAccess(m),
     ...openocdCard?.routes,
+    ...kittyLinkView?.routes,
     notice: function (m) {
         if (m.area === "flash" && bootloaderView?.mergePartitionError(m.notice)) {
             clearNotice(m.area, m.id);
@@ -1524,6 +1524,7 @@ window.EmberProbeMessages.connect(window, {
 updateLangToggle();
 if (window.__FIRMWARE_NOTICE__) setNotice("firmware", "cubemx-firmware", window.__FIRMWARE_NOTICE__);
 openocdCard?.render();
+kittyLinkView?.render();
 if (langToggle) langToggle.onclick = () => setLang(LANG === "zh" ? "en" : "zh", true);
 if (api) api.postMessage({ type: "initCheck" });
 else setStat("error", "sb.apiUnavailable");

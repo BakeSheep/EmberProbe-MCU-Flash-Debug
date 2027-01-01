@@ -81,6 +81,8 @@ function initCheck({ host, post, vscode, view }) {
         post({ type: "openocdStatus", ...host._openOcdStatusService.status });
     host.refreshOpenOcdStatus(false);
     if (host._lastAgentAccess) post({ type: "agentAccess", ...host._lastAgentAccess });
+    if (host._kittyLinkService) post({ type: "kittyLinkStatus", ...host._kittyLinkService.status() });
+    void host._kittyLinkService?.refreshSlots?.({ quiet: true }).catch(() => {});
 }
 
 // Requests of the peripheral view, each answered with its result message.
@@ -234,6 +236,206 @@ async function writeVariable(page, message) {
 const SIDEBAR_ROUTES = {
     ...SHARED_ROUTES,
     getAgentPermissions: ({ host, post }) => post(host._agentPermissions.status()),
+    refreshKittyLinkStatus: async ({ host, post }) => {
+        await host._kittyLinkService?.refreshSlots?.({ quiet: false });
+        post({ type: "kittyLinkStatus", ...host._kittyLinkService?.status?.() });
+    },
+    kittyLinkConnectSlot: async ({ host, post }, message) => {
+        const slot = Number(message.slot);
+        try {
+            await host._kittyLinkService.connectInteractive({ slot });
+        } catch (error) {
+            post({ type: "kittyLinkError", message: error.message || String(error) });
+        }
+    },
+    writeBackToConfig: async ({ vscode }, message) => {
+        const { findConfigMacroCandidates, applyConfigMacroUpdate } = require("../services/configWriteBack");
+        const workspaceRoot = vscode.workspace?.workspaceFolders?.[0]?.uri?.fsPath || "";
+        if (!workspaceRoot) {
+            vscode.window.showWarningMessage("请先打开工作区再执行参数写回。");
+            return;
+        }
+        const items = Array.isArray(message.items) ? message.items : [];
+        if (!items.length) {
+            vscode.window.showInformationMessage("当前实时读写列表中没有可写回的数值变量，请先启动采样或添加写入变量。");
+            return;
+        }
+        const pickedVar =
+            items.length === 1
+                ? items[0]
+                : await vscode.window.showQuickPick(
+                      items.map((item) => ({
+                          label: `${item.name} = ${item.value}`,
+                          description: item.source === "write" ? "实时写入" : "实时读取",
+                          item
+                      })),
+                      { title: "选择要写回 config 头的实时变量" }
+                  ).then((pick) => pick?.item || null);
+        if (!pickedVar) return;
+        const candidates = await findConfigMacroCandidates({
+            workspaceRoot,
+            presetId: String(message.presetId || ""),
+            symbolName: pickedVar.name,
+            value: pickedVar.value
+        });
+        if (!candidates.length) {
+            vscode.window.showWarningMessage(
+                `未在 config/*_2027/*.h 中找到与 ${pickedVar.name} 匹配的数值 #define 宏。`
+            );
+            return;
+        }
+        const pickedMacro = await vscode.window.showQuickPick(
+            candidates.map((cand) => ({
+                label: `#define ${cand.macro}  ${cand.oldValue} → ${cand.newValue}`,
+                description: `${cand.relPath}:${cand.line}`,
+                cand
+            })),
+            { title: `确认写回 ${pickedVar.name} = ${pickedVar.value}` }
+        );
+        if (!pickedMacro?.cand) return;
+        try {
+            const res = await applyConfigMacroUpdate(pickedMacro.cand);
+            vscode.window.showInformationMessage(
+                `已写回 ${res.macro} = ${res.newValue} (${res.relPath}:${res.line})`
+            );
+        } catch (error) {
+            vscode.window.showErrorMessage(`写回配置失败：${error.message}`);
+        }
+    },
+    kittyLinkBuildAndFlashSlot: async ({ host, post, vscode }, message) => {
+        const slot = Number(message.slot);
+        const { runSlotBuild } = require("../services/kittyLinkBindings");
+        const { runDownload } = require("../services/flashCommand");
+        try {
+            if (!host._kittyLinkService._ownsSlot(slot)) {
+                await host._kittyLinkService.connectInteractive({ slot });
+            }
+            const probeId = host._kittyLinkService.virtualProbeIdForSlot(slot);
+            if (probeId) {
+                await host._connectedProbes?.refresh?.().catch(() => {});
+                await host._connectedProbes?.select?.(probeId).catch(() => {});
+            }
+            const binding = host._kittyLinkService.getSlotBinding(slot);
+            if (binding) {
+                await host._kittyLinkService.applyBindingForSlot(slot);
+                if (binding.buildCommand || binding.cmakePreset) {
+                    if ((await vscode.workspace?.saveAll?.(false)) === false) {
+                        throw new Error("Could not save all files before building");
+                    }
+                    await runSlotBuild({
+                        vscode,
+                        runner: host._flashService?.runner,
+                        binding
+                    });
+                }
+            }
+            await runDownload(host, vscode, { skipPreFlashBuild: true });
+            post({ type: "kittyLinkStatus", ...host._kittyLinkService.status() });
+        } catch (error) {
+            post({ type: "kittyLinkError", message: error.message || String(error) });
+        }
+    },
+    kittyLinkBuildAndFlashAll: async ({ host, post, vscode }) => {
+        const { runSlotBuild } = require("../services/kittyLinkBindings");
+        const { runDownload } = require("../services/flashCommand");
+        try {
+            await host._kittyLinkService.refreshSlots?.({ quiet: true }).catch(() => {});
+            const status = host._kittyLinkService.status();
+            const targets = (status.slots || []).filter((slot) => slot.online && slot.binding);
+            if (!targets.length) {
+                throw new Error("没有已绑定且在线的 KittyLink 接收端");
+            }
+            if ((await vscode.workspace?.saveAll?.(false)) === false) {
+                throw new Error("Could not save all files before building");
+            }
+            for (const target of targets) {
+                if (!host._kittyLinkService._ownsSlot(target.slot)) {
+                    await host._kittyLinkService.connectInteractive({ slot: target.slot });
+                }
+                const probeId = host._kittyLinkService.virtualProbeIdForSlot(target.slot);
+                if (probeId) {
+                    await host._connectedProbes?.refresh?.().catch(() => {});
+                    await host._connectedProbes?.select?.(probeId).catch(() => {});
+                }
+                const binding = host._kittyLinkService.getSlotBinding(target.slot);
+                if (binding) {
+                    await host._kittyLinkService.applyBindingForSlot(target.slot);
+                    if (binding.buildCommand || binding.cmakePreset) {
+                        await runSlotBuild({
+                            vscode,
+                            runner: host._flashService?.runner,
+                            binding
+                        });
+                    }
+                }
+                await runDownload(host, vscode, { skipPreFlashBuild: true });
+            }
+            post({ type: "kittyLinkStatus", ...host._kittyLinkService.status() });
+        } catch (error) {
+            post({ type: "kittyLinkError", message: error.message || String(error) });
+        }
+    },
+    kittyLinkConnectAll: async ({ host, post }) => {
+        try {
+            await host._kittyLinkService.connectAllOnlineInteractive();
+        } catch (error) {
+            post({ type: "kittyLinkError", message: error.message || String(error) });
+        }
+    },
+    kittyLinkConnectRemote: async ({ host, post }) => {
+        try {
+            await host._kittyLinkService.connectInteractive({ remote: true });
+        } catch (error) {
+            post({ type: "kittyLinkError", message: error.message || String(error) });
+        }
+    },
+    kittyLinkDisconnect: async ({ host, post }) => {
+        await host._kittyLinkService.disconnect().catch(() => {});
+        post({ type: "kittyLinkStatus", ...host._kittyLinkService.status() });
+    },
+    kittyLinkDisconnectSlot: async ({ host, post }, message) => {
+        await host._kittyLinkService.disconnectSlot(Number(message.slot)).catch(() => {});
+        post({ type: "kittyLinkStatus", ...host._kittyLinkService.status() });
+    },
+    kittyLinkCopyAddress: async ({ vscode }, message) => {
+        const address = String(message.address || "").trim();
+        if (address) await vscode.env.clipboard.writeText(address);
+    },
+    kittyLinkCopyText: async ({ vscode }, message) => {
+        const text = String(message.text || "").trim();
+        if (text) await vscode.env.clipboard.writeText(text);
+    },
+    kittyLinkLoginGateway: async ({ host, post }) => {
+        try {
+            await host._kittyLinkService.connectInteractive({ authenticateOnly: true, remote: true });
+        } catch (error) {
+            post({ type: "kittyLinkError", message: error.message || String(error) });
+        }
+    },
+    kittyLinkSetPairingCode: async ({ host, post }, message) => {
+        try {
+            await host._kittyLinkService.setFixedPairingCode(message.code);
+            post({ type: "kittyLinkStatus", ...host._kittyLinkService.status() });
+        } catch (error) {
+            post({
+                type: "commandError",
+                cmd: "emberprobe.kittyLink.setPairingCode",
+                error: error.message || String(error)
+            });
+        }
+    },
+    kittyLinkRevokeTrustedClients: async ({ host, post }) => {
+        try {
+            await host._kittyLinkService.revokeTrustedClientsInteractive();
+            post({ type: "kittyLinkStatus", ...host._kittyLinkService.status() });
+        } catch (error) {
+            post({
+                type: "commandError",
+                cmd: "emberprobe.kittyLink.revokeTrustedClients",
+                error: error.message || String(error)
+            });
+        }
+    },
     setAgentFullAccess: async ({ host, post }, message) => {
         try {
             post(await host._agentPermissions.setEnabled(message.enabled));

@@ -7,7 +7,7 @@ const TCP_REQ_TYPE = 1;
 const TCP_RSP_TYPE = 2;
 const DEFAULT_MAX_TCP_PAYLOAD = 1452;
 
-const CLOSING_WAIT_TIMEOUT_MS = 1000;
+const CLIENT_IDLE_WAIT_TIMEOUT_MS = 5000;
 // Optional DAP_Info padding for DAPP v1 negotiation. The target always sees standard two-byte requests.
 const PIPELINE_V1 = Buffer.from([0x44, 0x41, 0x50, 0x50, 1]);
 const PACKET_SIZE = Buffer.from([0, 0xff]);
@@ -108,6 +108,7 @@ class CmsisDapTcpBridge {
      *   port?: number,
      *   maxPacketCount?: number,
      *   negotiatedLimit?: number,
+     *   maxPacketSize?: number,
      *   pipelineReady?: () => Promise<boolean | number>,
      *   onError?: (err: Error) => void
      * }} options
@@ -118,6 +119,7 @@ class CmsisDapTcpBridge {
         port = 0,
         maxPacketCount = 1,
         negotiatedLimit = 1,
+        maxPacketSize = 0,
         pipelineReady,
         onError
     }) {
@@ -126,6 +128,8 @@ class CmsisDapTcpBridge {
         this.port = port;
         this.maxPacketCount = Math.max(1, Math.floor(Number(maxPacketCount) || 1));
         this.negotiatedLimit = Math.min(4, Math.max(1, Math.floor(negotiatedLimit) || 1));
+        const packetLimit = Math.floor(Number(maxPacketSize) || 0);
+        this.maxPacketSize = packetLimit > 0 ? packetLimit : 0;
         this.pipelineReady = pipelineReady;
         this.onError = onError || null;
         this.lastError = null;
@@ -137,6 +141,7 @@ class CmsisDapTcpBridge {
         this._activeSocket = null;
         this._activeChain = Promise.resolve();
         this._closingPromise = null;
+        this._idleWaiters = new Set();
         this._closed = false;
     }
 
@@ -162,41 +167,57 @@ class CmsisDapTcpBridge {
     }
 
     async _acceptClient(socket) {
+        // Rejected or reset client sockets must never surface as an unhandled extension-host error.
+        socket.on("error", () => {});
         if (this._closed) {
             socket.destroy();
             return;
         }
-        if (this._clientState === "closing" && this._closingPromise) {
+        if (!this._isIdle()) {
             socket.pause();
-            /** @type {ReturnType<typeof setTimeout> | null} */
-            let timer = null;
-            try {
-                await Promise.race([
-                    this._closingPromise.catch(() => {}),
-                    new Promise((resolve) => {
-                        timer = setTimeout(resolve, CLOSING_WAIT_TIMEOUT_MS);
-                    })
-                ]);
-            } finally {
-                if (timer !== null) clearTimeout(timer);
+            const deadline = Date.now() + CLIENT_IDLE_WAIT_TIMEOUT_MS;
+            while (!this._closed && !this._isIdle() && Date.now() < deadline) {
+                await this._waitForIdle(deadline - Date.now());
             }
             if (this._closed || !this._isIdle() || socket.destroyed) {
                 socket.destroy();
                 return;
             }
             socket.resume();
-        } else if (!this._isIdle()) {
-            socket.destroy();
-            return;
         }
         this._handleClient(socket);
     }
 
+    _waitForIdle(timeoutMs) {
+        if (this._isIdle()) return Promise.resolve(true);
+        return new Promise((resolve) => {
+            const waiter = { resolve, timer: null };
+            waiter.timer = setTimeout(
+                () => {
+                    this._idleWaiters.delete(waiter);
+                    resolve(false);
+                },
+                Math.max(1, timeoutMs)
+            );
+            waiter.timer.unref?.();
+            this._idleWaiters.add(waiter);
+        });
+    }
+
+    _notifyIdle() {
+        for (const waiter of this._idleWaiters) {
+            clearTimeout(waiter.timer);
+            this._idleWaiters.delete(waiter);
+            waiter.resolve(true);
+        }
+    }
+
     _handleClient(socket) {
+        this.lastError = null;
         this._clientState = "active";
         this._activeSocket = socket;
         socket.setNoDelay(true);
-        const maxLen = Math.max(this.transport.packetSize || 1024, 512);
+        const maxLen = Math.max(this.maxPacketSize || this.transport.packetSize || 1024, 512);
         let windowSize = Math.max(1, Math.min(this.maxPacketCount, this.transport.packetCount || 1));
         let offer = 0;
         let offered = false;
@@ -268,6 +289,20 @@ class CmsisDapTcpBridge {
                             return;
                         }
                         let rsp = outcome.rsp;
+                        const advertisedSize1024 = rsp.equals(SIZE_1024);
+                        if (
+                            this.maxPacketSize &&
+                            req.length === 2 &&
+                            req[0] === 0x00 &&
+                            req[1] === 0xff &&
+                            rsp.length >= 4 &&
+                            rsp[0] === 0x00 &&
+                            rsp[1] === 0x02 &&
+                            rsp.readUInt16LE(2) > this.maxPacketSize
+                        ) {
+                            rsp = Buffer.from(rsp);
+                            rsp.writeUInt16LE(this.maxPacketSize, 2);
+                        }
                         if (req[0] === 0 && req[1] === 0xff) {
                             if (!offer && req.equals(PACKET_SIZE) && this.negotiatedLimit > 1) {
                                 const ready = await this.pipelineReady?.().catch(() => false);
@@ -283,7 +318,7 @@ class CmsisDapTcpBridge {
                                         ? Math.min(requested, this.negotiatedLimit, this.transport.packetCount || 1)
                                         : 1;
                             }
-                            offered = offer > 1 && req.equals(PACKET_SIZE) && rsp.equals(SIZE_1024);
+                            offered = offer > 1 && req.equals(PACKET_SIZE) && advertisedSize1024;
                             telemetry.offeredLimit = offered ? offer : 1;
                             if (offered) rsp = Buffer.concat([rsp, PIPELINE_V1]);
                         } else if (isPktCountQuery) {
@@ -363,6 +398,7 @@ class CmsisDapTcpBridge {
                     if (this._activeSocket === socket) this._activeSocket = null;
                     this._clientState = "idle";
                     if (this._closingPromise === closingTask) this._closingPromise = null;
+                    this._notifyIdle();
                 }
             })();
             this._closingPromise = closingTask;
@@ -373,6 +409,7 @@ class CmsisDapTcpBridge {
 
     async stop() {
         this._closed = true;
+        this._notifyIdle();
         if (this._activeSocket) {
             this._activeSocket.destroy();
         }
@@ -387,6 +424,7 @@ class CmsisDapTcpBridge {
         await this._activeChain.catch(() => {});
         this._activeSocket = null;
         this._clientState = "idle";
+        this._notifyIdle();
     }
 }
 

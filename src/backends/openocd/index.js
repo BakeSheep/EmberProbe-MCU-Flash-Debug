@@ -34,6 +34,7 @@ const OPENOCD_SETTING_KEYS = Object.freeze([
 ]);
 
 function createOpenOcdDiscoveryFacet(host, currentConfig, vscode) {
+    const readConfig = typeof currentConfig === "function" ? currentConfig : () => currentConfig;
     return {
         async listPassiveProbes({ activeBackendId, systemInventory, systemInventoryPromise }) {
             if (activeBackendId && activeBackendId !== "openocd") return [];
@@ -51,23 +52,29 @@ function createOpenOcdDiscoveryFacet(host, currentConfig, vscode) {
             if (!service?.identifyTarget) return unavailable("PROBE_TARGET_SCAN_UNAVAILABLE");
             if (connected.driverSwitching) return unavailable("PROBE_DRIVER_BUSY");
             if (host._probeCoordinator.anyActive()) return unavailable("PROBE_BUSY");
-            const { inventory } = await connected.inventory().scan();
+            const inventory =
+                typeof connected.scan === "function"
+                    ? await connected.scan()
+                    : (await connected.inventory().scan()).inventory;
             assertCurrent();
             const view = connected.view(inventory);
             // A custom interface script opens its own device; that script shows only the selected one.
             const scriptChooses = view.state === "script";
             const listed = scriptChooses ? view.devices.filter((device) => device.selected) : view.devices;
             const devices = new Map((inventory?.devices || []).map((device) => [device.id, device]));
+            for (const device of view.devices) if (!devices.has(device.id)) devices.set(device.id, device);
             const probes = listed.flatMap((device) => {
                 if (params.deviceId !== undefined && params.deviceId !== device.id) return [];
-                const probe = scriptChooses || device.matchesDebugger ? view.debugger : device.defaultConfig;
+                const probe = scriptChooses
+                    ? view.debugger
+                    : device.defaultConfig || (device.matchesDebugger ? view.debugger : "");
                 if (!probe || !devices.has(device.id) || !(scriptChooses || device.selectable)) return [];
                 const probeSerial = scriptChooses ? "" : device.trustedSerial || "";
                 return [{ device: devices.get(device.id), probe, probeSerial }];
             });
             if (!probes.length) return unavailable("NO_ELIGIBLE_PROBES");
             if (host._probeCoordinator.anyActive()) return unavailable("PROBE_BUSY");
-            const configuredPath = () => currentConfig().get("openocdPath", "openocd");
+            const configuredPath = () => readConfig().get("openocdPath", "openocd");
             const configured = configuredPath();
             const executable = await host._resolveOpenOcdPath(configured, interactive);
             assertCurrent();
@@ -124,12 +131,12 @@ function createOpenOcdDiscoveryFacet(host, currentConfig, vscode) {
         },
         listWorkspaceScripts: () => host._availableOpenOcdScripts(),
         async listTargets() {
-            const configured = currentConfig().get("openocdPath", "openocd");
+            const configured = readConfig().get("openocdPath", "openocd");
             const executable = await host._resolveOpenOcdPath(configured);
             return executable ? openocdScripts.discoverTargetConfigs(executable) : [];
         },
         async listInterfaces() {
-            const configured = currentConfig().get("openocdPath", "openocd");
+            const configured = readConfig().get("openocdPath", "openocd");
             const executable = await host._resolveOpenOcdPath(configured);
             return executable ? openocdScripts.discoverInterfaceConfigs(executable) : [];
         },
@@ -654,4 +661,4 @@ function createOpenOcdBackend(host, modules) {
     };
 }
 
-module.exports = { createOpenOcdBackend, OPENOCD_SETTING_KEYS };
+module.exports = { createOpenOcdBackend, createOpenOcdDiscoveryFacet, OPENOCD_SETTING_KEYS };

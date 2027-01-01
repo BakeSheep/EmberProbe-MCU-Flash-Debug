@@ -180,10 +180,16 @@ class DeploymentController {
         const connection = this.host._probeConnectionService;
         const current = connection?.getConfig?.();
         const selected = identity || connection?.getSuccessfulConnection?.();
+        const selectedIdentityMatches =
+            (Boolean(selected?.probeSerial) &&
+                selected?.probeSerial === prior.probeSerial &&
+                selected?.probe === prior.probe) ||
+            (selected?.selectionIdentity?.kind === "tcp" &&
+                prior.selectionIdentity?.kind === "tcp" &&
+                selected.selectionIdentity.profile === prior.selectionIdentity.profile &&
+                selected?.probe === prior.probe);
         if (
-            !selected?.probeSerial ||
-            selected.probeSerial !== prior.probeSerial ||
-            selected.probe !== prior.probe ||
+            !selectedIdentityMatches ||
             (current?.debugger && current.debugger !== prior.probe) ||
             (identity?.script || current?.mcu) !== prior.target ||
             (selected.deviceId && selected.deviceId !== prior.selectionIdentity?.deviceId)

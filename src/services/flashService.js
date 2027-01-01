@@ -12,11 +12,21 @@ const { deploymentError } = require("../deployment/schema");
 function assertDeploymentIdentity(expected, actual, cwd) {
     const selection = actual.selectionIdentity;
     const serial = expected?.probeSerial;
+    const bridged = expected?.bridgedIdentity?.kind === "tcp";
+    const bridgedMatches =
+        !bridged ||
+        (selection?.kind === "tcp" &&
+            selection.profile === expected.bridgedIdentity.profile &&
+            selection.endpoint === expected.bridgedIdentity.endpoint);
+    const serialMatches =
+        bridged ||
+        (Boolean(serial) &&
+            actual.probeSerial === serial &&
+            (actual.adapterSerial ?? serial) === serial &&
+            !(selection && (selection.anonymous || selection.serial !== serial)));
     if (
-        !serial ||
-        actual.probeSerial !== serial ||
-        (actual.adapterSerial ?? serial) !== serial ||
-        (selection && (selection.anonymous || selection.serial !== serial)) ||
+        !serialMatches ||
+        !bridgedMatches ||
         (expected.deviceId && (actual.deviceId || selection?.deviceId) !== expected.deviceId) ||
         (expected.deviceId && selection?.deviceId && selection.deviceId !== expected.deviceId) ||
         expected.probe !== actual.probe ||
@@ -336,4 +346,4 @@ class FlashService {
     }
 }
 
-module.exports = { FlashService };
+module.exports = { FlashService, assertDeploymentIdentity };

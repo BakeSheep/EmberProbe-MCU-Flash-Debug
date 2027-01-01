@@ -24,6 +24,59 @@ const FEATURES = {
     "rtos.snapshot": "rtos"
 };
 
+function mergeKittyLinkAgentInventory(inventory, kittyService, query) {
+    const kittyStatus = kittyService?.status?.();
+    if (kittyStatus?.gatewayRunning === true) {
+        const gatewaySerial = String(kittyStatus.gateway?.serial || "").trim();
+        inventory = {
+            ...inventory,
+            devices: (inventory?.devices || []).map((device) => {
+                const managed =
+                    device?.family === "cmsis-dap" &&
+                    (gatewaySerial
+                        ? [device.serial, device.descriptorSerial, device.trustedSerial].includes(gatewaySerial)
+                        : /xrobot|xr-dap|cmsis-dap/i.test(
+                              [device.name, device.product, device.title, device.serial].filter(Boolean).join(" ")
+                          ));
+                return managed
+                    ? { ...device, selectable: false, selected: false, reasonKey: "probe.managedByKittyLink" }
+                    : device;
+            })
+        };
+    }
+    const virtualCards =
+        (query.family === "all" || query.family === "cmsis-dap") && !query.vidPid.length
+            ? kittyService?.virtualProbeCards?.() || []
+            : [];
+    if (!virtualCards.length) return inventory;
+    const seen = new Set((inventory?.devices || []).map((device) => device.id));
+    return {
+        ...inventory,
+        devices: [
+            ...(inventory?.devices || []),
+            ...virtualCards
+                .filter((card) => !seen.has(card.id))
+                .map((card) => ({
+                    id: card.id,
+                    ...(card.backendId ? { backendId: card.backendId } : {}),
+                    family: card.family,
+                    name: card.name,
+                    title: card.title,
+                    detail: card.detail,
+                    tooltip: card.tooltip,
+                    serial: card.serial,
+                    trustedSerial: card.trustedSerial,
+                    defaultConfig: card.defaultConfig,
+                    selected: card.selected === true,
+                    selectable: card.selectable === true,
+                    source: "kittylink",
+                    icon: card.icon || "wireless",
+                    matchesDebugger: card.matchesDebugger === true
+                }))
+        ]
+    };
+}
+
 function createAgentRoutes(host, probes = listProbes) {
     const listProbes = probes;
     const externalDebug = () => host._debugBridge?.activeSession?.configuration?.servertype === "external";
@@ -118,6 +171,7 @@ function createAgentRoutes(host, probes = listProbes) {
                         .catch(() => "")
                 ]);
             }
+            inventory = mergeKittyLinkAgentInventory(inventory, host._kittyLinkService, query);
             // Discovery cards are sidebar-only. Never expose host action data through the Agent inventory.
             if (inventory?.cards || inventory?.devices?.some?.((device) => device?.cardActions)) {
                 const { cards: _cards, ...physical } = inventory;
@@ -270,7 +324,45 @@ function createAgentRoutes(host, probes = listProbes) {
             if (params?.type !== "data") return host._debugControlService.updateBreakpoints(params || {});
             if (!externalDebug()) host._samplingConfiguration?.assertAvailable("dataBreakpoints");
             return dataBreakpoints().update(params);
-        }
+        },
+        "uart.status": () => host._kittyLinkService.uartStatusSnapshot(),
+        "kittylink.slots": () => {
+            const status = host._kittyLinkService?.status?.();
+            if (!status) return { available: false, slots: [], activeSlots: [] };
+            return {
+                available: true,
+                gatewayRunning: status.gatewayRunning === true,
+                connected: status.connected === true,
+                queued: status.queued === true,
+                localMode: status.localMode === true,
+                address: status.address || "",
+                slot: status.slot,
+                activeSlots: status.activeSlots || [],
+                connectingAll: status.connectingAll === true,
+                bridgeError: status.bridgeError || "",
+                slots: (status.slots || []).map((slot) => ({
+                    slot: slot.slot,
+                    valid: slot.valid === true,
+                    online: slot.online === true,
+                    scanVerified: slot.scanVerified !== false,
+                    alias: slot.alias || "",
+                    rssi: slot.rssi ?? null,
+                    busy: slot.busy === true,
+                    waitingClients: Number(slot.waitingClients || 0),
+                    ownedBySelf:
+                        status.slot === slot.slot ||
+                        (status.activeSlots || []).some((entry) => entry.slot === slot.slot)
+                }))
+            };
+        },
+        "kittylink.connectAll": async () => {
+            const activeSlots = await host._kittyLinkService.connectAllOnlineInteractive();
+            return { ok: true, activeSlots };
+        },
+        "uart.configure": (params) => host._kittyLinkService.setUartConfig(params || {}),
+        "uart.read": (params) => host._kittyLinkService.uartRead(params || {}),
+        "uart.write": (params) => host._kittyLinkService.uartWrite(params || {}),
+        "uart.close": () => host._kittyLinkService.uartClose()
     };
     for (const [method, feature] of Object.entries(FEATURES)) {
         const handle = routes[method];
