@@ -391,6 +391,7 @@ function mockSession(options, overrides = {}) {
             const port = createFakeWorkerPort();
             const startSerials = [];
             const plans = [];
+            const pauseReasons = [];
             const closedHandles = [];
             const handlersBySession = [];
             let failFirstReattachedStart = false;
@@ -403,6 +404,9 @@ function mockSession(options, overrides = {}) {
                     capabilities: { drainOnStop: true },
                     setSamplingPlan(plan, delivery) {
                         plans.push([idx, plan, delivery.generation]);
+                    },
+                    setPauseReason(...callArgs) {
+                        pauseReasons.push([idx, ...callArgs]);
                     },
                     async start(idleSerial = null) {
                         startSerials.push({ idx, idleSerial });
@@ -448,11 +452,16 @@ function mockSession(options, overrides = {}) {
             port.emitHost({ reattach: true, options: { backendId: "mock-park", port: "/dev/ttyUSB1" } });
             const plan = { graphItems: [{ name: "counter", address: 0x20000000, size: 4 }] };
             port.emitHost({ id: 40, method: "setSamplingPlan", args: [plan], generation: 1 });
+            port.emitHost({ id: 41, method: "setPauseReason", args: ["debug"] });
             port.emitHost({ id: 5, method: "start", args: [] });
             await new Promise((r) => setImmediate(r));
             assert.deepStrictEqual(plans, [
                 [3, plan, 1],
                 [4, plan, 1]
+            ]);
+            assert.deepStrictEqual(pauseReasons, [
+                [3, "debug"],
+                [4, "debug"]
             ]);
             assert.strictEqual(startSerials[2].idx, 3);
             assert.strictEqual(startSerials[2].idleSerial?.id, 2);

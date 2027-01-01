@@ -13,7 +13,7 @@ function decodeSubscriptionValues(frame, reads) {
             const value = frame.values[first];
             if (!value) continue;
             const raw = value.bytes;
-            const bytes = raw && (offset || size !== raw.length) ? raw.subarray(offset, offset + size) : raw;
+            const bytes = raw && (offset || size !== raw.length) ? raw.subarray(offset, offset + size) : (raw ?? null);
             samples.push({ name, bytes, failed: !raw, graph, sidebar });
             continue;
         }

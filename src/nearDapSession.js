@@ -733,8 +733,8 @@ class NearDapSamplingSession {
         });
         if (resumeGap && !this._discardPending) {
             const { startT, reason, delivery } = resumeGap;
-            const endT = Math.max(startT, this.clock.sampleNow?.() ?? this.clock.now());
-            this.handlers.onSampleGap?.({ startT, endT, reason }, delivery);
+            const endT = Math.max(startT ?? 0, this.clock.sampleNow?.() ?? this.clock.now());
+            this.handlers.onSampleGap?.({ startT: startT ?? endT, endT, reason }, delivery);
         }
         for (const { seq, payload, rxMs } of pending) this._handleStreamData(seq, payload, rxMs);
     }
@@ -808,7 +808,17 @@ class NearDapSamplingSession {
         if (batch.sessionId !== stream.sessionId) return;
         // Compare serial numbers modulo 2^32 before changing watchdog, fault or drain state.
         const previous = stream.sync.lastFrameSeq;
-        if (previous !== null && ((batch.frameSeq - previous) | 0) <= 0) return;
+        if (previous !== null && ((batch.frameSeq - previous) | 0) <= 0) {
+            if (
+                batch.isFinal &&
+                batch.frameSeq === previous &&
+                !batch.samples?.length &&
+                this._finalBatchWaiter?.sessionId === batch.sessionId
+            ) {
+                this._finalBatchWaiter.onFinal();
+            }
+            return;
+        }
         stream.receivedBatches = (stream.receivedBatches || 0) + 1;
         this._watchdog.noteStreamData(stream, _rxMs);
         if (stream.stopDeliveryCutoffMs !== undefined && this._nowMs() > stream.stopDeliveryCutoffMs) {

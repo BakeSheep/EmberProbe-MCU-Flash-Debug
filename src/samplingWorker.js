@@ -212,7 +212,7 @@ function rememberIdleSetup(setup, method, args, delivery) {
     const key = plan ? "plan" : method;
     if (plan) setup.delete("setIntervalMs");
     setup.delete(key);
-    setup.set(key, (target) => target[method](...args, delivery));
+    setup.set(key, (target) => (delivery !== undefined ? target[method](...args, delivery) : target[method](...args)));
 }
 
 async function startWithIdleRetry(session, idle, setup, isCurrent, recreate) {
@@ -222,7 +222,8 @@ async function startWithIdleRetry(session, idle, setup, isCurrent, recreate) {
         if (!isCurrent() || !["NEARDAP_IO", "NEARDAP_BINARY_UNAVAILABLE"].includes(error?.code)) throw error;
         if ((await session.stop({ discardPending: true })) === false || !isCurrent()) throw error;
         const fresh = recreate();
-        for (const apply of setup.values()) apply(fresh);
+        for (const apply of setup.values()) await apply(fresh);
+        if (!isCurrent()) throw error;
         return fresh.start();
     }
 }
@@ -508,7 +509,8 @@ function run(
                 if (idleSetup) rememberIdleSetup(idleSetup, method, config, delivery);
                 result = await session[method](...config, delivery);
             } else {
-                if (idleSetup && method === "setIntervalMs") rememberIdleSetup(idleSetup, method, args);
+                if (idleSetup && (method === "setIntervalMs" || method === "setPauseReason"))
+                    rememberIdleSetup(idleSetup, method, args);
                 result = await session[method](...args);
             }
             updateHostHold();
