@@ -472,15 +472,30 @@
             flags = { ...flags, isConst: flags.isConst || !!node.isConst };
             const promoted = !showRaw && summaryRow(node, path, offset);
             if (promoted) {
-                walk(promoted.node, promoted.path, promoted.offset, labelPath, childDepth(depth, promoted.node), {
-                    ...flags,
-                    isConst: flags.isConst || promoted.isConst
-                });
+                const promotedLayout = node.compositeLayout || node;
+                // Runtime std::array indexing is semantic; its implementation member is not a watch path.
+                const keepSemanticPath =
+                    !!runtimeGraph(symbol) &&
+                    promoted.kind === "value" &&
+                    /^std::array</.test(String(promotedLayout.typeName || "").replace(/^(?:struct|class)\s+/, "")) &&
+                    promoted.path === path + "._M_elems";
+                walk(
+                    promoted.node,
+                    keepSemanticPath ? path : promoted.path,
+                    promoted.offset,
+                    labelPath,
+                    childDepth(depth, promoted.node),
+                    {
+                        ...flags,
+                        isConst: flags.isConst || promoted.isConst,
+                        summaryTypeName: node.typeName || promotedLayout.typeName || flags.summaryTypeName
+                    }
+                );
                 return;
             }
             const layout = node.compositeLayout || node;
             if (onBranch && (node.compositeLayout || node.kind === "array" || node.members))
-                onBranch(labelPath, node.typeName || layout.typeName, layout.kind);
+                onBranch(labelPath, flags.summaryTypeName || node.typeName || layout.typeName, layout.kind);
             if (node.compositeLayout) {
                 walk(node.compositeLayout, path, offset, labelPath, depth, flags);
             } else if (node.kind === "array") {
@@ -498,7 +513,11 @@
                         offset + index * (Number(elementType.byteSize) || 0),
                         labelPath + "[" + index + "]",
                         childDepth(depth, element),
-                        { ...flags, layoutExpanded: flags.layoutExpanded || !!element.expansionRoot }
+                        {
+                            ...flags,
+                            summaryTypeName: undefined,
+                            layoutExpanded: flags.layoutExpanded || !!element.expansionRoot
+                        }
                     );
                 }
             } else if (node.members) {
@@ -512,7 +531,11 @@
                         offset + (Number(member.offset) || 0),
                         layoutMemberPath(labelPath, member),
                         childDepth(depth, member),
-                        { ...flags, layoutExpanded: flags.layoutExpanded || !!member.expansionRoot }
+                        {
+                            ...flags,
+                            summaryTypeName: undefined,
+                            layoutExpanded: flags.layoutExpanded || !!member.expansionRoot
+                        }
                     );
                 }
             } else if (node.watchType && (includePointers || !node.isPointer)) {

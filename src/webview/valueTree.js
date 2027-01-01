@@ -618,8 +618,8 @@
             runtime.createVariableNotices(body, t);
             draw(body, materialized);
         }
-        function renderNest(container, layout, fieldName, path, baseAddr, offset, displayPath) {
-            renderNested(container, fieldName, layout.typeName, path, displayPath, (body, showRows) =>
+        function renderNest(container, layout, fieldName, path, baseAddr, offset, displayPath, typeName) {
+            renderNested(container, fieldName, typeName || layout.typeName, path, displayPath, (body, showRows) =>
                 renderLayout(body, layout, path, baseAddr, offset, null, displayPath, showRows)
             );
         }
@@ -630,7 +630,7 @@
             const raw = showRaw(path);
             const promoted = !raw && runtime.summaryRow(layout, path, offset);
             if (promoted) {
-                renderSummary(container, promoted, baseAddr, path, undefined, showRows);
+                renderSummary(container, promoted, baseAddr, path, layout.typeName, showRows);
                 return;
             }
             const symbol = layoutSymbol(path);
@@ -785,7 +785,16 @@
                     false
                 );
             else if (layout)
-                renderNest(container, layout, label, summary.path, baseAddr, summary.offset, summary.displayPath);
+                renderNest(
+                    container,
+                    layout,
+                    label,
+                    summary.path,
+                    baseAddr,
+                    summary.offset,
+                    summary.displayPath,
+                    typeName || layout.typeName
+                );
             else if (showRows)
                 renderLeaf(
                     container,
