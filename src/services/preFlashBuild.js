@@ -89,11 +89,15 @@ function makeBuildSettings(vscode, elfPath) {
     return make == null ? null : { root: folder?.uri?.fsPath, make };
 }
 
-function makePlan({ root, make }, elfPath) {
+function realpathSync(file) {
+    return fs.realpathSync.native ? fs.realpathSync.native(file) : fs.realpathSync(file);
+}
+
+function makePlan({ root, make }, elfPath, resolveRealpath = realpathSync) {
+    if (!make || typeof make !== "object" || Array.isArray(make))
+        throw createBuildError("flash.makeConfig", "Invalid Make build settings");
     const { cwd, target = "", elf } = make;
     if (
-        !root ||
-        !path.isAbsolute(elfPath) ||
         typeof cwd !== "string" ||
         !cwd.trim() ||
         path.isAbsolute(cwd) ||
@@ -104,36 +108,58 @@ function makePlan({ root, make }, elfPath) {
         Object.keys(make).some((key) => !["cwd", "target", "elf"].includes(key))
     )
         throw createBuildError("flash.makeConfig", "Invalid Make build settings");
+    if (!root || !path.isAbsolute(elfPath))
+        throw createBuildError("flash.makeElf", "Select the configured Make output");
 
     const dir = path.resolve(root, cwd);
-    const workspace = fs.realpathSync(root);
-    const buildDir =
-        isInsideRoot(dir, root) && fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() && fs.realpathSync(dir);
+    let workspace;
+    let buildDir;
+    try {
+        workspace = resolveRealpath(root);
+        if (!isInsideRoot(dir, root) || !fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+            throw new Error("Make directory must be inside the workspace");
+        }
+        buildDir = resolveRealpath(dir);
+    } catch {
+        throw createBuildError("flash.makeConfig", "Make directory must be inside the workspace");
+    }
     if (!buildDir || !isInsideRoot(buildDir, workspace))
         throw createBuildError("flash.makeConfig", "Make directory must be inside the workspace");
-    // Keep GNU Make's search order and the actual spelling even on case-insensitive volumes.
-    const entries = fs.readdirSync(buildDir);
-    const file = ["GNUmakefile", "makefile", "Makefile"].find((name) => entries.includes(name));
-    if (
-        !file ||
-        !fs.statSync(path.join(buildDir, file)).isFile() ||
-        !isInsideRoot(fs.realpathSync(path.join(buildDir, file)), workspace)
-    )
-        throw createBuildError("flash.makeFileMissing", "No Makefile inside the workspace");
+
+    let file = "";
+    try {
+        // Keep GNU Make's search order and the actual spelling even on case-insensitive volumes.
+        const entries = fs.readdirSync(buildDir);
+        const candidate = ["GNUmakefile", "makefile", "Makefile"].find((name) => entries.includes(name));
+        const makefilePath = candidate ? path.join(buildDir, candidate) : "";
+        if (
+            makefilePath &&
+            fs.statSync(makefilePath, { throwIfNoEntry: false })?.isFile() &&
+            isInsideRoot(resolveRealpath(makefilePath), workspace)
+        ) {
+            file = candidate;
+        }
+    } catch {
+        file = "";
+    }
+    if (!file) throw createBuildError("flash.makeFileMissing", "No Makefile inside the workspace");
 
     let output;
+    let outputIdentity;
     try {
         output = workspaceOutputPath(buildDir, elf);
+        outputIdentity = normalizeFileIdentity(output);
+        const existing = fs.lstatSync(output, { throwIfNoEntry: false });
+        if (
+            normalizeFileIdentity(path.resolve(dir, elf.trim())) !== normalizeFileIdentity(path.resolve(elfPath)) ||
+            (existing && (!existing.isFile() || normalizeFileIdentity(resolveRealpath(output)) !== outputIdentity))
+        ) {
+            throw new Error("Select the configured Make output");
+        }
     } catch {
-        throw createBuildError("flash.makeElf", "Invalid Make output path");
-    }
-    const existing = fs.lstatSync(output, { throwIfNoEntry: false });
-    if (
-        path.resolve(dir, elf.trim()) !== path.resolve(elfPath) ||
-        (existing && (!existing.isFile() || fs.realpathSync(output) !== output))
-    )
         throw createBuildError("flash.makeElf", "Select the configured Make output");
-    return { buildDir, args: ["-f", file, ...(target ? ["--", target] : [])], output, elfPath };
+    }
+    return { buildDir, args: ["-f", file, ...(target ? ["--", target] : [])], output, outputIdentity, elfPath };
 }
 
 function writeTerminalLine(emitter, text) {
@@ -142,7 +168,15 @@ function writeTerminalLine(emitter, text) {
     emitter.fire(normalized);
 }
 
-async function runCliBuild({ vscode, runner, buildDir, spawnFn, make = undefined }) {
+async function runCliBuild({
+    vscode,
+    runner,
+    buildDir,
+    spawnFn,
+    killTreeFn = killTree,
+    resolveRealpath = realpathSync,
+    make = undefined
+}) {
     const command = make ? "make" : "cmake";
     const label = make ? "Make" : "CMake";
     const args = make?.args || ["--build", buildDir];
@@ -163,80 +197,97 @@ async function runCliBuild({ vscode, runner, buildDir, spawnFn, make = undefined
         make ? `[${buildDir}] make ${args.join(" ")}\r\n` : `cmake --build "${buildDir}"\r\n`
     );
 
-    await new Promise((resolve, reject) => {
-        if (signal?.aborted) {
-            reject(createBuildError("flash.buildCancelled", `${label} build cancelled`));
-            return;
-        }
-        let settled = false;
-        let child;
-        const cleanup = () => {
-            if (signal && onAbort) signal.removeEventListener("abort", onAbort);
-        };
-        const finishError = (error) => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            reject(error);
-        };
-        const onAbort = () => {
-            if (child && child.exitCode == null && child.signalCode == null) {
-                try {
-                    if (make && child.pid) void killTree(child.pid, process.platform);
-                    else child.kill();
-                } catch {
-                    // Process already exited.
-                }
-            }
-            finishError(createBuildError("flash.buildCancelled", `${label} build cancelled`));
-        };
-        if (signal) signal.addEventListener("abort", onAbort, { once: true });
-
-        try {
-            child = spawnFn(command, args, {
-                cwd: buildDir,
-                shell: false,
-                ...(make ? { detached: process.platform !== "win32" } : {})
-            });
-        } catch (error) {
-            finishError(missing(error));
-            return;
-        }
-
-        child.stdout?.on("data", (chunk) => writeTerminalLine(writeEmitter, chunk.toString("utf8")));
-        child.stderr?.on("data", (chunk) => writeTerminalLine(writeEmitter, chunk.toString("utf8")));
-        child.once("error", (error) => {
-            finishError(missing(error));
-        });
-        child.once("close", (code, exitSignal) => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            if (exitSignal || code == null) {
-                writeTerminalLine(writeEmitter, `\r\n\x1b[1;33m${label} build cancelled\x1b[0m\r\n`);
+    let pendingKill = null;
+    try {
+        await new Promise((resolve, reject) => {
+            if (signal?.aborted) {
                 reject(createBuildError("flash.buildCancelled", `${label} build cancelled`));
                 return;
             }
-            if (code !== 0) {
-                writeTerminalLine(writeEmitter, `\r\n\x1b[1;31m✗ ${label} build failed (exit code ${code})\x1b[0m\r\n`);
-                reject(
-                    createBuildError("flash.buildFailed", `${label} build failed (exit code ${code})`, {
-                        code,
-                        tool: label
-                    })
-                );
+            let settled = false;
+            let child;
+            const cleanup = () => {
+                if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+            };
+            const finishError = (error) => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(error);
+            };
+            const onAbort = () => {
+                if (child && child.exitCode == null && child.signalCode == null) {
+                    try {
+                        if (make && child.pid) pendingKill = killTreeFn(child.pid, process.platform);
+                        else child.kill();
+                    } catch {
+                        // Process already exited.
+                    }
+                }
+                finishError(createBuildError("flash.buildCancelled", `${label} build cancelled`));
+            };
+            if (signal) signal.addEventListener("abort", onAbort, { once: true });
+
+            try {
+                child = spawnFn(command, args, {
+                    cwd: buildDir,
+                    shell: false,
+                    windowsHide: true,
+                    ...(make ? { detached: process.platform !== "win32" } : {})
+                });
+            } catch (error) {
+                finishError(missing(error));
                 return;
             }
-            resolve(code);
+
+            child.stdout?.on("data", (chunk) => writeTerminalLine(writeEmitter, chunk.toString("utf8")));
+            child.stderr?.on("data", (chunk) => writeTerminalLine(writeEmitter, chunk.toString("utf8")));
+            child.once("error", (error) => {
+                finishError(missing(error));
+            });
+            child.once("close", (code, exitSignal) => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                if (exitSignal || code == null) {
+                    writeTerminalLine(writeEmitter, `\r\n\x1b[1;33m${label} build cancelled\x1b[0m\r\n`);
+                    reject(createBuildError("flash.buildCancelled", `${label} build cancelled`));
+                    return;
+                }
+                if (code !== 0) {
+                    writeTerminalLine(
+                        writeEmitter,
+                        `\r\n\x1b[1;31m✗ ${label} build failed (exit code ${code})\x1b[0m\r\n`
+                    );
+                    reject(
+                        createBuildError("flash.buildFailed", `${label} build failed (exit code ${code})`, {
+                            code,
+                            tool: label
+                        })
+                    );
+                    return;
+                }
+                resolve(code);
+            });
         });
-    });
+    } finally {
+        if (pendingKill) await Promise.resolve(pendingKill).catch(() => {});
+    }
     if (make) {
+        if (signal?.aborted || vscode.workspace.isTrusted !== true)
+            throw createBuildError("flash.buildCancelled", "Make build cancelled");
         try {
-            if (!fs.lstatSync(make.elfPath).isFile() || fs.realpathSync(make.elfPath) !== make.output)
+            if (
+                !fs.lstatSync(make.elfPath).isFile() ||
+                normalizeFileIdentity(resolveRealpath(make.elfPath)) !== make.outputIdentity
+            )
                 throw new Error("Make output changed location");
-            const checked = await inspectElf(make.elfPath);
-            if (checked.path !== normalizeFileIdentity(make.output)) throw new Error("Make output changed location");
-        } catch {
+            const checked = await inspectElf(make.elfPath, { signal });
+            if (checked.path !== make.outputIdentity) throw new Error("Make output changed location");
+        } catch (error) {
+            if (error?.code === "ELF_READ_CANCELLED" || signal?.aborted)
+                throw createBuildError("flash.buildCancelled", "Make build cancelled");
+            writeTerminalLine(writeEmitter, `\r\n\x1b[1;31m✗ Make build output is missing or invalid\x1b[0m\r\n`);
             throw createBuildError("flash.makeElf", "Missing or invalid Make output");
         }
         if (signal?.aborted || vscode.workspace.isTrusted !== true)
@@ -247,7 +298,7 @@ async function runCliBuild({ vscode, runner, buildDir, spawnFn, make = undefined
 }
 
 /**
- * @param {{ host?: any, vscode?: any, elfPath?: string, deps?: { existsSync?: typeof fs.existsSync, findCmakeBuildDir?: typeof findCmakeBuildDir, spawn?: typeof spawn } }} options
+ * @param {{ host?: any, vscode?: any, elfPath?: string, deps?: { existsSync?: typeof fs.existsSync, findCmakeBuildDir?: typeof findCmakeBuildDir, spawn?: typeof spawn, killTree?: typeof killTree, realpathSync?: typeof realpathSync } }} options
  */
 async function runPreFlashBuild({ host, vscode, elfPath, deps = {} }) {
     if (vscode?.workspace?.isTrusted === false) {
@@ -266,11 +317,18 @@ async function runPreFlashBuild({ host, vscode, elfPath, deps = {} }) {
 
         if (JSON.stringify(settings) !== JSON.stringify(makeBuildSettings(vscode, elfPath)))
             throw createBuildError("flash.selectionChanged", "Build settings changed");
-        const cli = { vscode, runner: host?._flashService?.runner, spawnFn: deps.spawn || spawn };
+        const resolveRealpath = deps.realpathSync || realpathSync;
+        const cli = {
+            vscode,
+            runner: host?._flashService?.runner,
+            spawnFn: deps.spawn || spawn,
+            killTreeFn: deps.killTree || killTree,
+            resolveRealpath
+        };
         if (settings) {
             if (vscode.workspace.isTrusted !== true)
                 throw createBuildError("flash.buildUntrusted", "Workspace is not trusted");
-            const make = makePlan(settings, elfPath);
+            const make = makePlan(settings, elfPath, resolveRealpath);
             return await runCliBuild({ ...cli, buildDir: make.buildDir, make });
         }
 
