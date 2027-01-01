@@ -232,13 +232,23 @@
             const direct = state.symbols.get(item.name);
             if (direct?.isPointer) return direct;
             const symbol = layoutSymbol(item.name);
+            if (!symbol?.compositeLayout) return item;
+            const base = baseName(item.name);
             return (
                 runtime
-                    .displayLayoutLeaves(symbol, symbol?.compositeLayout, baseName(item.name), symbol?.address, {
+                    .displayLayoutLeaves(symbol, symbol.compositeLayout, base, symbol.address, {
                         showRaw: true,
                         includePointers: true
                     })
-                    .find((leaf) => leaf.path === item.name) || item
+                    .find((leaf) => leaf.path === item.name) ||
+                runtime
+                    .displayLayoutLeaves(symbol, symbol.compositeLayout, base, symbol.address, {
+                        showRaw: false,
+                        includePointers: true,
+                        targetPath: item.name.toLowerCase()
+                    })
+                    .find((leaf) => leaf.path === item.name || leaf.displayPath === item.name) ||
+                item
             );
         }
         function displayInfo(item) {
@@ -1055,7 +1065,11 @@
             const references = runtime.runtimeContainsReference(runtime.runtimeGraph(symbol));
             return entries.concat(
                 statics.filter(
-                    (leaf) => !leaf.isReference && !listed.has(leaf.path) && (leaf.layoutExpanded || references)
+                    (leaf) =>
+                        !leaf.isReference &&
+                        !listed.has(leaf.path) &&
+                        !(leaf.displayPath && listed.has(leaf.displayPath)) &&
+                        (leaf.layoutExpanded || references)
                 )
             );
         }

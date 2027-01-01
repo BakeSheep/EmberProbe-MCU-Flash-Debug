@@ -457,7 +457,7 @@
                 ? depth + 1
                 : depth;
         let visits = 0;
-        const walk = (node, path, offset, labelPath, depth = 0, flags = {}) => {
+        const walk = (node, path, offset, labelPath, depth = 0, flags = {}, storagePath = path) => {
             if (!node || node.unobservable || depth > maxDepth || out.length >= 1000 || ++visits > MAX_LAYOUT_VISITS)
                 return;
             if (targetPath) {
@@ -470,15 +470,16 @@
                     return;
             }
             flags = { ...flags, isConst: flags.isConst || !!node.isConst };
-            const promoted = !showRaw && summaryRow(node, path, offset);
+            const promoted = !showRaw && summaryRow(node, storagePath, offset);
             if (promoted) {
                 const promotedLayout = node.compositeLayout || node;
                 // Runtime std::array indexing is semantic; its implementation member is not a watch path.
                 const keepSemanticPath =
                     !!runtimeGraph(symbol) &&
+                    !flags.layoutExpanded &&
                     promoted.kind === "value" &&
                     /^std::array</.test(String(promotedLayout.typeName || "").replace(/^(?:struct|class)\s+/, "")) &&
-                    promoted.path === path + "._M_elems";
+                    promoted.path === storagePath + "._M_elems";
                 walk(
                     promoted.node,
                     keepSemanticPath ? path : promoted.path,
@@ -489,7 +490,8 @@
                         ...flags,
                         isConst: flags.isConst || promoted.isConst,
                         summaryTypeName: node.typeName || promotedLayout.typeName || flags.summaryTypeName
-                    }
+                    },
+                    promoted.path
                 );
                 return;
             }
@@ -497,7 +499,7 @@
             if (onBranch && (node.compositeLayout || node.kind === "array" || node.members))
                 onBranch(labelPath, flags.summaryTypeName || node.typeName || layout.typeName, layout.kind);
             if (node.compositeLayout) {
-                walk(node.compositeLayout, path, offset, labelPath, depth, flags);
+                walk(node.compositeLayout, path, offset, labelPath, depth, flags, storagePath);
             } else if (node.kind === "array") {
                 const elementType = node.elementType || {};
                 const total = Number(node.totalElements) || 0;
@@ -506,36 +508,42 @@
                 const end = Math.min(total, requested ? start + 1 : maxArray);
                 for (let index = start; index < end; index++) {
                     const childPath = path + "[" + index + "]";
-                    const element = layoutBranch(symbol, elementType, childPath);
+                    const childStoragePath = storagePath + "[" + index + "]";
+                    const element = layoutBranch(symbol, elementType, childStoragePath);
+                    const layoutExpanded = flags.layoutExpanded || !!element.expansionRoot;
                     walk(
                         element,
-                        childPath,
+                        layoutExpanded ? childStoragePath : childPath,
                         offset + index * (Number(elementType.byteSize) || 0),
                         labelPath + "[" + index + "]",
                         childDepth(depth, element),
                         {
                             ...flags,
                             summaryTypeName: undefined,
-                            layoutExpanded: flags.layoutExpanded || !!element.expansionRoot
-                        }
+                            layoutExpanded
+                        },
+                        childStoragePath
                     );
                 }
             } else if (node.members) {
                 for (const original of node.members) {
                     if (!memberVisible(original, showRaw)) continue;
                     const childPath = layoutMemberPath(path, original);
-                    const member = layoutBranch(symbol, original, childPath);
+                    const childStoragePath = layoutMemberPath(storagePath, original);
+                    const member = layoutBranch(symbol, original, childStoragePath);
+                    const layoutExpanded = flags.layoutExpanded || !!member.expansionRoot;
                     walk(
                         member,
-                        childPath,
+                        layoutExpanded ? childStoragePath : childPath,
                         offset + (Number(member.offset) || 0),
                         layoutMemberPath(labelPath, member),
                         childDepth(depth, member),
                         {
                             ...flags,
                             summaryTypeName: undefined,
-                            layoutExpanded: flags.layoutExpanded || !!member.expansionRoot
-                        }
+                            layoutExpanded
+                        },
+                        childStoragePath
                     );
                 }
             } else if (node.watchType && (includePointers || !node.isPointer)) {
