@@ -196,7 +196,7 @@ function hasBundledArchive(context) {
 function shouldUseBundledDefault(executable, context) {
     const target = String(executable || "").trim();
     return (
-        ["linux-x64", "win32-x64"].includes(installer.platformKey()) &&
+        ["linux-x64", "win32-x64", "darwin-arm64"].includes(installer.platformKey()) &&
         (!target || target === "openocd") &&
         hasBundledArchive(context)
     );

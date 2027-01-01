@@ -1,10 +1,10 @@
 "use strict";
 
-const { verifyBundle } = require("./openocd-bundle");
+const { verifyBundle, PLATFORMS } = require("./openocd-bundle");
 
 async function main() {
     await verifyBundle();
-    if (["win32", "linux"].includes(process.platform) && process.arch === "x64") {
+    if (PLATFORMS.includes(`${process.platform}-${process.arch}`)) {
         await require("./check-openocd-noecho").main({ scatter: true });
     }
     console.log("Bundled OpenOCD identities, dependencies, sources and native smoke tests passed");

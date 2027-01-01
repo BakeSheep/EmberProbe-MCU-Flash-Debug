@@ -10,6 +10,7 @@ const { pipeline } = require("stream/promises");
 const { scenario } = require("./helpers/scenario");
 const {
     PLATFORMS,
+    DARWIN_FILES,
     SOURCE_FILE,
     PATCHES,
     sha256,
@@ -35,7 +36,7 @@ async function main() {
     const sourceDir = path.join(tmp, "sources");
     const source = path.join(input, path.basename(SOURCE_FILE));
     try {
-        for (const name of ["build.sh", "prepare-build.js", "rebuild.sh", ...PATCHES, "README.md"])
+        for (const name of ["build.sh", "build-darwin.sh", "prepare-build.js", "rebuild.sh", ...PATCHES, "README.md"])
             put(path.join(root, "native/openocd", name), `fixture ${name}`);
         json(path.join(root, "native/openocd/build-lock.json"), {
             image: "fixture@sha256:" + "a".repeat(64),
@@ -78,7 +79,7 @@ async function main() {
             put(path.join(sourceDir, name), "source " + name);
         const baseScript = "# original target script\n";
         put(path.join(sourceDir, "openocd/tcl/target/fixture.cfg"), baseScript);
-        for (const name of ["build.sh", "prepare-build.js", "build-lock.json", ...PATCHES])
+        for (const name of ["build.sh", "build-darwin.sh", "prepare-build.js", "build-lock.json", ...PATCHES])
             put(path.join(sourceDir, "recipes", name), fs.readFileSync(path.join(root, "native/openocd", name)));
         put(path.join(sourceDir, "downloads/dependency.tar.gz"), "dependency source");
         const sourceFiles = {};
@@ -107,19 +108,27 @@ async function main() {
                 "openocd/scripts/target/canonical.cfg",
                 ...(platform === "win32-x64"
                     ? ["bin/libusb-1.0.dll", "bin/libftdi1.dll"]
-                    : [
-                          "libexec/libusb-1.0.so.0",
-                          "libexec/libftdi1.so.2",
-                          "libexec/libhidapi-hidraw.so.0",
-                          "libexec/libudev.so.1",
-                          "distro-info/licenses/libudev-241/LICENSE.LGPL2.1",
-                          "distro-info/licenses/libudev-241/SOURCE.txt"
-                      ])
+                    : platform === "darwin-arm64"
+                      ? DARWIN_FILES
+                      : [
+                            "libexec/libusb-1.0.so.0",
+                            "libexec/libftdi1.so.2",
+                            "libexec/libhidapi-hidraw.so.0",
+                            "libexec/libudev.so.1",
+                            "distro-info/licenses/libudev-241/LICENSE.LGPL2.1",
+                            "distro-info/licenses/libudev-241/SOURCE.txt"
+                        ])
             ])
                 put(path.join(dir, name), "fixture " + name);
             put(path.join(dir, "openocd/scripts/target/fixture.cfg"), baseScript);
             fs.chmodSync(path.join(dir, binary), 0o755);
-            json(path.join(dir, "BUILD-INFO.json"), { platform, buildId, identity, ...overrides });
+            json(path.join(dir, "BUILD-INFO.json"), {
+                platform,
+                buildId,
+                identity,
+                ...(platform === "darwin-arm64" ? { recipeSha256: sha256("fixture build-darwin.sh") } : {}),
+                ...overrides
+            });
             await tar.c(
                 {
                     file: path.join(input, `${platform}.tar.gz`),
@@ -141,6 +150,12 @@ async function main() {
         await makeRaw("linux-x64", { buildId: "different build" });
         await assert.rejects(packageRuntime(input, root), /Mixed build/);
         await makeRaw("linux-x64");
+        await scenario("Require the ARM64 runtime and its reviewed build recipe", async () => {
+            await assert.rejects(packageRuntime(input, root), /darwin-arm64.tar.gz/);
+            await makeRaw("darwin-arm64", { recipeSha256: "unreviewed" });
+            await assert.rejects(packageRuntime(input, root), /Darwin build recipe mismatch/);
+            await makeRaw("darwin-arm64");
+        });
         const manifest = await packageRuntime(input, root);
         assert.strictEqual(manifest.schemaVersion, 2);
         assert.deepStrictEqual(manifest.flashLoaders, flashLoaders);
@@ -259,6 +274,13 @@ async function main() {
                 json(path.join(sourceDir, "source-manifest.json"), { identity, files: sourceFiles });
             }
         );
+        await scenario("Reject missing Darwin libraries before publishing any resources", async () => {
+            await makeRaw("win32-x64");
+            const cwd = rawDirs["darwin-arm64"];
+            fs.unlinkSync(path.join(cwd, "libexec/libhidapi.dylib"));
+            await tar.c({ file: path.join(input, "darwin-arm64.tar.gz"), cwd, gzip: true }, fs.readdirSync(cwd));
+            await assert.rejects(packageRuntime(input, root), /Missing runtime dependency: libexec\/libhidapi/);
+        });
         // Source inventories bind contents as well as the build identity.
         put(path.join(sourceDir, "openocd/COPYING"), "tampered");
         await tar.c({ file: source, cwd: sourceDir, gzip: true }, fs.readdirSync(sourceDir));
@@ -268,9 +290,15 @@ async function main() {
         const names = [
             "resources/openocd-targets-manifest.json",
             ...PLATFORMS.map((platform) => `resources/openocd-${platform}.tar.gz`),
-            ...["build.sh", "prepare-build.js", "build-lock.json", "rebuild.sh", ...PATCHES, "README.md"].map(
-                (name) => "native/openocd/" + name
-            ),
+            ...[
+                "build.sh",
+                "build-darwin.sh",
+                "prepare-build.js",
+                "build-lock.json",
+                "rebuild.sh",
+                ...PATCHES,
+                "README.md"
+            ].map((name) => "native/openocd/" + name),
             "native/vendor/libwdi/COPYING",
             "THIRD_PARTY_NOTICES.md"
         ];
@@ -288,6 +316,13 @@ async function main() {
         };
         await zip();
         await verifyOpenOcdVsix(vsix, root);
+        await scenario("Fail verification for a missing or damaged macOS VSIX runtime", async () => {
+            const mac = "resources/openocd-darwin-arm64.tar.gz";
+            await zip("", mac);
+            await assert.rejects(verifyOpenOcdVsix(vsix, root, "darwin-arm64"), /VSIX missing/);
+            await zip(mac);
+            await assert.rejects(verifyOpenOcdVsix(vsix, root, "darwin-arm64"), /VSIX bytes differ/);
+        });
         await zip("resources/openocd-win32-x64.tar.gz");
         await assert.rejects(verifyOpenOcdVsix(vsix, root), /VSIX bytes differ/);
         await zip("", "native/vendor/libwdi/COPYING");

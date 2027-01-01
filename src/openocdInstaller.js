@@ -35,7 +35,7 @@ function getBundledArchive(context) {
 // Platform key matching the bundle naming convention; null for unsupported platforms.
 function platformKey() {
     const { platform, arch } = process;
-    // win32-x64 and linux-x64 are bundled; other platforms install offline only once a matching bundle is added.
+    // A recognized key still requires a matching archive in this package.
     if (platform === "win32" && arch === "x64") return "win32-x64";
     if (platform === "darwin" && arch === "x64") return "darwin-x64";
     if (platform === "darwin" && arch === "arm64") return "darwin-arm64";

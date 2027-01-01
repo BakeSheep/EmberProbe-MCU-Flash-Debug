@@ -185,6 +185,49 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Package the macOS VSIX for native OpenOCD checks
+        run: npm run package:platforms -- --darwin-arm64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-openocd-packages
+          path: |
+            dist/emberprobe-darwin-arm64.vsix
+            dist/emberprobe-clion-darwin-arm64.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  macos-openocd:
+    name: Packaged OpenOCD (macOS ARM64)
+    needs: clion
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-openocd-packages
+          path: dist
+      - name: Run OpenOCD from both unpacked packages with an isolated environment
+        run: |
+          unzip -q dist/emberprobe-darwin-arm64.vsix -d "$RUNNER_TEMP/vsix"
+          unzip -q dist/emberprobe-clion-darwin-arm64.zip -d "$RUNNER_TEMP/clion"
+          env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "$(command -v node)" scripts/check-darwin-openocd.js \
+            "$RUNNER_TEMP/vsix/extension" "$RUNNER_TEMP/clion/emberprobe-clion/emberprobe-runtime"
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: macos-openocd-failure
+          path: dist/
+          if-no-files-found: warn
+          retention-days: 14
+
   installed-vsix:
     name: Installed VSIX (${{ matrix.os }})
     needs: native-probe-rs

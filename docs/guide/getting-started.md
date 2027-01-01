@@ -198,7 +198,7 @@ Windows 上使用 SEGGER 驱动的 J-Link 不能读取、采样、调试或下�
 
 ## OpenOCD 与目标配置
 
-EmberProbe 在 Windows x64 和 Linux x64 上内置 OpenOCD，`emberprobe.openocdPath` 保持默认即可，无需单独安装。目标脚本列表来自所用 OpenOCD 自带的脚本，在侧栏选择。
+EmberProbe 在 Windows x64、Linux x64 和 macOS ARM64 上内置 OpenOCD，`emberprobe.openocdPath` 保持默认即可，无需单独安装。目标脚本列表来自所用 OpenOCD 自带的脚本，在侧栏选择。
 
 要使用自己的 OpenOCD，在侧栏“配置 OpenOCD 路径”中选择，或设置 `emberprobe.openocdPath`，并使用该构建配套的 scripts。
 

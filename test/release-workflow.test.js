@@ -94,6 +94,20 @@ scenario("CLion and installed VSIX checks consume verified native artifacts inde
     assert.strictEqual(pkg.scripts["package:platforms"], "node scripts/package-platform-vsix.js");
 });
 
+scenario("Run both unpacked macOS OpenOCD packages on Apple Silicon in release gates", () => {
+    const job = ci.jobs["macos-openocd"];
+    assert.equal(job.needs, "clion");
+    assert.equal(job["runs-on"], "macos-latest");
+    const upload = ci.jobs.clion.steps.find((step) => step.with?.name === "macos-openocd-packages");
+    assert.ok(job.steps.some((step) => step.with?.name === upload.with.name));
+    const smoke = job.steps.find((step) => step.run?.includes("check-darwin-openocd.js"));
+    for (const file of ["emberprobe-darwin-arm64.vsix", "emberprobe-clion-darwin-arm64.zip"]) {
+        assert.ok(upload.with.path.includes(file));
+        assert.ok(smoke.run.includes("unzip -q dist/" + file));
+    }
+    assert.ok(smoke.run.includes("env -i PATH=/usr/bin:/bin"));
+});
+
 scenario("Publish only the ELF parser rebuilt, verified and tested by the release gates", () => {
     const steps = ci.jobs["elf-wasm"].steps;
     const build = steps.findIndex((step) => step.run === "npm run build:elf-wasm");
@@ -765,10 +779,17 @@ async function testClionArchive() {
         writeFixture("resources/openocd-targets-manifest.json", "{}");
         writeFixture("resources/openocd-win32-x64.tar.gz", "openocd-win");
         writeFixture("resources/openocd-linux-x64.tar.gz", "openocd-linux");
+        writeFixture("resources/openocd-darwin-arm64.tar.gz", "openocd-mac");
         const legalFiles = [
-            ...[...PATCHES, "README.md", "build-lock.json", "build.sh", "prepare-build.js", "rebuild.sh"].map(
-                (file) => `native/openocd/${file}`
-            ),
+            ...[
+                ...PATCHES,
+                "README.md",
+                "build-lock.json",
+                "build.sh",
+                "build-darwin.sh",
+                "prepare-build.js",
+                "rebuild.sh"
+            ].map((file) => `native/openocd/${file}`),
             "native/vendor/libwdi/COPYING"
         ];
         for (const file of [...legalFiles, "native/vendor/libwdi/COPYING-LGPL"]) writeFixture(file, file);
@@ -854,7 +875,7 @@ async function testClionArchive() {
             addRuntime("resources/deployment.schema.json");
             addRuntime("resources/openocd-targets-manifest.json");
             for (const file of legalFiles) addRuntime(file);
-            if (target !== "darwin-arm64") addRuntime(`resources/openocd-${target}.tar.gz`);
+            addRuntime(`resources/openocd-${target}.tar.gz`);
             for (const f of [WASM_FILE, "manifest.json", "THIRD_PARTY_NOTICES.txt"]) {
                 addRuntime(`resources/elf-wasm/${f}`);
             }
@@ -888,7 +909,7 @@ async function testClionArchive() {
             releaseTag: `v${version}`,
             verifyElf: () => ({}),
             verifyOpenOcd: async () => ({
-                archives: ["win32-x64", "linux-x64"].map((platform) => ({
+                archives: RELEASE_VSIX_TARGETS.map((platform) => ({
                     file: `openocd-${platform}.tar.gz`,
                     platform
                 })),
@@ -906,6 +927,22 @@ async function testClionArchive() {
                 officialRelease: true
             });
         }
+        await scenario("Reject missing or changed macOS OpenOCD in the CLion ZIP", async () => {
+            const target = "darwin-arm64";
+            const variant = CLION_VARIANTS.find((item) => item.target === target);
+            const entries = await collectZipEntries({ variant });
+            const name = RUNTIME_PREFIX + "resources/openocd-darwin-arm64.tar.gz";
+            await buildZip(
+                validZip,
+                entries.filter(([file]) => file !== name)
+            );
+            await assert.rejects(verifyClionPlugin(validZip, { ...verifyOpts, target }), /missing required files/);
+            await buildZip(
+                validZip,
+                entries.map((entry) => (entry[0] === name ? [name, "corrupt"] : entry))
+            );
+            await assert.rejects(verifyClionPlugin(validZip, { ...verifyOpts, target }), /entry hash mismatch/);
+        });
         for (const [overrides, failure] of [
             [{ arch: "arm64" }, /platform dependencies mismatch/],
             [{ suffix: "mac-arm64" }, /variant version mismatch/],

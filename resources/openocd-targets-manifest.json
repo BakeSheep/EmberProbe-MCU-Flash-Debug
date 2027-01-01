@@ -481,7 +481,7 @@
                 "bin/libusb-1.0.dll",
                 "bin/libftdi1.dll"
             ],
-            "sha256": "0d5af58c962c26690241eecfcc8f7665069201494b0b217de6c64e9c3aeb6516"
+            "sha256": "89b6256c2182e894ee2caed0e7ab4d1a952b142d5574b64a1ee544aff3cb480b"
         },
         {
             "platform": "linux-x64",
@@ -501,7 +501,29 @@
                 "distro-info/licenses/libudev-241/LICENSE.LGPL2.1",
                 "distro-info/licenses/libudev-241/SOURCE.txt"
             ],
-            "sha256": "c456b587d757142e92b3db226163210b07ab2aceca6142b7bb09657eaa212d7a"
+            "sha256": "fa753f28c4ac1fe89fc539849003d519e4afcafc832c83f3726f7a059dee8417"
+        },
+        {
+            "platform": "darwin-arm64",
+            "file": "openocd-darwin-arm64.tar.gz",
+            "prefix": "",
+            "scriptsRoot": "openocd/scripts",
+            "binary": "bin/openocd",
+            "binarySha256": "cf1e15d02a2dff104c2690cd40eac099c1091b1136c6dfa513f20ab4fffc1465",
+            "originalPayloadSha256": "12a89cb3461a7267eb15071d247bf09f0c7cdb6ad95856326aed7d6f2461c953",
+            "requiredFiles": [
+                "bin/openocd",
+                "distro-info/licenses/openocd-0.12.0/COPYING",
+                "libexec/libusb-1.0.0.dylib",
+                "libexec/libftdi1.dylib",
+                "libexec/libhidapi.dylib",
+                "distro-info/licenses/libusb-1.0.29/COPYING",
+                "distro-info/licenses/libftdi1-1.5/COPYING.LIB",
+                "distro-info/licenses/hidapi-hidapi-0.15.0/LICENSE-bsd.txt",
+                "distro-info/licenses/jimtcl-0.84/LICENSE",
+                "distro-info/licenses/libjaylink-0.5.0/COPYING"
+            ],
+            "sha256": "ddb163f78ef6b6553d36eec5a50f021e15df38b5a5fe2795f6510504ff980abf"
         }
     ],
     "build": {
@@ -533,7 +555,7 @@
     },
     "source": {
         "file": "native/openocd/emberprobe-openocd-source.tar.gz",
-        "sha256": "64e49294efa0a6cf8a0f8e34c5f64468945a5193ca886e56bf6b6390f8a0b7d0"
+        "sha256": "f7e9e0ea8b896d73b151eb8f3a0499d920b9bf0ea4f23d06f3cca31fc09bb946"
     },
     "scriptOverrides": [
         {

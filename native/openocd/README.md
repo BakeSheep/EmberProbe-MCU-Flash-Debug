@@ -82,7 +82,7 @@ patch and build recipes; each platform must identify the same build. The package
 stages both platforms and corresponding sources, verifies them, then publishes the
 manifest last with rollback on failure. Updating a patch or recipe requires a new
 build, not manually editing hashes. Normal release CI verifies prebuilt resources
-and performs native smoke checks on Windows/Linux; it does not compile OpenOCD.
+and performs native smoke checks on Windows x64, Linux x64 and macOS ARM64; it does not compile OpenOCD.
 
 Runtime archives retain scripts, dependency libraries and licenses under
 `distro-info/licenses/`. `BUILD-INFO.json` and `distro-info/emberprobe-targets.json`
@@ -123,10 +123,11 @@ a higher sampling clock, compared with the pre-P0 baseline) is in
 
 ## Default selection and fallback
 
-Windows/Linux x64 prepare the bundled runtime offline when `emberprobe.openocdPath`
-is left at `openocd`. The installation directory includes the archive hash, so an
-extension update does not replace programs used by another window. Installation
-failure is reported before hardware startup. macOS and ARM64 still use external tools.
+Windows x64, Linux x64 and macOS ARM64 prepare the bundled runtime offline when
+`emberprobe.openocdPath` is left at `openocd` (or blank). The installation directory
+includes the archive hash, so an extension update does not replace programs used by
+another window. Installation failure is reported before hardware startup. Other
+platforms (such as macOS x64 and Linux ARM64) still use external tools.
 An explicit path is never silently replaced; reset the setting or use the existing
 bundled-install action to move from an older manually configured runtime.
 
