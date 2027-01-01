@@ -5,6 +5,8 @@ set -euo pipefail
 properties=clion/plugin/gradle.properties
 base=$(sed -n 's/^clionVersion=//p' "$properties")
 additional=$(sed -n 's/^additionalClionVersions=//p' "$properties")
+# A missing property must not silently reduce the verifier matrix.
+: "${base:?Missing clionVersion}" "${additional:?Missing additionalClionVersions}"
 IFS=, read -ra versions <<< "$base,$additional"
 root="$RUNNER_TEMP/clion-sdks"
 mkdir -p "$root"
