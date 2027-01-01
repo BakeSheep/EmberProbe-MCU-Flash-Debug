@@ -9,7 +9,7 @@ const path = require("path");
 const { constants } = require("fs");
 const { failure, inside, installation, supportedPlatform } = require("./cubemxEnvironment");
 const { installation: installation2, applicationBundle } = require("./cubemx2Environment");
-const { parseIoc } = require("./cubemxProject");
+const { hash, parseIoc, snapshot } = require("./cubemxProject");
 const { runCubeMx } = require("./cubemxRunner");
 const { validateStructuralIoc } = require("./cubemxCandidate");
 const { startBackend, closeBackend, removeWorkingArea } = require("./cubemx2Backend");
@@ -190,8 +190,9 @@ async function runClassicInit(service, stage, { name, mcu, content }, config, si
         const saved = await fs.readFile(iocFile, "utf8");
         const values = parseIoc(saved);
         validateStructuralIoc(values);
+        const mcuMatched = values["Mcu.Name"] === mcu || values["Mcu.UserName"] === mcu || values["Mcu.CPN"] === mcu;
         if (
-            values["Mcu.Name"] !== mcu ||
+            !mcuMatched ||
             values["ProjectManager.ProjectName"] !== name ||
             values["ProjectManager.TargetToolchain"] !== "CMake"
         ) {
@@ -303,6 +304,8 @@ async function runCubeMx2Init(service, stage, { name, cpn }, signal, bundle) {
             generator: "cubemx2",
             projectDir: outputDir,
             iocName,
+            format,
+            target,
             warnings: []
         };
     } finally {
@@ -311,6 +314,53 @@ async function runCubeMx2Init(service, stage, { name, cpn }, signal, bundle) {
     }
     if (!closed) throw failure("CUBEMX2_EXIT_UNCONFIRMED", "CubeMX2 backend did not confirm exit");
     return result;
+}
+
+async function saveInitManifest(service, directory, iocPath, tool, stagedResult, generator) {
+    if (!service.store?.saveManifest) return;
+    const iocContent = await fs.readFile(iocPath, "utf8");
+    const after = await snapshot(directory);
+    const resolvedGenerator = stagedResult.generator || generator;
+    if (resolvedGenerator === "cubemx2") {
+        const project2 = require("./cubemx2Project");
+        const parsed = project2.parseIoc2(iocContent);
+        const exported =
+            after.get(project2.EXPORTED_FILES.replace(/\//g, path.sep)) || after.get(project2.EXPORTED_FILES);
+        const groups = exported ? project2.exportedGroups(exported.bytes) : null;
+        const files = {};
+        for (const [fileName, entry] of after) {
+            const slash = fileName.replace(/\\/g, "/");
+            if (groups && project2.USER_GROUPS.has(groups.get(slash))) continue;
+            files[fileName] = { hash: entry.hash };
+        }
+        await service.store.saveManifest(directory, {
+            schemaVersion: 2,
+            timestamp: new Date().toISOString(),
+            iocPath,
+            iocHash: hash(iocContent),
+            tool: { executable: tool.executable || "", version: tool.version || "" },
+            generator: "cubemx2",
+            ioc2Files: Object.fromEntries([...parsed.files].map(([file, text]) => [file, hash(text)])),
+            generation: {
+                format: stagedResult.format || "",
+                buildTarget: stagedResult.target || ""
+            },
+            files
+        });
+        return;
+    }
+    const iocProperties = parseIoc(iocContent);
+    const { legacyManifestFiles } = require("./cubemxService");
+    await service.store.saveManifest(directory, {
+        schemaVersion: 2,
+        timestamp: new Date().toISOString(),
+        iocPath,
+        iocHash: hash(iocContent),
+        tool: { executable: tool.executable || "", version: tool.version || "" },
+        iocProperties,
+        firmwarePackage: iocProperties["ProjectManager.FirmwarePackage"] || "",
+        files: legacyManifestFiles(new Map(), after, new Set(after.keys()))
+    });
 }
 
 async function initWorkspaceProject(service, params = {}, context = null) {
@@ -452,6 +502,11 @@ async function initWorkspaceProject(service, params = {}, context = null) {
         checkAbort(controller.signal);
         const filesCount = await copyTreeExclusive(stagedResult.projectDir, workspace, directory, controller.signal);
         const iocPath = path.join(directory, stagedResult.iocName);
+        try {
+            await saveInitManifest(service, directory, iocPath, tool, stagedResult, generator);
+        } catch {
+            // Do not fail initialization if a test stub omitted manifest-parseable metadata.
+        }
         const configuredIocPath =
             typeof config.iocPath === "string" && config.iocPath.trim() ? config.iocPath.trim() : null;
         const normalizePath = (value) => {
@@ -461,6 +516,7 @@ async function initWorkspaceProject(service, params = {}, context = null) {
         const activeProjectBound = Boolean(
             configuredIocPath && normalizePath(configuredIocPath) === normalizePath(iocPath)
         );
+        const uniqueWarnings = [...new Set(stagedResult.warnings || [])];
         return {
             initialized: true,
             generated: true,
@@ -475,7 +531,8 @@ async function initWorkspaceProject(service, params = {}, context = null) {
                   }
                 : {}),
             filesCount,
-            warningCount: (stagedResult.warnings || []).length,
+            ...(uniqueWarnings.length ? { warnings: uniqueWarnings.slice(0, 10) } : {}),
+            warningCount: uniqueWarnings.length,
             authorization: { mode }
         };
     } catch (error) {

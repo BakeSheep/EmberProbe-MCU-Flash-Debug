@@ -16,7 +16,7 @@ const isGenerationFailure = (diagnostic) =>
     /\b(?:generation|generate)\s+failed\b|\bfailed\s+to\s+generate\b|\bcode\s+generation\s+(?:failed|error)\b/i.test(
         diagnostic
     ) ||
-    /\b(?:firmware|package|library|dependency)\b[^\r\n]*\b(?:not\s+installed|missing|not\s+found|please.*download)\b|\b(?:please|must)\s+download\b|\b(?:download|install)\s+firmware\s+package\b/i.test(
+    /\b(?:firmware|package|library|dependency)\b[^\r\n]*\b(?:not\s+installed|not\s+available|missing|not\s+found|please.*download)\b|\b(?:please|must)\s+download\b|\b(?:missing|download|install)\s+firmware\s+package\b/i.test(
         diagnostic
     ) ||
     /\b(?:requires?\s+migration|must\s+be\s+migrated|migration\s+required|migration\s+needed)\b|\bProject\s+migration\b/i.test(
@@ -53,6 +53,7 @@ function createLogMonitor(options = {}) {
     let confirmed = false;
     let failureLine = "";
     const generatedFiles = new Set();
+    const priorityWarnings = [];
     const warnings = [];
     const streams = [];
     let logFd = null;
@@ -70,9 +71,13 @@ function createLogMonitor(options = {}) {
         /^(?:(?:\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\s+|\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\s+)?\[WARN(?:ING)?\]|WARN(?:ING)?\s*:)/i.test(
             text
         );
+    const isScriptControlLine = (text) =>
+        /^(?:config\b|project\b|popupwrapper\b|load\b|exit$|Bye bye$|OK$|KO$)/i.test(text);
 
-    // Per stream: whether unattributed stack-trace lines continue a benign log4j record.
+    // Per stream: whether unattributed stack-trace lines continue a benign log4j record, or
+    // continuation lines belong to a multi-line MxPopupWrapper message.
     const benignTrace = { stdout: false, stderr: false };
+    const activePopup = { stdout: null, stderr: null };
     const classify = (text, streamName) => {
         const diagnostic = text.replace(/\b0\s+(?:errors?|exceptions?|failures?|failed)\b/gi, "");
         const source = logSource(text);
@@ -87,18 +92,56 @@ function createLogMonitor(options = {}) {
             // Report the benign record once; its stack trace lines would only flood the warnings.
             return source ? "warning" : "";
         }
+        if (source === "MxPopupWrapper" && /\bPopup dialog\b/i.test(text)) return "popup_warning";
+        if (source === "ProjectBuilder" && /\bIP not ready for code generation:/i.test(text)) {
+            return "priority_warning";
+        }
+        if (source === "ImportTextPane" && /\(OptionalMessage_(?:ERROR|WARN(?:ING)?)\)/i.test(text)) {
+            return "priority_warning";
+        }
         return "";
     };
 
     const line = (text, stdout) => {
         text = text.trim();
         if (/^log4j user configuration file not found:[^\r\n]*[/\\]log4j2\.xml$/i.test(text)) return;
-        const kind = classify(text, stdout ? "stdout" : "stderr");
+        const streamName = stdout ? "stdout" : "stderr";
+        const kind = classify(text, streamName);
         if (kind === "blocking") {
+            activePopup[streamName] = null;
             failureLine ||= text.slice(0, 1000);
-        } else if (kind === "warning") {
+        } else if (kind === "popup_warning") {
+            const summaryText = text.replace(/\s+/g, " ").slice(0, 600);
+            const existingIndex = priorityWarnings.indexOf(summaryText);
+            if (existingIndex === -1 && priorityWarnings.length < 50) {
+                priorityWarnings.push(summaryText);
+                activePopup[streamName] = { index: priorityWarnings.length - 1, lines: 0 };
+            } else {
+                activePopup[streamName] = null;
+            }
+        } else if (kind === "priority_warning") {
+            activePopup[streamName] = null;
             const summaryText = text.slice(0, 500);
-            if (!warnings.includes(summaryText) && warnings.length < 50) warnings.push(summaryText);
+            if (!priorityWarnings.includes(summaryText) && priorityWarnings.length < 50) {
+                priorityWarnings.push(summaryText);
+            }
+        } else if (kind === "warning") {
+            activePopup[streamName] = null;
+            const summaryText = text.slice(0, 500);
+            if (!warnings.includes(summaryText) && warnings.length < 50) {
+                warnings.push(summaryText);
+            }
+        } else if (activePopup[streamName]) {
+            if (!text || logSource(text) || isScriptControlLine(text) || activePopup[streamName].lines >= 6) {
+                activePopup[streamName] = null;
+            } else {
+                const cleaned = text.replace(/\s+/g, " ").trim();
+                const current = priorityWarnings[activePopup[streamName].index];
+                if (cleaned && current.length < 600) {
+                    priorityWarnings[activePopup[streamName].index] = `${current} | ${cleaned}`.slice(0, 600);
+                }
+                activePopup[streamName].lines++;
+            }
         }
 
         if (!stdout) return;
@@ -176,13 +219,18 @@ function createLogMonitor(options = {}) {
                 logFd = null;
             }
             log = log.slice(-LOG_TAIL);
+            const mergedWarnings = [];
+            for (const entry of [...priorityWarnings, ...warnings]) {
+                if (!mergedWarnings.includes(entry)) mergedWarnings.push(entry);
+                if (mergedWarnings.length >= 50) break;
+            }
             return {
                 log,
                 confirmed,
                 failureLine,
                 generatedFiles: [...generatedFiles],
-                warnings: [...warnings],
-                warningSummary: warnings.slice(0, 20).join("\n"),
+                warnings: mergedWarnings,
+                warningSummary: mergedWarnings.slice(0, 20).join("\n"),
                 logPath: options.logPath || null,
                 diagnostic: log.split(/\r?\n/).slice(-100).join("\n").slice(-16384)
             };

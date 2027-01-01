@@ -29,9 +29,10 @@ function executableName(platform) {
     return platform === "win32" ? "STM32CubeMX.exe" : "STM32CubeMX";
 }
 function cubeMxCommand(tool, mode, script) {
+    const args = mode === "-q" ? ["-w", mode, script] : [mode, script];
     return tool.platform === "linux"
-        ? { command: tool.executable, args: [mode, script] }
-        : { command: tool.java, args: ["-jar", tool.executable, mode, script] };
+        ? { command: tool.executable, args }
+        : { command: tool.java, args: ["-jar", tool.executable, ...args] };
 }
 async function readUpdater(home, platform = process.platform) {
     if (!home) return null;

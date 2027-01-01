@@ -108,9 +108,9 @@ const CUBEMX_TOOLS = [
     },
     {
         name: "cubemx_query",
-        title: "Query CubeMX2",
+        title: "Query CubeMX",
         toolset: "cubemx",
-        description: "Query .ioc2 or candidateHash; filter ('a|b') narrows params, full adds raw metadata.",
+        description: "Query .ioc (local DB) or .ioc2/candidateHash; filter ('a|b') narrows, full adds raw metadata.",
         methods: ["cubemx.query"],
         inputSchema: object(
             {
@@ -137,7 +137,7 @@ const CUBEMX_TOOLS = [
         name: "cubemx_prepare",
         title: "Prepare CubeMX candidate",
         toolset: "cubemx",
-        description: "Stage .ioc changes or .ioc2 operations (candidateHash appends); returns hash and diff.",
+        description: "Stage .ioc changes or .ioc2 operations (candidateHash appends; unescaped keys).",
         methods: ["cubemx.prepare", "cubemx.candidate"],
         mutates: true,
         inputSchema: object({
@@ -198,13 +198,15 @@ const CUBEMX_TOOLS = [
         name: "cubemx_operation",
         title: "CubeMX check or cancel",
         toolset: "cubemx",
-        description: "Start sandbox deep_check or cancel a running CubeMX job.",
+        description: "Run sandbox deep_check (wait=true blocks) or cancel a CubeMX job.",
         methods: ["cubemx.check", "cubemx.cancel"],
         mutates: true,
+        cancellable: (args) => args?.action === "deep_check" && args?.wait === true,
         inputSchema: object(
             {
                 action: str("", { enum: ["deep_check", "cancel"] }),
-                operationId: str("", { minLength: 1 })
+                operationId: str("", { minLength: 1 }),
+                wait: bool()
             },
             ["action"]
         ),
@@ -216,7 +218,17 @@ const CUBEMX_TOOLS = [
                 }
                 return { method: "cubemx.cancel", params: { operationId: args.operationId } };
             }
-            return { method: "cubemx.check", params: { mode: "deep" } };
+            if (args.operationId !== undefined) {
+                throw Object.assign(
+                    new Error("operationId applies only to action='cancel'; deep_check inspects the active project"),
+                    { code: "INVALID_PARAMS" }
+                );
+            }
+            return {
+                method: "cubemx.check",
+                params: { mode: "deep", ...(args.wait !== undefined ? { wait: !!args.wait } : {}) },
+                ...(args.wait ? { timeoutMs: 360000 } : {})
+            };
         }
     },
     {

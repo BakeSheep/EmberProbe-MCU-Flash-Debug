@@ -573,6 +573,29 @@ const { createFixture } = require("./helpers/service-fixture");
             });
         }
     );
+
+    await scenario("Normalize leading target/ and interface/ prefixes in mcu and debugger config", async () => {
+        const { store, state, dispose } = createFixture();
+        try {
+            const updated = await store.update({
+                mcu: "target/stm32h7x.cfg",
+                debugger: "interface/cmsis-dap.cfg"
+            });
+            assert.strictEqual(updated.mcu, "stm32h7x.cfg");
+            assert.strictEqual(updated.debugger, "cmsis-dap.cfg");
+            assert.strictEqual(state.get("mcu"), "stm32h7x.cfg");
+            assert.strictEqual(state.get("debugger"), "cmsis-dap.cfg");
+
+            const vendor = await store.update({ mcu: "target/geehy/apm32f4x.cfg" });
+            assert.strictEqual(vendor.mcu, "geehy/apm32f4x.cfg");
+
+            await rejectsCode(store.update({ mcu: "target/../evil.cfg" }), "INVALID_MCU");
+            await rejectsCode(store.update({ mcu: "STM32H750VBTx" }), "INVALID_MCU");
+            await rejectsCode(store.update({ debugger: "interface/" }), "INVALID_DEBUGGER");
+        } finally {
+            dispose();
+        }
+    });
 })().catch((error) => {
     console.error(error);
     process.exitCode = 1;

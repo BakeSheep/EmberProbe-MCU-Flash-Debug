@@ -401,17 +401,61 @@ async function updateWorkspaceConfig(host, routes, params, context) {
     return { updated, ...details, stateVersion: stateVersion(host) };
 }
 
+function summarizeOperationResult(op) {
+    const r = op.result;
+    if (!r || typeof r !== "object") return undefined;
+    if (op.type === "deepCheck") {
+        return {
+            status: r.status,
+            ...(r.message ? { message: r.message } : {}),
+            driftCount: Array.isArray(r.drift) ? r.drift.length : 0,
+            ...(Array.isArray(r.drift) && r.drift.length ? { drift: r.drift.slice(0, 20) } : {}),
+            ...(Array.isArray(r.newFiles) && r.newFiles.length ? { newFiles: r.newFiles.slice(0, 20) } : {}),
+            ...(Array.isArray(r.userCodeChanges) && r.userCodeChanges.length
+                ? { userCodeChanges: r.userCodeChanges.slice(0, 20) }
+                : {}),
+            ...(Array.isArray(r.unclassifiedChanges) && r.unclassifiedChanges.length
+                ? { unclassifiedChanges: r.unclassifiedChanges.slice(0, 20) }
+                : {}),
+            staleCandidatesCount: Array.isArray(r.staleCandidates) ? r.staleCandidates.length : 0
+        };
+    }
+    return {
+        generated: !!r.generated,
+        changesCount: Array.isArray(r.changes) ? r.changes.length : 0,
+        warningCount: r.warningCount || 0,
+        ...(r.backup ? { backup: r.backup } : {}),
+        ...(r.diagnosticsPath ? { diagnosticsPath: r.diagnosticsPath } : {})
+    };
+}
+
 async function operationStatus(host, params) {
     const op = await host._cubemxService.status(params || {});
     if (params?.summary !== true) return op;
-    const { status, operationId, stage, diagnostic, error, message } = op;
+    const { status, operationId, type, stage, diagnostic, error, message, diagnosticsPath, logPath } = op;
+    const details = error?.details && typeof error.details === "object" ? error.details : undefined;
+    const result = status === "succeeded" ? summarizeOperationResult(op) : undefined;
     return {
         status,
         operationId,
+        ...(type ? { type } : {}),
         stage,
         diagnostic,
         message,
-        error: error ? { code: error.code, message: error.message, failureLine: error.details?.failureLine } : undefined
+        ...(diagnosticsPath ? { diagnosticsPath } : {}),
+        ...(logPath ? { logPath } : {}),
+        ...(result ? { result } : {}),
+        error: error
+            ? {
+                  code: error.code,
+                  message: error.message,
+                  failureLine: details?.failureLine,
+                  ...(details?.logPath ? { logPath: details.logPath } : {}),
+                  ...(details?.diagnosticsPath ? { diagnosticsPath: details.diagnosticsPath } : {}),
+                  ...(details?.notReadyIps?.length ? { notReadyIps: details.notReadyIps } : {}),
+                  ...(details?.warningSummary ? { warningSummary: details.warningSummary } : {})
+              }
+            : undefined
     };
 }
 
@@ -596,9 +640,9 @@ function createAgentRoutes(host, probes = listProbes) {
         "cubemx.candidate": (params) => host._cubemxService.generateCandidate(params || {}),
         "cubemx.start": (params) => host._agentOps.startCubeMxOperation(params || {}),
         "cubemx.status": (params) => operationStatus(host, params),
-        "cubemx.check": async (params) => {
-            const result = await host._cubemxService.check(params || {});
-            if (result.operationId) host._agentOps.showCubeMxProgress(result.operationId);
+        "cubemx.check": async (params, context) => {
+            const result = await host._cubemxService.check(params || {}, context);
+            if (!params?.wait && result.operationId) host._agentOps.showCubeMxProgress(result.operationId);
             return result;
         },
         "cubemx.execute": (params, context) => host._agentOps.executeCubeMx(params || {}, context),

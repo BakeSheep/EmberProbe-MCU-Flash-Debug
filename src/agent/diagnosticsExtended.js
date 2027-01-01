@@ -369,6 +369,14 @@ const DIAGNOSTICS_EXTENDED = {
         true
     ],
     CUBEMX_RECORD_SAVE_FAILED: ["cubemx", "保存 CubeMX 操作记录失败。", ["检查磁盘空间与扩展存储目录权限。"], true],
+    CUBEMX_DB_MISSING: [
+        "environment",
+        "本地 STM32CubeMX 安装目录中缺少对应的 MCU 或 IP XML 数据库文件，或未找到查询目标。",
+        [
+            "核对 emberprobe.cubemxPath 指向完整的 CubeMX 安装目录，并用 peripherals list / pinout all-pins 确认外设与引脚名称。"
+        ],
+        false
+    ],
     CUBEMX2_MISSING: [
         "environment",
         "未配置或未找到 STM32CubeMX 2 可执行文件。",

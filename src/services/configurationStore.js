@@ -15,6 +15,12 @@ const { configuredBackend, configuredNativeHelper } = require("./hardwareBackend
 const STATE_KEYS = { elf: "elfPath", svd: "svdPath", mcu: "mcuCore", debugger: "debugger", iocPath: "iocPath" };
 let validateSettings;
 
+function normalizeCfgName(key, value) {
+    if (typeof value !== "string") return value;
+    const prefix = key === "mcu" ? "target/" : "interface/";
+    return value.startsWith(prefix) ? value.slice(prefix.length) : value;
+}
+
 function normalizeSetting(key, value, router) {
     // Normalize values from callers that serialize these settings as strings.
     if ((key === "sampleFrequencyHz" || key === "tclPort") && typeof value === "string" && value.trim())
@@ -234,11 +240,19 @@ class ConfigurationStore {
             else if (key === "elf") addState(key, this.workspacePath(value, ELF_EXTENSIONS));
             else if (key === "svd") addState(key, this.workspacePath(value, ".svd"));
             else if (key === "debugger" || key === "mcu") {
-                if (!this.isSafeCfg(value))
-                    throw Object.assign(new Error("Invalid " + key + " configuration name"), {
-                        code: key === "mcu" ? "INVALID_MCU" : "INVALID_DEBUGGER"
-                    });
-                addState(key, value);
+                const normalized = normalizeCfgName(key, value);
+                if (!this.isSafeCfg(normalized))
+                    throw Object.assign(
+                        new Error(
+                            key === "mcu"
+                                ? "Invalid mcu configuration name (expected OpenOCD target script name without 'target/' prefix, e.g. 'stm32h7x.cfg')"
+                                : "Invalid debugger configuration name (expected OpenOCD interface script name without 'interface/' prefix, e.g. 'cmsis-dap.cfg')"
+                        ),
+                        {
+                            code: key === "mcu" ? "INVALID_MCU" : "INVALID_DEBUGGER"
+                        }
+                    );
+                addState(key, normalized);
             }
         }
         validateSettings ||= new AjvJsonSchemaValidator().getValidator({ type: "object", properties: SETTING_SCHEMAS });

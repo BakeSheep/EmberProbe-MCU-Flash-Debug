@@ -220,7 +220,32 @@ async function stageGeneration(directory, files, iocName, options = {}) {
     }
     return { output, mains };
 }
-async function assertFreshOutput(output, mains, generatedFiles = []) {
+function extractOutputDiagnostics(context = {}) {
+    const log = typeof context.log === "string" ? context.log : "";
+    const notReadyIps = [];
+    for (const line of log.split(/\r?\n/)) {
+        const match = line.match(/\bIP not ready for code generation:\s*(.+?)\s*$/i);
+        if (match && !notReadyIps.includes(match[1])) notReadyIps.push(match[1]);
+    }
+    const relevantLines = log
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(
+            (line) =>
+                line &&
+                !/\[WARN\]\s+(?:PackLoader|ConditionMgr|ModelIntegratedComponent):/i.test(line) &&
+                !/\[INFO\]\s+(?:ThirdParty|IPUIPlugin):/i.test(line)
+        );
+    const diagnosticTail = relevantLines.slice(-25).join("\n").slice(-2048);
+    const warningSummary =
+        typeof context.warningSummary === "string" && context.warningSummary
+            ? context.warningSummary
+            : Array.isArray(context.warnings) && context.warnings.length
+              ? context.warnings.slice(0, 10).join("\n")
+              : "";
+    return { notReadyIps, diagnosticTail, warningSummary };
+}
+async function assertFreshOutput(output, mains, generatedFiles = [], context = {}) {
     for (const file of mains) {
         const stat = await fs.lstat(path.join(output, file)).catch((error) => {
             if (error.code !== "ENOENT") throw error;
@@ -232,13 +257,20 @@ async function assertFreshOutput(output, mains, generatedFiles = []) {
             (generated) =>
                 path.isAbsolute(generated) && path.relative(path.join(output, file), path.normalize(generated)) === ""
         );
-        if (!stat?.isFile() || (stat.mtimeMs <= 1000 && !reported))
-            throw failure("CUBEMX_OUTPUT_MISSING", "CubeMX did not regenerate the expected main.c", {
+        if (!stat?.isFile() || (stat.mtimeMs <= 1000 && !reported)) {
+            const { notReadyIps, diagnosticTail, warningSummary } = extractOutputDiagnostics(context);
+            const reason = notReadyIps.length ? ` (IPs not ready: ${notReadyIps.join(", ")})` : "";
+            throw failure("CUBEMX_OUTPUT_MISSING", `CubeMX did not regenerate the expected main.c${reason}`, {
                 file,
                 expectedRoot: output,
                 candidateDirectory: output,
-                condition: "main_not_regenerated"
+                stageCleaned: true,
+                condition: "main_not_regenerated",
+                ...(notReadyIps.length ? { notReadyIps } : {}),
+                ...(warningSummary ? { warningSummary } : {}),
+                ...(diagnosticTail ? { diagnosticTail } : {})
             });
+        }
     }
 }
 function preserveTextFormatting(before, generated) {

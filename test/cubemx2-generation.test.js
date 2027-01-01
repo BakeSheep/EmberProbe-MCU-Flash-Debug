@@ -802,7 +802,10 @@ const exists = (file) =>
             const legacyDir = path.join(root, "legacy");
             await fs.mkdir(legacyDir);
             const ioc = path.join(legacyDir, "demo.ioc");
-            await fs.writeFile(ioc, "Mcu.Name=STM32F407VGTx\nMxCube.Version=6.18.1\nProjectManager.ProjectName=demo\n");
+            await fs.writeFile(
+                ioc,
+                "Mcu.Name=STM32F407VGTx\nMxCube.Version=6.18.1\nProjectManager.ProjectName=demo\nProjectManager.TargetToolchain=CMake\nProjectManager.KeepUserCode=true\nProjectManager.UnderRoot=true\n"
+            );
             const legacy = new CubeMxService({
                 platform: "win32",
                 storage: { get: () => undefined, update: async () => {} },
@@ -812,10 +815,11 @@ const exists = (file) =>
                 installation: async () => ({ version: "6.18.1" })
             });
             await rejectsCode(legacy.prepare({ operations: [{ command: "peripherals list" }] }), "INVALID_ARGUMENT");
-            await rejectsCode(
-                legacy.query({ operations: [{ command: "peripherals list" }] }),
-                "CUBEMX2_PROJECT_REQUIRED"
-            );
+            await rejectsCode(legacy.query({ operations: [{ command: "peripherals list" }] }), "CUBEMX_DB_MISSING");
+            // CubeMX2 projects reject classic-only prepare parameters symmetrically.
+            await rejectsCode(service.prepare({ changes: { "RCC.HSE_VALUE": "8000000" } }), "INVALID_ARGUMENT");
+            await rejectsCode(service.prepare({ deletions: ["RCC.HSE_VALUE"] }), "INVALID_ARGUMENT");
+            await rejectsCode(service.prepare({ outputPath: "out.ioc" }), "INVALID_ARGUMENT");
         });
     } finally {
         await fs.rm(root, { recursive: true, force: true });

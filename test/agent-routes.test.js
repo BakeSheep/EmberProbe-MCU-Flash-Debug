@@ -208,20 +208,56 @@ const { scenario } = require("./helpers/scenario");
         }
     );
     await scenario("Project concise CubeMX diagnostics and filter RTOS tasks without extra requests", async () => {
+        let currentOp = {
+            operationId: "x",
+            type: "generate",
+            status: "failed",
+            diagnosticsPath: "/runs/x",
+            logPath: "/runs/x/generating.log",
+            result: { large: 1 },
+            error: {
+                code: "STOP",
+                message: "failed",
+                details: {
+                    failureLine: "KO",
+                    logPath: "/runs/x/generating.log",
+                    diagnosticsPath: "/runs/x",
+                    notReadyIps: ["Clock"],
+                    warningSummary: "warn"
+                }
+            }
+        };
         const routes = createAgentRoutes({
             _cubemxService: {
-                status: () => ({
-                    operationId: "x",
-                    status: "failed",
-                    result: { large: 1 },
-                    error: { code: "STOP", details: { failureLine: "KO" } }
-                })
+                status: () => currentOp
             },
             _rtosViewService: { refresh: () => ({ tasks: [{ name: "Idle" }, { name: "timer" }] }) }
         });
         const op = await routes["cubemx.status"]({ summary: true });
         assert.equal(op.error.failureLine, "KO");
+        assert.equal(op.error.logPath, "/runs/x/generating.log");
+        assert.deepEqual(op.error.notReadyIps, ["Clock"]);
+        assert.equal(op.diagnosticsPath, "/runs/x");
         assert.equal(op.result, undefined);
+        currentOp = {
+            operationId: "y",
+            type: "deepCheck",
+            status: "succeeded",
+            stage: "done",
+            diagnosticsPath: "/runs/y",
+            result: {
+                status: "consistent",
+                drift: [],
+                newFiles: [],
+                userCodeChanges: [{ file: "Src/main.c", action: "user_code_modified", blocks: ["2"] }],
+                unclassifiedChanges: [],
+                staleCandidates: []
+            }
+        };
+        const deepOp = await routes["cubemx.status"]({ summary: true });
+        assert.equal(deepOp.result.status, "consistent");
+        assert.equal(deepOp.result.driftCount, 0);
+        assert.equal(deepOp.result.userCodeChanges.length, 1);
         assert.deepEqual((await routes["rtos.snapshot"]({ task: "ID" })).tasks, [{ name: "Idle" }]);
     });
     const calls = [];

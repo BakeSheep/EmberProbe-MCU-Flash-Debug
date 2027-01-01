@@ -390,15 +390,38 @@ const DIAGNOSTICS = {
     INVALID_MCU: [
         "configuration",
         "MCU 目标脚本名称无效或不安全。",
-        ["使用合法的 OpenOCD target 脚本名称（如 target/stm32f4x.cfg）后重试。"],
+        ["使用合法的 OpenOCD target 脚本名称（不带 target/ 前缀，如 stm32f4x.cfg 或 stm32h7x.cfg）后重试。"],
         false
     ],
     INVALID_DEBUGGER: [
         "configuration",
         "调试器接口脚本名称无效或不安全。",
-        ["使用合法的 OpenOCD interface 脚本名称（如 interface/stlink.cfg）后重试。"],
+        ["使用合法的 OpenOCD interface 脚本名称（不带 interface/ 前缀，如 cmsis-dap.cfg 或 stlink.cfg）后重试。"],
         false
     ],
+    "deployment.profileRequired": [
+        "configuration",
+        "当前工作区未配置或未选择多镜像部署方案（.vscode/emberprobe.json）；单 ELF 烧录无需传入 profile 或 scope。",
+        [
+            "若只需烧录单个 ELF，省略 profile 与 scope 直接调用 flash_plan({ elf }) 预检，或直接调用 flash_program({ elf })；多镜像部署请先配置 .vscode/emberprobe.json。"
+        ],
+        false
+    ],
+    "deployment.profileMissing": [
+        "configuration",
+        "指定的部署方案在 .vscode/emberprobe.json 中不存在。",
+        [
+            "单 ELF 烧录请省略 profile 与 scope 直接调用 flash_plan({ elf }) 或 flash_program({ elf })；如需多镜像部署，先调用无参 flash_plan 查看可用 profiles。"
+        ],
+        false
+    ],
+    "deployment.invalid": [
+        "input",
+        "部署方案配置或参数无效。",
+        ["核对 profile/scope 参数与 .vscode/emberprobe.json 格式后重试。"],
+        false
+    ],
+    "deployment.trust": ["permission", "多镜像部署需要受信任的工作区。", ["先在 IDE 中信任当前工作区后重试。"], false],
     BUILD_WORKSPACE_REQUIRED: [
         "build",
         "构建需要单个受信任的工作区文件夹。",
@@ -496,7 +519,7 @@ const DIAGNOSTICS = {
     OPENOCD_CONFIG_NOT_FOUND: [
         "configuration",
         "指定的 OpenOCD 脚本文件不存在。",
-        ["用 {{config}} 核对 debugger 与 mcu 配置。"],
+        ["用 {{config}} 核对 debugger（不带 interface/ 前缀）与 mcu（不带 target/ 前缀）配置。"],
         false
     ],
     OPENOCD_TARGET_INVALID: [

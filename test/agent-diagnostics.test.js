@@ -385,6 +385,26 @@ function unpatchDescriptor() {
         assert.ok(forbidden.error.likelyCause.includes("probeRsChip"));
         assert.ok(!forbidden.error.likelyCause.includes("openocdPath"));
 
+        await scenario("Classify deployment profile errors and guide OpenOCD script naming without prefixes", () => {
+            const { deploymentError } = require("../src/deployment/schema");
+            const reqErr = deploymentError("deployment.profileRequired");
+            assert.strictEqual(reqErr.code, "deployment.profileRequired");
+            const reqDiag = diagnosticForError(reqErr, { operation: "deployment.plan" });
+            assert.strictEqual(reqDiag.error.category, "configuration");
+            assert.ok(reqDiag.error.suggestedActions[0].includes("flash_plan({ elf })"));
+
+            const missErr = deploymentError("deployment.profileMissing", "default");
+            assert.strictEqual(missErr.code, "deployment.profileMissing");
+            const missDiag = diagnosticForError(missErr, { operation: "deployment.plan" });
+            assert.strictEqual(missDiag.error.category, "configuration");
+            assert.ok(missDiag.error.suggestedActions[0].includes("flash_plan({ elf })"));
+
+            const mcuDiag = diagnosticForError({ code: "INVALID_MCU" });
+            assert.ok(mcuDiag.error.suggestedActions[0].includes("不带 target/ 前缀"));
+            const dbgDiag = diagnosticForError({ code: "INVALID_DEBUGGER" });
+            assert.ok(dbgDiag.error.suggestedActions[0].includes("不带 interface/ 前缀"));
+        });
+
         console.log("Agent diagnostics tests passed");
     } finally {
         unpatchDescriptor();

@@ -24,12 +24,28 @@ async function runCubeMx(tool, directory, iocName, options = {}) {
         throw failure("CUBEMX_IOC_INVALID", "Invalid CubeMX MCU or project name");
     const file = quote(path.join(directory, iocName));
     const script = path.join(directory, ".emberprobe-cubemx-script.txt");
+    // Suppress modal Swing dialogs in quiet mode (-w + popupwrapper), but answer CLOSE (-1) to
+    // missing-firmware and migration dialogs so CubeMX never silently downloads packs or migrates.
+    const popupGuard = [
+        "popupwrapper set",
+        'popupwrapper record_answer "Project Manager Settings" CLOSE',
+        'popupwrapper record_answer "New STM32Cube firmware version available" CLOSE'
+    ];
     await fs.writeFile(
         script,
-        (mcu
-            ? ["load " + mcu, "project name " + name, "project toolchain CMake", "config save " + file, "exit", ""]
-            : ["config load " + file, "project path " + quote(directory), "project generate", "exit", ""]
-        ).join("\n"),
+        [
+            ...popupGuard,
+            ...(mcu
+                ? [
+                      "load " + mcu,
+                      "project name " + name,
+                      "project toolchain CMake",
+                      "config saveas " + file,
+                      "exit",
+                      ""
+                  ]
+                : ["config load " + file, "project path " + quote(directory), "project generate", "exit", ""])
+        ].join("\n"),
         { flag: "wx", mode: 0o600 }
     );
     if (options.signal?.aborted) {

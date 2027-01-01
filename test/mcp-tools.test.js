@@ -504,6 +504,16 @@ const validator = new AjvJsonSchemaValidator();
             method: "cubemx.check",
             params: { mode: "deep" }
         });
+        assert.deepStrictEqual(tool("cubemx_operation").request({ action: "deep_check", wait: true }), {
+            method: "cubemx.check",
+            params: { mode: "deep", wait: true },
+            timeoutMs: 360000
+        });
+        assert.strictEqual(tool("cubemx_operation").cancellable({ action: "deep_check", wait: true }), true);
+        assert.strictEqual(tool("cubemx_operation").cancellable({ action: "deep_check" }), false);
+        assert.throws(() => tool("cubemx_operation").request({ action: "deep_check", operationId: "op-1" }), {
+            code: "INVALID_PARAMS"
+        });
         assert.deepStrictEqual(tool("cubemx_operation").request({ action: "cancel", operationId: "op-1" }), {
             method: "cubemx.cancel",
             params: { operationId: "op-1" }

@@ -228,7 +228,7 @@ class CubeMx2Generator {
             const directory = path.join(this.service.store.projectDir(project.root), "candidates");
             await fs.mkdir(directory, { recursive: true });
             await fs.writeFile(path.join(directory, candidateHash + ".ioc2"), prepared.content);
-            await this._pruneCandidates(directory);
+            await this.service._pruneCandidates(directory);
         }
         const plan = await this.plan(candidateHash ? { candidateHash } : {});
         const request = this.service.authorization.request(plan);
@@ -285,20 +285,6 @@ class CubeMx2Generator {
             },
             ...auth
         };
-    }
-
-    async _pruneCandidates(directory) {
-        const entries = await fs.readdir(directory).catch(() => []);
-        if (entries.length <= 20) return;
-        const stats = await Promise.all(
-            entries.map(async (name) => ({
-                name,
-                time: (await fs.stat(path.join(directory, name)).catch(() => null))?.mtimeMs || 0
-            }))
-        );
-        stats.sort((a, b) => b.time - a.time);
-        for (const entry of stats.slice(20))
-            await fs.rm(path.join(directory, entry.name), { force: true }).catch(() => {});
     }
 
     async _applyOperations(project, operations, baseContent = project.content, parentCandidateHash) {
@@ -778,10 +764,17 @@ class CubeMx2Generator {
 }
 
 function rejectContent(params) {
-    if (params.candidatePath !== undefined || params.content !== undefined)
+    if (
+        params.candidatePath !== undefined ||
+        params.content !== undefined ||
+        params.changes !== undefined ||
+        params.deletions !== undefined ||
+        params.changesFile !== undefined ||
+        params.outputPath !== undefined
+    )
         throw failure(
             "INVALID_ARGUMENT",
-            "CubeMX2 projects are changed with operations in cubemx.prepare; start with the returned candidateHash"
+            "CubeMX2 .ioc2 projects are changed with operations in cubemx.prepare (changes/deletions/changesFile/outputPath/candidatePath apply only to classic .ioc); start with the returned candidateHash"
         );
 }
 

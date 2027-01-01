@@ -16,7 +16,7 @@ const FLASH_TOOLS = [
         name: "flash_plan",
         title: "Preview flash or deployment",
         toolset: "core",
-        description: "Read-only flash preflight and deployment profiles; pass profile/scope for deployment plan.",
+        description: "Read-only flash preflight (omit profile/scope for single ELF) or deployment plan.",
         methods: ["deployment.plan", "deployment.list", "config.get", "probe.list"],
         kind: "flash",
         operation: "flash.plan",

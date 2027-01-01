@@ -575,6 +575,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
             (mode, output, exitCode = 0) =>
             (_executable, argv, options) => {
                 assertFields(options, { shell: false, windowsHide: true });
+                assert(argv.includes("-w"));
                 assert(argv.includes("-q"));
                 const child = new EventEmitter();
                 child.stdout = new EventEmitter();
@@ -631,13 +632,54 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                         code: "PATH_OUTSIDE_WORKSPACE"
                     });
                 }
-                // Classic cubemx_prepare supports inline changes without polluting the workspace with candidate files.
+                // Classic cubemx_prepare supports inline changes without polluting the workspace with candidate files,
+                // supports incremental chaining via candidateHash, rejects pre-escaped keys, and rejects orphan outputPath.
                 const prepared = await service.prepare({ summary: true, changes: { "USART2.BaudRate": "230400" } });
+                assert.strictEqual(prepared.generator, "cubemx");
                 assert.match(prepared.candidateHash, /^[0-9a-f]{64}$/);
                 assert.strictEqual(prepared.candidatePath, undefined);
                 assert.strictEqual(prepared.changes[0].requested, "230400");
+                const summaryCheck = await service.inspect({ summary: true });
+                assert.strictEqual(summaryCheck.generator, "cubemx");
+                assert.ok(
+                    Array.isArray(summaryCheck.summary.prefixes) && summaryCheck.summary.prefixes.includes("Mcu")
+                );
+                const chained = await service.prepare({
+                    summary: true,
+                    candidateHash: prepared.candidateHash,
+                    changes: { "PA13 (JTMS/SWDIO).Signal": "DEBUG_JTMS-SWDIO" }
+                });
+                assert.strictEqual(chained.parentCandidateHash, prepared.candidateHash);
+                assert.notStrictEqual(chained.candidateHash, prepared.candidateHash);
+                assert.ok(
+                    chained.changes.some((item) => item.key === "USART2.BaudRate" && item.requested === "230400")
+                );
+                assert.ok(
+                    chained.changes.some(
+                        (item) => item.key === "PA13 (JTMS/SWDIO).Signal" && item.requested === "DEBUG_JTMS-SWDIO"
+                    )
+                );
+                for (let i = 0; i < 22; i++) {
+                    await service.prepare({ summary: true, changes: { "USART2.BaudRate": String(9600 + i) } });
+                }
+                const candFiles = await fs.readdir(path.join(service.store.projectDir(project), "candidates"));
+                assert.ok(candFiles.length <= 20, `expected <= 20 retained candidates, got ${candFiles.length}`);
+                await assert.rejects(
+                    service.prepare({ candidateHash: prepared.candidateHash, outputPath: "ignored.ioc" }),
+                    { code: "INVALID_ARGUMENT" }
+                );
+                await assert.rejects(
+                    service.prepare({ changes: { "PA13\\ (JTMS/SWDIO).Signal": "DEBUG_JTMS-SWDIO" } }),
+                    { code: "CUBEMX_IOC_INVALID" }
+                );
+                await assert.rejects(service.prepare({ changes: { "Mcu.Pin0": "PA13\\ (JTMS/SWDIO)" } }), {
+                    code: "CUBEMX_IOC_INVALID"
+                });
                 const commands = await service.inspect({ mode: "commands" });
-                assert.ok(Array.isArray(commands.query) && Array.isArray(commands.mutating));
+                assert.strictEqual(commands.generator, "cubemx");
+                assert.ok(commands.query.some((item) => item.command === "pinout pin"));
+                assert.deepStrictEqual(commands.mutating, []);
+                assert.match(commands.note, /cubemx_query/);
 
                 // Classic MCU init calls runCubeMx with positional arguments (createMcu then generate).
                 const recordedScripts = [];
@@ -655,7 +697,9 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                             await fs.writeFile(
                                 path.join(dir, "demo.ioc"),
                                 [
-                                    "Mcu.Name=STM32F407VGTx",
+                                    "Mcu.Name=STM32F407V(E-G)Tx",
+                                    "Mcu.UserName=STM32F407VGTx",
+                                    "Mcu.CPN=STM32F407VGT6",
                                     "MxCube.Version=6.12.0",
                                     "ProjectManager.ProjectName=demo",
                                     "ProjectManager.TargetToolchain=CMake",
@@ -673,6 +717,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                     });
                     return child;
                 };
+                let activeInitIoc = "";
                 const mcuInitSvc = new CubeMxService({
                     platform: "win32",
                     storage,
@@ -680,7 +725,7 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                     stagingDir: path.join(root, "classic-mcu-staging"),
                     fullAccess: () => true,
                     installation: async () => tool,
-                    config: () => ({ cubemxPath: tool.executable }),
+                    config: () => ({ cubemxPath: tool.executable, iocPath: activeInitIoc }),
                     roots: () => [ws],
                     spawn: classicSpawn
                 });
@@ -688,8 +733,24 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                 assert.strictEqual(created.initialized, true);
                 assert.strictEqual(created.generated, true);
                 assert.strictEqual(created.iocPath, path.join(ws, "by-mcu", "demo.ioc"));
+                activeInitIoc = created.iocPath;
+                const initQuickCheck = await mcuInitSvc.inspect({ mode: "quick_check" });
+                assert.strictEqual(initQuickCheck.status, "consistent");
+                assert.strictEqual(initQuickCheck.iocChanged, false);
+                assert.deepStrictEqual(initQuickCheck.drift, []);
                 assert.strictEqual(recordedScripts.length, 2);
+                assert.ok(recordedScripts[0].includes("popupwrapper set"));
+                assert.ok(recordedScripts[0].includes('popupwrapper record_answer "Project Manager Settings" CLOSE'));
+                assert.ok(
+                    recordedScripts[0].includes(
+                        'popupwrapper record_answer "New STM32Cube firmware version available" CLOSE'
+                    )
+                );
                 assert.ok(recordedScripts[0].includes("load STM32F407VGTx"));
+                assert.ok(recordedScripts[0].includes("config saveas "));
+                assert.ok(!recordedScripts[0].includes("config save "));
+                assert.ok(recordedScripts[1].includes("popupwrapper set"));
+                assert.ok(recordedScripts[1].includes('popupwrapper record_answer "Project Manager Settings" CLOSE'));
                 assert.ok(recordedScripts[1].includes("project generate"));
                 assert.strictEqual(
                     await fs.readFile(path.join(ws, "by-mcu", "Core/Src/main.c"), "utf8"),
@@ -1146,6 +1207,15 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                     });
                     assert(candidateMerged.changes.some((c) => c.key === "USART1.BaudRate"));
                     assert(candidateMerged.changes.some((c) => c.key === "PA10.Signal" && c.action === "deleted"));
+
+                    // Inline prepare with changesFile supports updates/deletions objects without outputPath
+                    const deletionsOnlyFile = path.join(project, "deletions-only.json");
+                    await fs.writeFile(deletionsOnlyFile, JSON.stringify({ deletions: ["PA10.Signal"] }));
+                    const prepFromUpdates = await service.prepare({ changesFile: "updates-only.json" });
+                    assert(prepFromUpdates.changes.some((c) => c.key === "USART1.BaudRate" && c.requested === "19200"));
+                    const prepFromDeletions = await service.prepare({ changesFile: "deletions-only.json" });
+                    assert(prepFromDeletions.changes.some((c) => c.key === "PA10.Signal" && c.requested === null));
+                    await fs.rm(deletionsOnlyFile, { force: true });
                 });
                 await scenario("Replay a failed request without creating a duplicate operation", async () => {
                     // Idempotency: execute with already failed requestId rejects rather than creating duplicate
