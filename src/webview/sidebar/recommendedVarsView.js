@@ -75,7 +75,7 @@
         }
     ];
 
-    function create({ document, liveBox, state, getLang, isTypesReady, onToggle }) {
+    function create({ document, liveBox, state, getLang, isTypesReady, onToggle, onWriteBack }) {
         let activeSlot = null;
 
         function detectPreset() {
@@ -153,6 +153,8 @@
             const watchedSet = new Set(state.watch.map((item) => item.name));
             const missing = resolved.filter((sym) => !watchedSet.has(sym.name));
 
+            const headActions = document.createElement("span");
+            headActions.className = "recommended-vars-actions";
             const addAllBtn = document.createElement("button");
             addAllBtn.type = "button";
             addAllBtn.className = "mini primary recommended-add-all";
@@ -168,7 +170,36 @@
             addAllBtn.onclick = () => {
                 for (const sym of missing) onToggle(sym);
             };
-            head.append(title, addAllBtn);
+            headActions.append(addAllBtn);
+
+            if (typeof onWriteBack === "function") {
+                const writeBackBtn = document.createElement("button");
+                writeBackBtn.type = "button";
+                writeBackBtn.className = "mini recommended-write-back";
+                writeBackBtn.textContent = lang === "zh" ? "写回代码" : "Write Back";
+                writeBackBtn.title =
+                    lang === "zh"
+                        ? "将当前实时读写的变量值写回 config/<robot>_2027/*.h（需确认）"
+                        : "Write current live variable value back to config/<robot>_2027/*.h";
+                writeBackBtn.onclick = () => {
+                    const liveItems = [];
+                    for (const item of state.write || []) {
+                        if (Number.isFinite(Number(item.value))) {
+                            liveItems.push({ name: item.name, value: Number(item.value), source: "write" });
+                        }
+                    }
+                    for (const item of state.watch || []) {
+                        const v = state.values?.get?.(item.name);
+                        const num = typeof v === "number" ? v : Number(v?.value ?? v?.raw);
+                        if (Number.isFinite(num) && !liveItems.some((x) => x.name === item.name)) {
+                            liveItems.push({ name: item.name, value: num, source: "watch" });
+                        }
+                    }
+                    onWriteBack({ presetId: preset.id, items: liveItems });
+                };
+                headActions.append(writeBackBtn);
+            }
+            head.append(title, headActions);
 
             const chips = document.createElement("div");
             chips.className = "recommended-vars-chips";

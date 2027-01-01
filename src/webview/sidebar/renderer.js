@@ -222,7 +222,7 @@ const openocdCard = window.EmberProbeOpenocdCard?.create({
     clearNotice,
     initialUsesLegacyHealth: window.__BACKEND_INITIAL__?.usesLegacyHealthChannel
 });
-const recommendedVarsView = window.EmberProbeRecommendedVarsView?.create({ document, liveBox, state, getLang: () => LANG, isTypesReady: () => availableTypesReady, onToggle: (sym) => sbToggleAvailable(sym) });
+const recommendedVarsView = window.EmberProbeRecommendedVarsView?.create({ document, liveBox, state, getLang: () => LANG, isTypesReady: () => availableTypesReady, onToggle: (sym) => sbToggleAvailable(sym), onWriteBack: (payload) => api.postMessage({ type: "writeBackToConfig", ...payload }) });
 const kittyLinkView = window.EmberProbeKittyLinkView?.create({ document, api, t, uiState, onActiveSlotChange: (slotCtx) => recommendedVarsView?.setActiveSlot(slotCtx) });
 const memoryView = window.EmberProbeMemoryView?.create({ api, t, uiState });
 const bootloaderView = window.EmberProbeBootloaderView?.create({ api, t, flashNotices: noticeArea("flash") });

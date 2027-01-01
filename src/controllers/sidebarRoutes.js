@@ -248,6 +248,60 @@ const SIDEBAR_ROUTES = {
             post({ type: "kittyLinkError", message: error.message || String(error) });
         }
     },
+    writeBackToConfig: async ({ vscode }, message) => {
+        const { findConfigMacroCandidates, applyConfigMacroUpdate } = require("../services/configWriteBack");
+        const workspaceRoot = vscode.workspace?.workspaceFolders?.[0]?.uri?.fsPath || "";
+        if (!workspaceRoot) {
+            vscode.window.showWarningMessage("请先打开工作区再执行参数写回。");
+            return;
+        }
+        const items = Array.isArray(message.items) ? message.items : [];
+        if (!items.length) {
+            vscode.window.showInformationMessage("当前实时读写列表中没有可写回的数值变量，请先启动采样或添加写入变量。");
+            return;
+        }
+        const pickedVar =
+            items.length === 1
+                ? items[0]
+                : await vscode.window.showQuickPick(
+                      items.map((item) => ({
+                          label: `${item.name} = ${item.value}`,
+                          description: item.source === "write" ? "实时写入" : "实时读取",
+                          item
+                      })),
+                      { title: "选择要写回 config 头的实时变量" }
+                  ).then((pick) => pick?.item || null);
+        if (!pickedVar) return;
+        const candidates = await findConfigMacroCandidates({
+            workspaceRoot,
+            presetId: String(message.presetId || ""),
+            symbolName: pickedVar.name,
+            value: pickedVar.value
+        });
+        if (!candidates.length) {
+            vscode.window.showWarningMessage(
+                `未在 config/*_2027/*.h 中找到与 ${pickedVar.name} 匹配的数值 #define 宏。`
+            );
+            return;
+        }
+        const pickedMacro = await vscode.window.showQuickPick(
+            candidates.map((cand) => ({
+                label: `#define ${cand.macro}  ${cand.oldValue} → ${cand.newValue}`,
+                description: `${cand.relPath}:${cand.line}`,
+                cand
+            })),
+            { title: `确认写回 ${pickedVar.name} = ${pickedVar.value}` }
+        );
+        if (!pickedMacro?.cand) return;
+        try {
+            const res = await applyConfigMacroUpdate(pickedMacro.cand);
+            vscode.window.showInformationMessage(
+                `已写回 ${res.macro} = ${res.newValue} (${res.relPath}:${res.line})`
+            );
+        } catch (error) {
+            vscode.window.showErrorMessage(`写回配置失败：${error.message}`);
+        }
+    },
     kittyLinkBuildAndFlashSlot: async ({ host, post, vscode }, message) => {
         const slot = Number(message.slot);
         const { runSlotBuild } = require("../services/kittyLinkBindings");
