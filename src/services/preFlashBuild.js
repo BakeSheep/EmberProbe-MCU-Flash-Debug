@@ -111,7 +111,9 @@ function makePlan({ root, make }, elfPath) {
         isInsideRoot(dir, root) && fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() && fs.realpathSync(dir);
     if (!buildDir || !isInsideRoot(buildDir, workspace))
         throw createBuildError("flash.makeConfig", "Make directory must be inside the workspace");
-    const file = ["GNUmakefile", "makefile", "Makefile"].find((name) => fs.existsSync(path.join(buildDir, name)));
+    // Keep GNU Make's search order and the actual spelling even on case-insensitive volumes.
+    const entries = fs.readdirSync(buildDir);
+    const file = ["GNUmakefile", "makefile", "Makefile"].find((name) => entries.includes(name));
     if (
         !file ||
         !fs.statSync(path.join(buildDir, file)).isFile() ||

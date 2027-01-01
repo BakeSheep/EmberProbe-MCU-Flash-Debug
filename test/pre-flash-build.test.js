@@ -323,6 +323,17 @@ function createVscodeStub({
                 delete make.target;
                 await run(ok);
                 assert.deepStrictEqual(ok.calls.at(-1).args, ["-f", "Makefile"]);
+
+                // Keep both spellings where possible. Otherwise replace the file to change its stored case.
+                const lower = path.join(cwd, "makefile");
+                if (fs.existsSync(lower)) fs.unlinkSync(path.join(cwd, "Makefile"));
+                fs.writeFileSync(lower, "");
+                await run(ok);
+                assert.deepStrictEqual(ok.calls.at(-1).args, ["-f", "makefile"]);
+                fs.writeFileSync(path.join(cwd, "GNUmakefile"), "");
+                await run(ok);
+                assert.deepStrictEqual(ok.calls.at(-1).args, ["-f", "GNUmakefile"]);
+
                 await assert.rejects(run(createFakeSpawn({ exitCode: 2 })), {
                     code: "flash.buildFailed",
                     i18nParams: { code: 2, tool: "Make" }
