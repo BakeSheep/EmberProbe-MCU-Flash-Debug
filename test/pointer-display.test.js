@@ -749,11 +749,73 @@ scenario("runtime std::array member paths and types", () => {
                 collected.map((leaf) => leaf.path),
                 ["rtArray.channels[1].value"]
             );
+            // Selected semantic scalar watch retains its C++ typeName instead of falling back to f32.
+            view.watch([normalizedRtLeaves[1]]);
+            view.expandWatchBranches();
+            const typeCell = view
+                .row("rtArray.channels[1].value")
+                ?.querySelector(sidebar ? ".sb-mtype" : ".member-type");
+            assert.strictEqual(typeCell?.textContent, "float");
             view.assertHealthy();
         } finally {
             view.close();
         }
     }
+
+    // Detached layoutExpansions inside a runtime std::array stay keyed by concrete storage path (._M_elems)
+    // so both layoutBranch lookup and normalizeWatchList (resolveLeafPath) succeed while preserving clean labels.
+    const deepLayout = clone(rtArrayLayout);
+    deepLayout.expansionGeneration = 1;
+    const expandedSensor = clone(
+        deepLayout.members[0].compositeLayout.members[0].compositeLayout.elementType.compositeLayout
+    );
+    expandedSensor.expansionGeneration = 1;
+    deepLayout.members[0].compositeLayout.members[0].compositeLayout.elementType = {
+        kind: "struct",
+        typeName: "struct SensorReading",
+        byteSize: 16,
+        unobservable: "depth-limit",
+        expansionHandle: "h0"
+    };
+    const deepSymbol = {
+        ...rtArraySymbol,
+        compositeLayout: deepLayout,
+        layoutExpansionGeneration: 1,
+        layoutExpansions: null
+    };
+    const unavailable = runtime.displayUnavailableRows(deepLayout, "rtArray", 64, deepSymbol, false);
+    assert.deepStrictEqual(
+        unavailable.map((entry) => entry.path),
+        ["rtArray.channels._M_elems[0]", "rtArray.channels._M_elems[1]"]
+    );
+    deepSymbol.layoutExpansions = { "rtArray.channels._M_elems[0]": expandedSensor };
+    const expandedLeaves = runtime.displayLayoutLeaves(deepSymbol, deepLayout, "rtArray", deepSymbol.address);
+    assert.deepStrictEqual(
+        expandedLeaves.map((leaf) => ({
+            path: leaf.path,
+            displayPath: leaf.displayPath,
+            address: leaf.address,
+            layoutExpanded: leaf.layoutExpanded,
+            staticRuntimeStorage: leaf.staticRuntimeStorage
+        })),
+        [
+            {
+                path: "rtArray.channels._M_elems[0].value",
+                displayPath: "rtArray.channels[0].value",
+                address: deepSymbol.address,
+                layoutExpanded: true,
+                staticRuntimeStorage: true
+            }
+        ]
+    );
+    const normalizedExpanded = require("../src/validation").normalizeWatchList(
+        [{ name: expandedLeaves[0].path, type: expandedLeaves[0].type }],
+        [deepSymbol]
+    );
+    assert.strictEqual(normalizedExpanded.length, 1);
+    assert.strictEqual(normalizedExpanded[0].name, "rtArray.channels._M_elems[0].value");
+    assert.strictEqual(normalizedExpanded[0].address, deepSymbol.address);
+    assert.strictEqual(normalizedExpanded[0].layoutExpanded, true);
 });
 
 console.log(
