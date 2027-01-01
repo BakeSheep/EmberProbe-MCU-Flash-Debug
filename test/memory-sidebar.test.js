@@ -221,7 +221,7 @@ const { buildMemoryElf, snapshot, memoryMap, h750Regions } = require("./helpers/
         assert.strictEqual(buildToggle.disabled, false);
         dom.send({ type: "setLang", lang: "en" });
         assert.strictEqual(dom.document.getElementById("buildBeforeFlashLabel").textContent, "Build before flash");
-        assert.strictEqual(buildToggle.title, "Run a CMake build before flashing");
+        assert.strictEqual(buildToggle.title, "Build the selected firmware before flashing");
         dom.send({ type: "setLang", lang: "zh" });
         assert.strictEqual(dom.document.getElementById("buildBeforeFlashLabel").textContent, "烧录前编译");
         const refresh = dom.document.getElementById("memoryRefresh");
