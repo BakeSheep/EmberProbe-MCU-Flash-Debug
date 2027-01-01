@@ -517,16 +517,24 @@ impl GraphBuilder {
             || parsed.bit_offset.is_some()
             || parsed.data_bit_offset.is_some()
         {
-            self.expression_bytes += parsed.member_expression.as_ref().map_or(0, Vec::capacity);
-            self.member_bit_exprs.insert(
-                die_off,
-                MemberBitExpr {
-                    member_expression: parsed.member_expression,
-                    bit_size: parsed.bit_size,
-                    bit_offset: parsed.bit_offset,
-                    data_bit_offset: parsed.data_bit_offset,
-                },
-            );
+            let added = parsed.member_expression.as_ref().map_or(0, Vec::capacity);
+            let removed = self
+                .member_bit_exprs
+                .insert(
+                    die_off,
+                    MemberBitExpr {
+                        member_expression: parsed.member_expression,
+                        bit_size: parsed.bit_size,
+                        bit_offset: parsed.bit_offset,
+                        data_bit_offset: parsed.data_bit_offset,
+                    },
+                )
+                .and_then(|prev| prev.member_expression)
+                .map_or(0, |expr| expr.capacity());
+            self.expression_bytes = self
+                .expression_bytes
+                .saturating_sub(removed)
+                .saturating_add(added);
         }
         if parsed.subrange_count.is_some() || parsed.subrange_upper_bound.is_some() {
             self.subrange_extras.insert(
@@ -591,7 +599,9 @@ impl GraphBuilder {
                 self.member_offsets.remove(&key);
             }
             if let Some(expr) = self.member_bit_exprs.remove(&key) {
-                self.expression_bytes -= expr.member_expression.as_ref().map_or(0, Vec::capacity);
+                self.expression_bytes = self
+                    .expression_bytes
+                    .saturating_sub(expr.member_expression.as_ref().map_or(0, Vec::capacity));
             }
             if !self.subrange_extras.is_empty() {
                 self.subrange_extras.remove(&key);
@@ -1677,7 +1687,9 @@ pub fn parse_dwarf_internal<'a>(
                         str_off_sec,
                     ));
                 }
-                unit_strings += u.string_bytes() - before;
+                unit_strings = unit_strings
+                    .saturating_sub(before)
+                    .saturating_add(u.string_bytes());
                 check_first_pass(
                     &builder,
                     unit_capacity,
@@ -2392,7 +2404,9 @@ pub fn parse_dwarf_internal<'a>(
                     ));
                 }
             }
-            unit_bytes += u.string_bytes() - before;
+            unit_bytes = unit_bytes
+                .saturating_sub(before)
+                .saturating_add(u.string_bytes());
             if exceeds_budget(builder.estimated_bytes() + unit_bytes + builder.edges.len() * 8) {
                 return Ok(incomplete_graph(&inputs, "memory", diagnostics));
             }
