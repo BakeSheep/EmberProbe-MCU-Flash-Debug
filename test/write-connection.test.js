@@ -407,11 +407,7 @@ const { writePlan } = require("../src/services/agentPlans");
     assertFields(agentWord, { source: "debug-running-openocd", halted: false });
     assert.strictEqual(writeCalls.length, 2);
     const byteValues = [{ name: "byte", value: 1 }];
-    const requestByte = await runtimeProvider._writes.writeAgentVariables({ values: byteValues });
-    await rejectsCode(
-        runtimeProvider._writes.writeAgentVariables({ values: byteValues, confirmationId: requestByte.confirmationId }),
-        "RUNTIME_WRITE_DISABLED"
-    );
+    await rejectsCode(runtimeProvider._writes.writeAgentVariables({ values: byteValues }), "RUNTIME_WRITE_DISABLED");
     assert.strictEqual(writeCalls.length, 2);
 
     const normalWrite = runtime.writeAndVerify;

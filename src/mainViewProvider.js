@@ -198,6 +198,7 @@ class MainViewProvider {
         this._writeAuthorization = services.writeAuthorization;
         this._rttInputAuthorization = services.rttInputAuthorization;
         this._agentPermissions = services.agentPermissions;
+        this._agentAuthorizationPolicy = services.agentAuthorizationPolicy;
         this._peripheralWriteAuthorization = services.peripheralWriteAuthorization;
         this._flashAuthorization = services.flashAuthorization;
         this._firmwareRecord = services.firmwareRecord;
@@ -489,6 +490,11 @@ class MainViewProvider {
         this.commandHandlers["mcu-vscode.downloadOfficialSvd"] = () => this._svdManager.downloadOfficial();
         this.commandHandlers["mcu-vscode.selectExistingSvd"] = () => this._svdManager.selectExisting();
         this.commandHandlers["mcu-vscode.switchWorkspaceSvd"] = () => this._svdManager.switchBinding();
+        this.commandHandlers["mcu-vscode.resetWorkspaceConfig"] = async () => {
+            await this._configurationStore.resetWorkspace();
+            vscode.window.showInformationMessage(this._t("config.resetDone"));
+            return true;
+        };
         this.commandHandlers["mcu-vscode.debug"] = (...args) => this.debugLaunch.start(...args);
         this.commandHandlers["mcu-vscode.download"] = (resource) => runDownload(this, vscode, resource);
         this.commandHandlers["mcu-vscode.previewDeployment"] = () => this._deploymentController.previewActivePlan();

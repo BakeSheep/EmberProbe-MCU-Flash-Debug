@@ -11,8 +11,15 @@ const entry = path.resolve(__dirname, "../src/mcp/server.js");
 
 (async () => {
     await scenario("Open a real EmberProbe stdio connection and enumerate its tools", async () => {
+        const defaultCount = TOOLS.filter((tool) => tool.toolset !== "cubemx").length;
         const result = await checkMcpConnection({ command: process.execPath, args: [entry], env });
-        assert.deepStrictEqual(result, { state: "connected", toolCount: TOOLS.length });
+        assert.deepStrictEqual(result, { state: "connected", toolCount: defaultCount });
+        const allResult = await checkMcpConnection({
+            command: process.execPath,
+            args: [entry],
+            env: { ...env, EMBERPROBE_MCP_TOOLSETS: "all" }
+        });
+        assert.deepStrictEqual(allResult, { state: "connected", toolCount: TOOLS.length });
     });
 
     await scenario("Report startup and tool enumeration failures at their respective stages", async () => {

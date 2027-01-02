@@ -14,7 +14,7 @@ const SNAPSHOT_RETRY_DELAYS_MS = Object.freeze([150, 300, 600, 1000]);
 // members cost none); the time limit only stops a stalled adapter, and resuming cancels the read anyway.
 const MAX_PAUSED_RUNTIME_READS = 256;
 const PAUSED_RUNTIME_READ_MS = 5000;
-const CONTROL_TIMEOUT_MS = 5000;
+const CONTROL_TIMEOUT_MS = 7000;
 
 function sessionFolderKey(session) {
     return session?.workspaceFolder?.uri?.toString?.() || "";
@@ -624,7 +624,7 @@ class DebugSessionBridge {
             this._schedule(SNAPSHOT_INITIAL_DELAY_MS);
         } else if (message.event === "continued") {
             const transition = this.transitionKind;
-            if (transition === "continue") {
+            if (transition === "continue" || transition === "reset") {
                 this.transitionKind = "";
                 this.transitionCommand = "";
                 this.transitionRequestSeq = null;
@@ -978,10 +978,35 @@ class DebugSessionBridge {
         const first = await Promise.race([stateOutcome, requestOutcome]);
         if (first.kind === "requestError") {
             stateAbort.abort();
+            if (this.transitionKind) {
+                this.transitionKind = "";
+                this.transitionCommand = "";
+                this.transitionRequestSeq = null;
+                this.onStatus(this.status());
+            }
             throw first.error || new Error("The debugger rejected the control request");
         }
         const final = first.kind === "response" ? await stateOutcome : first;
         if (final.kind === "stateError") {
+            const uncertain =
+                final.error?.code === "DEBUG_CONTROL_TIMEOUT" &&
+                session === this.activeSession &&
+                startEpoch === this.stopEpoch;
+            if (uncertain) {
+                this.paused = false;
+                this.stopReason = "";
+                this.stopDetails = null;
+                this.stopEpoch += 1;
+                this.inspectionEpoch += 1;
+                this._invalidate();
+                this.snapshotPending = this.snapshotReady = false;
+            }
+            if (session === this.activeSession && (this.transitionKind || uncertain)) {
+                this.transitionKind = "";
+                this.transitionCommand = "";
+                this.transitionRequestSeq = null;
+                this.onStatus(this.status());
+            }
             const stateError = final.error || new Error("The debugger state wait failed");
             stateError.details = { ...(stateError.details || {}), action, threadId, before };
             throw stateError;
@@ -1061,10 +1086,10 @@ class DebugSessionBridge {
             }
             cache.push({ address: group.address, bytes: Buffer.from(data) });
         }
+        const { RuntimeObjectReader, runtimeDiagnostic } = require("./runtimeObjectReader");
         for (const item of items.filter((entry) => entry.runtimeLayout)) {
             guard();
             try {
-                const { RuntimeObjectReader } = require("./runtimeObjectReader");
                 const reader = new RuntimeObjectReader(
                     item,
                     (address, size) => this._readRange(session, address, size, guard),
@@ -1084,11 +1109,7 @@ class DebugSessionBridge {
                 samples.push({
                     name: item.name,
                     bytes: null,
-                    diagnostic: {
-                        code: error.code,
-                        message: error.message,
-                        ...(error.details?.reason ? { reason: error.details.reason } : {})
-                    }
+                    diagnostic: runtimeDiagnostic(error)
                 });
             }
         }
@@ -1176,8 +1197,8 @@ class DebugSessionBridge {
             );
         } catch (error) {
             if (this.intentEnabled && this.paused) this.snapshotPending = true;
-            if (guardedWrite) {
-                error.retryable = false;
+            if (error && typeof error === "object") {
+                if (guardedWrite || progress.writtenItems > 0 || progress.resultUnknown) error.retryable = false;
                 error.details = {
                     ...error.details,
                     ...progress,
@@ -1262,7 +1283,8 @@ class DebugSessionBridge {
             ) {
                 previous.bytes = Buffer.concat([Buffer.from(previous.bytes), Buffer.from(item.bytes)]);
                 previous.name += ", " + item.name;
-            } else writes.push({ ...item });
+                previous.itemCount += 1;
+            } else writes.push({ ...item, itemCount: 1 });
         }
         const writeBlock = async (address, data, name) => {
             assertSidebarWriteCurrent(sidebarGuard);
@@ -1288,7 +1310,7 @@ class DebugSessionBridge {
             const bytes = Uint8Array.from(item.bytes);
             if (address === alignedStart && bytes.length === alignedEnd - alignedStart) {
                 await writeBlock(alignedStart, bytes, item.name);
-                writtenItems++;
+                writtenItems += item.itemCount;
                 progress.writtenItems = writtenItems;
                 continue;
             }
@@ -1305,7 +1327,7 @@ class DebugSessionBridge {
             progress.resultUnknown = false;
             const offset = address - alignedStart;
             if (bytes.every((value, index) => alignedBytes[offset + index] === value)) {
-                writtenItems++;
+                writtenItems += item.itemCount;
                 progress.writtenItems = writtenItems;
                 continue;
             }
@@ -1320,7 +1342,7 @@ class DebugSessionBridge {
             await verify();
             alignedBytes.set(bytes, offset);
             await writeBlock(alignedStart, alignedBytes, item.name);
-            writtenItems++;
+            writtenItems += item.itemCount;
             progress.writtenItems = writtenItems;
         }
         assertCurrent();

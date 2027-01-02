@@ -518,6 +518,15 @@ function rerenderDynamic() {
     if (chipHasData && lastChipInfo) renderChip(lastChipInfo);
     for (const area of Object.values(notices)) area.relocalize();
     if (lastStatus) setStat(lastStatus.cls, lastStatus.key, lastStatus.params, lastStatus.text);
+    const cubemxSummary = document.querySelector(".cubemx-summary[data-packs-total]");
+    if (cubemxSummary) {
+        const installed = Number(cubemxSummary.dataset.packsInstalled);
+        const total = Number(cubemxSummary.dataset.packsTotal);
+        cubemxSummary.textContent =
+            installed === total
+                ? t("cubemx.packsInstalled", { count: total })
+                : t("cubemx.packsPartial", { installed, total });
+    }
 }
 function setLang(l, notify) {
     LANG = l === "en" ? "en" : "zh";

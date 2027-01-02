@@ -4,6 +4,28 @@ const { assertFields } = require("./helpers/assertions");
 const { FaultService } = require("../src/services/faultService");
 const { withService } = require("./helpers/service-fixture");
 (async () => {
+    const { scenario } = require("./helpers/scenario");
+    await scenario("Standalone fault reads reject non-ARM ELF before yielding RTT", async () => {
+        const { AgentOperations } = require("../src/services/agentOperations");
+        const calls = [];
+        const ops = new AgentOperations(
+            {
+                _backendRouter: {
+                    requireOperation: () => ({ facet: { read: () => calls.push("read") } }),
+                    assertOperationCurrent() {}
+                },
+                _elfService: { load: async () => ({ elf: { machine: 243 } }) },
+                _probeCoordinator: new (require("../src/probeCoordinator").ProbeCoordinator)(),
+                _sampling: {},
+                debugLaunch: { liveSession: () => false },
+                _rtt: { yieldOwnSession: () => calls.push("yield") },
+                _commandContext: () => ({})
+            },
+            { vscode: {} }
+        );
+        await assert.rejects(ops.readFault(), { code: "FAULT_READ_UNSUPPORTED" });
+        assert.deepStrictEqual(calls, []);
+    });
     await withService(async (fixture) => {
         const fault = new FaultService(
             {
@@ -72,6 +94,116 @@ const { withService } = require("./helpers/service-fixture");
         assert.strictEqual(sameFunction.stall.verdict, "sameFunction");
         const unsymbolized = await stuck({ pc: "0x08100000", xpsr: "0x01000000", pcSamples: ["0x08100400"] });
         assert.strictEqual(unsymbolized.stall.verdict, "unknown");
+
+        // Distinct small functions within 64 bytes of each other must be classified as progressing, not tightLoop.
+        const closeFunctions = [
+            { name: "fnA", address: 0x08002000, size: 0x10 },
+            { name: "fnB", address: 0x08002010, size: 0x10 }
+        ];
+        const closeMoving = await new FaultService(
+            {
+                ...faultInfo,
+                readFaultInfo: async () => ({
+                    values: { cfsr: 0, hfsr: 0, icsr: 0 },
+                    pc: "0x08002004",
+                    xpsr: "0x01000000",
+                    pcSamples: ["0x08002014"]
+                })
+            },
+            { nearestFunction }
+        ).read({}, () => closeFunctions);
+        assert.strictEqual(closeMoving.stall.verdict, "progressing");
+
+        // Paused debug fault read decodes SCB fault registers and CPU registers over DAP.
+        const { readPausedDebugFault } = require("../src/services/faultService");
+        const icsrBuf = Buffer.alloc(8);
+        icsrBuf.writeUInt32LE(0x00000003, 0); // HardFault
+        icsrBuf.writeUInt32LE(0x08000000, 4); // VTOR
+        const faultBuf = Buffer.alloc(24);
+        faultBuf.writeUInt32LE(0x00008200, 4); // CFSR: PRECISERR + BFARVALID
+        faultBuf.writeUInt32LE(0x40000000, 8); // HFSR: FORCED
+        faultBuf.writeUInt32LE(0x2000fffc, 20); // BFAR
+        const vecBuf = Buffer.alloc(4);
+        vecBuf.writeUInt32LE(0x08000d01, 0);
+        const pausedSession = {
+            id: "dbg-1",
+            type: "emberprobe",
+            async customRequest(cmd, params) {
+                if (cmd === "readMemory") {
+                    const addr = parseInt(params.memoryReference, 16);
+                    if (addr === 0xe000ed04) return { data: icsrBuf.toString("base64") };
+                    if (addr === 0xe000ed24) return { data: faultBuf.toString("base64") };
+                    if (addr === 0x0800000c) return { data: vecBuf.toString("base64") };
+                }
+                if (cmd === "threads") return { threads: [{ id: 1 }] };
+                if (cmd === "stackTrace") return { stackFrames: [{ id: 0 }] };
+                if (cmd === "scopes") return { scopes: [{ name: "Registers", variablesReference: 7 }] };
+                if (cmd === "variables")
+                    return {
+                        variables: [
+                            { name: "pc", value: "0x08001004" },
+                            { name: "xpsr", value: "0x01000003" }
+                        ]
+                    };
+                return {};
+            }
+        };
+        const pausedFault = await readPausedDebugFault(
+            { activeSession: pausedSession, paused: true, stopEpoch: 1, inspectionEpoch: 0, threadId: 1 },
+            { functionsProvider: () => functions }
+        );
+        assert.strictEqual(pausedFault.targetState, "halted");
+        assert.strictEqual(pausedFault.faultDetected, true);
+        assert.strictEqual(pausedFault.pcSymbol, "main+0x4");
+        assert(pausedFault.faults.some((f) => f.flag === "PRECISERR" && f.faultAddress === "0x2000FFFC"));
+        assert.strictEqual(pausedFault.execution.exception.handler, "Default_Handler");
+
+        // Register scope also matches via DAP presentationHint: "registers" when the display name is localized.
+        const localizedSession = {
+            ...pausedSession,
+            async customRequest(cmd, params) {
+                if (cmd === "scopes")
+                    return { scopes: [{ name: "CPU 寄存器", presentationHint: "registers", variablesReference: 7 }] };
+                return pausedSession.customRequest(cmd, params);
+            }
+        };
+        const localizedFault = await readPausedDebugFault(
+            { activeSession: localizedSession, paused: true, stopEpoch: 1, inspectionEpoch: 0, threadId: 1 },
+            { functionsProvider: () => functions }
+        );
+        assert.strictEqual(localizedFault.pcSymbol, "main+0x4");
+
+        // Non-Cortex-M targets fail fast with FAULT_READ_UNSUPPORTED instead of reading ARM SCB addresses.
+        let readMemoryCalled = false;
+        const guardSession = {
+            id: "dbg-riscv",
+            type: "emberprobe",
+            async customRequest(cmd) {
+                if (cmd === "readMemory") readMemoryCalled = true;
+                return {};
+            }
+        };
+        await assert.rejects(
+            readPausedDebugFault(
+                { activeSession: guardSession, paused: true, stopEpoch: 1, inspectionEpoch: 0, threadId: 1 },
+                { elfService: { cache: { elf: { machine: 243 } } } }
+            ),
+            { code: "FAULT_READ_UNSUPPORTED" }
+        );
+        await assert.rejects(
+            readPausedDebugFault(
+                {
+                    activeSession: { ...guardSession, configuration: { mcu: "esp32c3.cfg" } },
+                    paused: true,
+                    stopEpoch: 1,
+                    inspectionEpoch: 0,
+                    threadId: 1
+                },
+                {}
+            ),
+            { code: "FAULT_READ_UNSUPPORTED" }
+        );
+        assert.strictEqual(readMemoryCalled, false, "non-Cortex-M targets must never read ARM SCB addresses");
     });
 })().catch((error) => {
     console.error(error);

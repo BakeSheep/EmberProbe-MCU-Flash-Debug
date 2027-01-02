@@ -487,7 +487,7 @@
         let slow = 0,
             fast = 0;
         for (let i = start; i > 0; i--) {
-            const step = times[i] - times[i - 1];
+            const step = validStep(i);
             slow = step > high ? slow + 1 : 0;
             fast = step > 0 && step < low ? fast + 1 : 0;
             if (slow !== sustained && fast !== sustained) continue;
@@ -1067,6 +1067,7 @@
         const useWelch = welchSegments >= 2;
         const activeLen = useWelch ? fftSize + (welchSegments - 1) * hop : Math.min(signalLen, fftSize);
         let active, base, analysisMin, analysisMax;
+        let interpOrigin = 0;
         if (!timing.resampled) {
             const srcStart = end - activeLen + 1;
             const rebased = rebaseRange(raw, srcStart, end);
@@ -1081,6 +1082,7 @@
                 matchedPlan.resampleMap = rMap;
             }
             const rebased = rebaseRange(raw, rMap.srcLeft, end);
+            interpOrigin = removeDc && rebased.slice.length ? rebased.slice[0] : 0;
             const src = interpolationValues(rebased.slice, removeDc);
             base = rebased.base;
             resampleScratch = ensureScratch(resampleScratch, activeLen);
@@ -1105,6 +1107,7 @@
             const left = findResampleLeft(times, start, end, tFirst);
             const srcLeft = Math.max(start, left - 1);
             const rebased = rebaseRange(raw, srcLeft, end);
+            interpOrigin = removeDc && rebased.slice.length ? rebased.slice[0] : 0;
             const src = interpolationValues(rebased.slice, removeDc);
             base = rebased.base;
             resampleScratch = ensureScratch(resampleScratch, activeLen);
@@ -1113,6 +1116,26 @@
             analysisMin = tFirst;
             analysisMax = tEnd;
         }
+        let activeSum = 0;
+        let activeScale = 0;
+        let acScale = 0;
+        const activeFirst = active.length ? active[0] : 0;
+        for (let i = 0; i < active.length; i++) {
+            const v = active[i];
+            const delta = v - activeFirst;
+            activeSum += delta;
+            const av = Math.abs(v);
+            if (av > activeScale) activeScale = av;
+            const ad = Math.abs(delta);
+            if (ad > acScale) acScale = ad;
+        }
+        const dc = base + interpOrigin + (active.length ? activeFirst + activeSum / active.length : 0);
+        const noiseFloor =
+            acScale === 0
+                ? activeScale * 1e-12
+                : timing.resampled && !removeDc && acScale <= 16 * Number.EPSILON * activeScale
+                  ? 32 * Number.EPSILON * activeScale
+                  : acScale * 1e-12;
         const magnitudes = useWelch
             ? welchSpectrum(active, fftSize, window, removeDc, base, welchSegments, hop)
             : spectrum(active, fftSize, window, removeDc, base);
@@ -1124,6 +1147,7 @@
             truncated: Boolean(raw.truncated || resampledTruncated),
             status: "ok",
             magnitudes,
+            dc,
             fftSize,
             sampleCount: activeLen,
             zeroPadded,
@@ -1134,7 +1158,7 @@
             analysisRange: { min: analysisMin, max: analysisMax },
             atTail: end === times.length - 1,
             gapCount,
-            peaks: detectPeaks(magnitudes, df, 3, { window, zeroPadRatio })
+            peaks: detectPeaks(magnitudes, df, 3, { window, zeroPadRatio, noiseFloor })
         };
     }
 

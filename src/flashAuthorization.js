@@ -1,4 +1,5 @@
 "use strict";
+const { requireAgentAccess } = require("./services/agentAuthorizationPolicy");
 
 const crypto = require("crypto");
 const { ConfirmationStore } = require("./confirmationStore");
@@ -11,7 +12,8 @@ const {
     normalizeOpenOcdFlashPreset,
     probeFamily,
     assertWriteIdentity,
-    canRememberWrite
+    canRememberWrite,
+    canExecuteOnVerifiedConnection
 } = require("./hardware/probeConnection");
 
 const DEFAULT_TTL_MS = 5 * 60 * 1000;
@@ -203,8 +205,9 @@ function flashQuestion(identity, rememberable) {
 
 class FlashAuthorization {
     constructor(options = {}) {
+        const { attachAuthorizationPolicy } = require("./services/agentAuthorizationPolicy");
         this.storage = options.storage || null;
-        this.fullAccess = options.fullAccess || (() => false);
+        this.policy = attachAuthorizationPolicy(this, options);
         this.storageKey = options.storageKey || DEFAULT_STORAGE_KEY;
         this.ttlMs = options.ttlMs || DEFAULT_TTL_MS;
         this.trustTtlMs = options.trustTtlMs || DEFAULT_TRUST_TTL_MS;
@@ -239,12 +242,21 @@ class FlashAuthorization {
         return true;
     }
 
-    isFullyAllowed(plan) {
-        if (!this.fullAccess() || !canRememberWrite(plan)) return false;
+    _connectionVerified(plan) {
         const summary = stableIdentitySummary(plan);
-        if (summary.anonymous) return false;
-        if (isCustomOrBridgedPlan(plan) && !summary.verifiedDevice) return false;
-        return true;
+        if (isCustomOrBridgedPlan(plan)) {
+            return !summary.anonymous && summary.verifiedDevice;
+        }
+        return canExecuteOnVerifiedConnection(plan);
+    }
+
+    isFullyAllowed(plan) {
+        return (
+            this.policy.evaluate({
+                requiresConnection: true,
+                verifiedConnection: this._connectionVerified(plan)
+            }).mode === "full"
+        );
     }
 
     _saved() {
@@ -291,22 +303,27 @@ class FlashAuthorization {
         this._prune();
         const id = String(confirmationId || "").trim();
         const remember = !!options.remember;
+        if (id) requireAgentAccess(this.policy);
         if (remember && !this.canRemember(plan))
             throw invalid("This Flash operation or probe supports one-time permission only");
         if (!id) {
             if (remember) throw invalid("--remember requires a valid confirmation ID");
             const canonical = flashIdentity(plan);
             const { backendId: _owner, ...identity } = canonical;
-            if (this.isFullyAllowed(plan))
-                return { authorized: true, confirmationRequired: false, mode: "full", ...identity };
-            if (this.isTrusted(plan))
+            const verdict = requireAgentAccess(this.policy, {
+                requiresConnection: true,
+                verifiedConnection: this._connectionVerified(plan),
+                hasRememberedGrant: this.isTrusted(plan)
+            });
+            if (verdict.decision === "allow") {
                 return {
                     authorized: true,
                     confirmationRequired: false,
-                    mode: "workspace",
-                    trustedExpiresAt: this.status(plan).expiresAt,
+                    mode: verdict.mode,
+                    ...(verdict.mode === "workspace" ? { trustedExpiresAt: this.status(plan).expiresAt } : {}),
                     ...identity
                 };
+            }
             const { confirmationId: nextId, expiresAt } = this.confirmations.request(canonical);
             const rememberable = this.canRemember(plan);
             return {

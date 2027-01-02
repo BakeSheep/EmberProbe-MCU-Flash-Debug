@@ -817,6 +817,44 @@ async function run() {
             assert.notStrictEqual(bodyStyle.getPropertyValue("--ep-clion-theme-rev"), bodyRevBefore);
         });
 
+        await scenario(
+            "Queue overflow triggers reload on reconnect and setVisibility tracks active focus",
+            async () => {
+                const panel = webviewHost.createPanel("overflow-test", "Overflow");
+                const focusStates = [];
+                panel.onDidChangeViewState(({ webviewPanel }) =>
+                    focusStates.push({ visible: webviewPanel.visible, active: webviewPanel.active })
+                );
+                webviewHost.setVisibility(panel.viewId, true, false);
+                webviewHost.setVisibility(panel.viewId, true, true);
+                assert.deepStrictEqual(focusStates, [
+                    { visible: true, active: false },
+                    { visible: true, active: true }
+                ]);
+
+                // Flood >256 messages while disconnected so queue drops older messages and marks droppedMessages.
+                for (let i = 0; i < 270; i++) {
+                    await panel.webview.postMessage({ type: "ping", seq: i });
+                }
+                const panelWs = await openWsClient(
+                    `${webviewHost.wsOrigin}/ws/${panel.viewId}?token=${webviewHost.token}`
+                );
+                try {
+                    const first = await panelWs.nextMessage();
+                    assert.strictEqual(first.kind, "theme");
+                    const second = await panelWs.nextMessage();
+                    assert.strictEqual(
+                        second.kind,
+                        "reload",
+                        "dropped queue overflow must ask webview to reload state"
+                    );
+                } finally {
+                    panelWs.close();
+                    panel.dispose();
+                }
+            }
+        );
+
         // Verify native RFC 6455 WebSocket client handshake and messaging (when available in Node 22+).
         if (typeof globalThis.WebSocket === "function") {
             await new Promise((resolve, reject) => {

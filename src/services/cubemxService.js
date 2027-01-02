@@ -85,6 +85,9 @@ const RECORDABLE_ERROR_KEYS = [
     "baselineOutput",
     "failureLine",
     "warningSummary",
+    "notReadyIps",
+    "stageCleaned",
+    "diagnosticTail",
     "expectedRoot",
     "candidateDirectory",
     "condition",
@@ -144,8 +147,12 @@ function legacyManifestFiles(before, after, ownedFiles) {
 class CubeMxService {
     constructor(options) {
         this.options = options;
-        this.authorization = new CubeMxAuthorization(options.storage, { fullAccess: options.fullAccess });
+        this.authorization = new CubeMxAuthorization(options.storage, {
+            fullAccess: options.fullAccess,
+            policy: options.policy
+        });
         this.jobs = new Map();
+        this.stageExits = new Map();
         this.activeExecutions = new Map();
         this.recordFailures = new Map();
         this.store = new CubeMxOperationStore(options.storageDir || options.storage?.storageUri?.fsPath);
@@ -218,10 +225,35 @@ class CubeMxService {
             await fs.rm(path.join(runs, id), { recursive: true, force: true }).catch(() => {});
     }
 
+    async _pruneCandidates(directory) {
+        const entries = await fs.readdir(directory).catch(() => []);
+        if (entries.length <= RETAINED_RUNS) return;
+        const stats = await Promise.all(
+            entries.map(async (name) => ({
+                name,
+                time: (await fs.stat(path.join(directory, name)).catch(() => null))?.mtimeMs || 0
+            }))
+        );
+        stats.sort((a, b) => b.time - a.time);
+        for (const entry of stats.slice(RETAINED_RUNS))
+            await fs.rm(path.join(directory, entry.name), { force: true }).catch(() => {});
+    }
+
     async _resolveProjectRoot() {
         const config = this.options.config();
         if (!config.iocPath) throw failure("CUBEMX_IOC_MISSING", "Select an .ioc file in MCU configuration");
-        const ioc = await fs.realpath(config.iocPath);
+        const ioc = await fs.realpath(config.iocPath).catch((error) => {
+            if (error?.code === "ENOENT") {
+                throw failure(
+                    "CUBEMX_IOC_MISSING",
+                    `Configured CubeMX project file does not exist: ${config.iocPath}`,
+                    {
+                        iocPath: config.iocPath
+                    }
+                );
+            }
+            throw error;
+        });
         const roots = await Promise.all(this.options.roots().map((root) => fs.realpath(root)));
         const workspace = roots.find((root) => inside(root, ioc));
         if (!workspace || ![".ioc", ".ioc2"].includes(path.extname(ioc).toLowerCase()))
@@ -231,6 +263,23 @@ class CubeMxService {
     }
 
     async inspect(params = {}) {
+        if (params?.mode === "commands") {
+            if (this._usesCubeMx2()) {
+                return {
+                    generator: "cubemx2",
+                    ...require("./cubemx2Commands").describeCommands()
+                };
+            }
+            return {
+                generator: "cubemx",
+                query: [],
+                mutating: [],
+                note: "Classic .ioc is a plain properties file; inspect it directly or via cubemx_inspect and stage edits with cubemx_prepare({ changes, deletions })."
+            };
+        }
+        if (params?.mode === "quick_check") {
+            return this.check({ mode: "quick" });
+        }
         if (this._usesCubeMx2()) return /** @type {any} */ (await this.cubemx2.inspect(params));
         if (!supportedPlatform(this.options.platform || process.platform))
             throw failure("CUBEMX_PLATFORM_UNSUPPORTED", "CubeMX generation supports Windows and Linux");
@@ -263,7 +312,9 @@ class CubeMxService {
         }
 
         if (params.summary && !params.full) {
+            const prefixes = [...new Set(Object.keys(values).map((key) => key.split(".")[0]))].sort();
             return {
+                generator: "cubemx",
                 workspace,
                 root,
                 ioc,
@@ -274,15 +325,28 @@ class CubeMxService {
                     toolchain: values["ProjectManager.TargetToolchain"],
                     cubemxVersion: values["MxCube.Version"],
                     underRoot: values["ProjectManager.UnderRoot"] === "true",
-                    projectName: values["ProjectManager.ProjectName"]
+                    projectName: values["ProjectManager.ProjectName"],
+                    prefixes
                 },
-                // Summary mode stays compact: properties are returned only for an explicit prefix filter.
-                ...(prefixApplied ? { values: filteredValues } : {}),
+                // Return properties only for keys or an explicit prefix filter.
+                ...(prefixApplied || params.mode === "keys" ? { values: filteredValues } : {}),
                 full: false
             };
         }
 
-        return { workspace, root, ioc, tool, content, values: filteredValues };
+        return { generator: "cubemx", workspace, root, ioc, tool, content, values: filteredValues };
+    }
+
+    async _managedCandidate(root, candidateHash) {
+        if (typeof candidateHash !== "string" || !/^[0-9a-f]{64}$/.test(candidateHash))
+            throw failure("INVALID_ARGUMENT", "candidateHash must be the SHA-256 returned by cubemx_prepare");
+        const file = path.join(this.store.projectDir(root), "candidates", candidateHash + ".ioc");
+        const content = await fs.readFile(file, "utf8").catch(() => null);
+        if (content === null || hash(content) !== candidateHash)
+            throw failure("CUBEMX_PROJECT_CHANGED", "Prepared CubeMX candidate is missing; prepare again", {
+                candidateHash
+            });
+        return content;
     }
 
     async plan(params = {}) {
@@ -301,6 +365,8 @@ class CubeMxService {
             if ((await fs.stat(candidate)).size > 1024 * 1024)
                 throw failure("CUBEMX_IOC_INVALID", "Candidate exceeds 1 MiB");
             content = await fs.readFile(candidate, "utf8");
+        } else if (params.content === undefined && params.candidateHash) {
+            content = await this._managedCandidate(project.root, params.candidateHash);
         }
         if (params.candidateHash && hash(content) !== params.candidateHash)
             throw failure("CUBEMX_PROJECT_CHANGED", "Candidate changed before execution");
@@ -343,8 +409,71 @@ class CubeMxService {
     async prepare(params = {}) {
         if (this._usesCubeMx2()) return this.cubemx2.prepare(params);
         if (params.operations !== undefined)
-            throw failure("INVALID_ARGUMENT", "operations apply to CubeMX2 .ioc2 projects; use candidatePath for .ioc");
-        const plan = await this.plan(params);
+            throw failure(
+                "INVALID_ARGUMENT",
+                "operations apply to CubeMX2 .ioc2 projects; use changes/candidatePath for .ioc"
+            );
+        let planParams = params;
+        let stagedCandidatePath;
+        let stagedCandidateHash;
+        let parentCandidateHash;
+        const hasInlineEdits =
+            params.changes !== undefined || params.deletions !== undefined || params.changesFile !== undefined;
+        if (!hasInlineEdits && params.outputPath !== undefined) {
+            throw failure(
+                "INVALID_ARGUMENT",
+                "outputPath requires inline changes, deletions, or changesFile; pass candidateHash directly to cubemx_generate"
+            );
+        }
+        if (hasInlineEdits) {
+            if (params.candidatePath !== undefined || params.content !== undefined) {
+                throw failure(
+                    "INVALID_ARGUMENT",
+                    "Provide inline changes/deletions/changesFile or candidatePath/content, not both"
+                );
+            }
+            const { workspace, root, ioc } = await this._resolveProjectRoot();
+            const baseContent = params.candidateHash
+                ? await this._managedCandidate(root, params.candidateHash)
+                : await fs.readFile(ioc, "utf8");
+            if (params.candidateHash) parentCandidateHash = params.candidateHash;
+            if (params.outputPath !== undefined) {
+                const created = await this.generateCandidate({
+                    outputPath: params.outputPath,
+                    changes: params.changes,
+                    deletions: params.deletions,
+                    changesFile: params.changesFile,
+                    baseContent
+                });
+                stagedCandidatePath = created.candidatePath;
+                stagedCandidateHash = created.candidateHash;
+                planParams = {
+                    ...params,
+                    candidatePath: created.candidatePath,
+                    candidateHash: created.candidateHash
+                };
+            } else {
+                const { deriveCandidate, loadChangesFile } = require("./cubemxCandidate");
+                let changesObj = params.changes || {};
+                let deletionsArr = params.deletions || [];
+                if (params.changesFile !== undefined) {
+                    const loaded = await loadChangesFile(workspace, params.changesFile);
+                    changesObj = { ...loaded.updates, ...changesObj };
+                    deletionsArr = [...new Set([...loaded.deletions, ...deletionsArr])];
+                }
+                const derived = deriveCandidate(baseContent, changesObj, deletionsArr).content;
+                if (Buffer.byteLength(derived, "utf8") > MAX_IOC_BYTES) {
+                    throw failure("CUBEMX_IOC_INVALID", "Candidate exceeds 1 MiB");
+                }
+                stagedCandidateHash = hash(derived);
+                const candidatesDir = path.join(this.store.projectDir(root), "candidates");
+                await fs.mkdir(candidatesDir, { recursive: true });
+                await fs.writeFile(path.join(candidatesDir, `${stagedCandidateHash}.ioc`), derived, "utf8");
+                await this._pruneCandidates(candidatesDir);
+                planParams = { ...params, candidateHash: stagedCandidateHash };
+            }
+        }
+        const plan = await this.plan(planParams);
         const auth = this.authorization.request(plan);
         const verification = {
             propertiesSyntax: "passed",
@@ -353,6 +482,11 @@ class CubeMxService {
             writeback: "notRun",
             build: "notRun",
             hardware: "notRun"
+        };
+        const candidateMeta = {
+            ...(stagedCandidatePath ? { candidatePath: stagedCandidatePath } : {}),
+            ...(stagedCandidateHash ? { candidateHash: stagedCandidateHash } : {}),
+            ...(parentCandidateHash ? { parentCandidateHash } : {})
         };
         if (params.summary && !params.full) {
             const diffsDir = path.join(this.store.projectDir(plan.root), "diffs");
@@ -367,8 +501,10 @@ class CubeMxService {
             const truncated = plan.changes.length > 20;
             const displayedChanges = plan.changes.slice(0, 20);
             return {
+                generator: "cubemx",
                 ioc: plan.ioc,
                 output: plan.root,
+                ...candidateMeta,
                 changes: displayedChanges,
                 changesSummary: {
                     total: plan.changes.length,
@@ -389,8 +525,10 @@ class CubeMxService {
             };
         }
         return {
+            generator: "cubemx",
             ioc: plan.ioc,
             output: plan.root,
+            ...candidateMeta,
             changes: plan.changes,
             categorizedChanges: plan.categorizedChanges,
             tool: plan.tool,
@@ -426,12 +564,14 @@ class CubeMxService {
         }
     }
 
-    // Read-only CubeMX2 CLI commands against a staged copy of the selected .ioc2 project.
+    // Read-only CLI queries apply to CubeMX2 (.ioc2) projects; classic .ioc files are plain text.
     async query(params = {}) {
-        if (!this._usesCubeMx2())
-            throw failure("CUBEMX2_PROJECT_REQUIRED", "cubemx.query works on CubeMX2 .ioc2 projects", {
-                condition: "legacy_project"
-            });
+        if (!this._usesCubeMx2()) {
+            throw failure(
+                "CUBEMX_QUERY_UNSUPPORTED",
+                "cubemx_query applies to CubeMX2 (.ioc2) projects; inspect classic .ioc directly or via cubemx_inspect"
+            );
+        }
         return this.cubemx2.query(params);
     }
 
@@ -468,6 +608,13 @@ class CubeMxService {
         job.exitConfirmation = exited;
         job.retryStop = retryStop;
     }
+    _releaseStage(stage) {
+        const exit = this.stageExits.get(stage);
+        this.stageExits.delete(stage);
+        const cleanup = () => fs.rm(stage, { recursive: true, force: true }).catch(() => {});
+        if (!exit) return cleanup();
+        void exit.then(cleanup).catch(() => {});
+    }
     _finishJob(root, operationId, stage) {
         const job = this.jobs.get(root);
         const cleanup = async () => {
@@ -475,8 +622,12 @@ class CubeMxService {
             if (this.jobs.get(root) === job) this.jobs.delete(root);
             this.activeExecutions.delete(operationId);
         };
-        if (job?.exitConfirmation) {
-            void job.exitConfirmation.then(cleanup).catch(() => {});
+        const exit = job?.exitConfirmation ?? this.stageExits.get(stage);
+        this.stageExits.delete(stage);
+        if (exit) {
+            const released = exit.then(cleanup);
+            this.options.onExitUnconfirmed?.(released);
+            void released.catch(() => {});
             return Promise.resolve();
         }
         return cleanup();
@@ -506,7 +657,12 @@ class CubeMxService {
         }
 
         if (this.jobs.has(plan.root)) throw failure("CUBEMX_BUSY", "This project is already generating or checking");
-        this.authorization.authorize(plan, params.confirmationId, params.remember);
+        try {
+            this.authorization.authorize(plan, params.confirmationId, params.remember);
+        } catch (error) {
+            if (error && typeof error === "object" && !error.stage) error.stage = "authorize";
+            throw error;
+        }
 
         // Claim the project slot synchronously (no await between the busy check and the claim)
         // so concurrent starts on the same project serialize deterministically.
@@ -596,7 +752,7 @@ class CubeMxService {
                 if (existing.status === "interrupted") {
                     throw failure(
                         existing.error?.code || "CUBEMX_OPERATION_INTERRUPTED",
-                        "Previous operation was interrupted by an extension restart; query its record with cubemx.status and review recovery material before retrying",
+                        "Previous operation was interrupted by an extension restart; query its record with cubemx_inspect(mode='status') and review recovery material before retrying",
                         existing.error?.details
                     );
                 }
@@ -611,8 +767,14 @@ class CubeMxService {
             }
         }
 
+        if (signal?.aborted) throw failure("CUBEMX_CANCELLED", "Generation cancelled");
         if (this.jobs.has(plan.root)) throw failure("CUBEMX_BUSY", "This project is already generating or checking");
-        this.authorization.authorize(plan, params.confirmationId, params.remember);
+        try {
+            this.authorization.authorize(plan, params.confirmationId, params.remember);
+        } catch (error) {
+            if (error && typeof error === "object" && !error.stage) error.stage = "authorize";
+            throw error;
+        }
 
         const controller = new AbortController();
         const cancel = () => controller.abort();
@@ -668,7 +830,10 @@ class CubeMxService {
             const started = Date.now();
 
             const ownedFiles = new Set([name, ".mxproject"]);
-            const generationWarnings = new Set();
+            const baselineWarnings = [];
+            const candidateWarnings = [];
+            const stripTimestamp = (text) =>
+                String(text || "").replace(/^\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\s+/, "");
             const generate = async (directory, files, runStage) => {
                 if (controller.signal.aborted) throw failure("CUBEMX_CANCELLED", "Generation cancelled");
                 const { output, mains } = await stageGeneration(directory, files, name, plan.tool);
@@ -688,11 +853,12 @@ class CubeMxService {
                     const relative = path.relative(output, reported);
                     if (inside(output, reported)) ownedFiles.add(relative);
                 }
-                for (const warning of result.warnings || []) generationWarnings.add(warning);
+                const targetWarnings = runStage === "baseline" ? baselineWarnings : candidateWarnings;
+                for (const warning of result.warnings || []) targetWarnings.push(warning);
                 await this.store.updateOperation(plan.root, op.operationId, { logPath });
                 const raw = normalizeGenerated(files, await snapshot(directory), name, plan.tool);
                 assertOutsideLinks(links, raw);
-                await assertFreshOutput(output, mains, result.generatedFiles);
+                await assertFreshOutput(output, mains, result.generatedFiles, result);
                 const generated = preserveTextFormatting(files, raw);
                 generated.set(name, files.get(name));
                 return generated;
@@ -719,12 +885,15 @@ class CubeMxService {
                     "Existing files cannot be reproduced; review hand edits before generating",
                     { changes: drift, baselineOutput }
                 );
-                if (drift.some((entry) => entry.file.replace(/\\/g, "/") === "cmake/stm32cubemx/CMakeLists.txt"))
+                if (drift.some((entry) => entry.file.replace(/\\/g, "/") === "cmake/stm32cubemx/CMakeLists.txt")) {
+                    error.hint =
+                        "Move custom sources from cmake/stm32cubemx/CMakeLists.txt into top-level CMakeLists.txt, then prepare again.";
                     error.suggestedActions.unshift(
                         "Review cmake/stm32cubemx/CMakeLists.txt for manual edits: CubeMX regenerates this file. " +
                             "If custom sources were added there, move their entries to target_sources(${CMAKE_PROJECT_NAME} PRIVATE ...) " +
                             "in the top-level CMakeLists.txt, remove the duplicate generated-file entries, then prepare again."
                     );
+                }
                 throw error;
             }
 
@@ -737,10 +906,17 @@ class CubeMxService {
             input.set(name, { bytes: Buffer.from(plan.candidate), hash: hash(plan.candidate) });
             const after = await generate(candidate, input, "generating");
             assertUserCodePreserved(before, after);
+            const baselineKeys = new Set(baselineWarnings.map(stripTimestamp));
+            const newWarnings = [];
+            const repeatedWarnings = [];
+            for (const warning of candidateWarnings) {
+                const bucket = baselineKeys.has(stripTimestamp(warning)) ? repeatedWarnings : newWarnings;
+                if (!bucket.includes(warning)) bucket.push(warning);
+            }
             return {
                 before,
                 after,
-                warnings: [...generationWarnings],
+                warnings: [...newWarnings, ...repeatedWarnings],
                 manifest: () => ({
                     iocProperties: parseIoc(plan.candidate),
                     firmwarePackage: plan.values["ProjectManager.FirmwarePackage"] || "",
@@ -930,7 +1106,7 @@ class CubeMxService {
         }
     }
 
-    async check(params = {}) {
+    async check(params = {}, context = null) {
         const mode = params.mode || "quick";
         if (mode === "quick") {
             // Quick check only hashes files against the manifest: it must not require a working
@@ -1033,6 +1209,8 @@ class CubeMxService {
                 throw failure("CUBEMX_BUSY", "This project is already generating or checking");
 
             const controller = new AbortController();
+            const offAbort = params.wait ? context?.onAbort?.(() => controller.abort()) : null;
+            if (params.wait && context?.aborted) controller.abort();
             // Claim the project slot synchronously before any await (see start()).
             const job = { controller, operationId: null, type: "deepCheck" };
             this.jobs.set(project.root, job);
@@ -1045,16 +1223,19 @@ class CubeMxService {
                     iocPath: project.ioc
                 });
             } catch (error) {
+                offAbort?.();
                 if (this.jobs.get(project.root) === job) this.jobs.delete(project.root);
                 throw error;
             }
             job.operationId = op.operationId;
 
-            const execution = this._sweepWriteTemporaries(project.root).then(() =>
-                project.generator === "cubemx2"
-                    ? this.cubemx2.runDeepCheck(project, op, controller)
-                    : this._runDeepCheck(project, op, controller)
-            );
+            const execution = this._sweepWriteTemporaries(project.root)
+                .then(() =>
+                    project.generator === "cubemx2"
+                        ? this.cubemx2.runDeepCheck(project, op, controller)
+                        : this._runDeepCheck(project, op, controller)
+                )
+                .finally(() => offAbort?.());
             this.activeExecutions.set(
                 op.operationId,
                 execution.catch(() => {})
@@ -1094,7 +1275,7 @@ class CubeMxService {
 
             const raw = normalizeGenerated(before, await snapshot(stage), name, project.tool);
             assertOutsideLinks(links, raw);
-            await assertFreshOutput(output, mains, runResult.generatedFiles);
+            await assertFreshOutput(output, mains, runResult.generatedFiles, runResult);
             const generated = preserveTextFormatting(before, raw);
             generated.set(name, before.get(name));
 
@@ -1221,4 +1402,4 @@ class CubeMxService {
     }
 }
 
-module.exports = { CubeMxService };
+module.exports = { CubeMxService, legacyManifestFiles };

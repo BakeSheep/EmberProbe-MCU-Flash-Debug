@@ -191,6 +191,64 @@ function createVscodeStub({
         );
     });
 
+    await scenario(
+        "syncWorkspace saves dirty workspace docs (skipping untitled) and refreshes ELF bindings",
+        async () => {
+            const wsRoot = path.resolve("/ws-sync");
+            const otherRoot = path.resolve("/ws-other");
+            const saved = [];
+            let elfRefreshed = 0;
+            const { vscode } = createVscodeStub({ workspaceFolders: [{ uri: { fsPath: wsRoot } }] });
+            vscode.workspace.textDocuments = [
+                {
+                    isDirty: true,
+                    isUntitled: false,
+                    uri: { fsPath: path.join(wsRoot, "src", "main.c") },
+                    save: async () => {
+                        saved.push("main.c");
+                        return true;
+                    }
+                },
+                {
+                    isDirty: true,
+                    isUntitled: true,
+                    uri: { fsPath: "" },
+                    save: async () => assert.fail("untitled buffers must be skipped")
+                },
+                {
+                    isDirty: true,
+                    isUntitled: false,
+                    uri: { fsPath: path.join(otherRoot, "other.c") },
+                    save: async () => assert.fail("other workspace docs must not be saved")
+                }
+            ];
+            const { AgentOperations } = require("../src/services/agentOperations");
+            const host = {
+                _configurationStore: { snapshot: () => ({ elf: path.join(wsRoot, "build", "app.elf") }), revision: 2 },
+                _elfService: { cache: { elf: { sha256: "d".repeat(64) } } },
+                _elfView: {
+                    refreshBindings: async () => {
+                        elfRefreshed++;
+                    }
+                }
+            };
+            const ops = new AgentOperations(host, { vscode });
+            const result = await ops.syncWorkspace({ saveDocuments: true, refreshElf: true });
+            assert.deepStrictEqual(saved, ["main.c"]);
+            assert.strictEqual(result.saved, true);
+            assert.strictEqual(result.savedDocuments, 1);
+            assert.strictEqual(result.skippedUntitled, 1);
+            assert.strictEqual(result.refreshed, true);
+            assert.strictEqual(result.elfSha256, "d".repeat(64));
+            assert.strictEqual(elfRefreshed, 1);
+            await assert.rejects(ops.syncWorkspace({ saveDocuments: false, refreshElf: false }), {
+                code: "INVALID_PARAMS"
+            });
+            vscode.workspace.isTrusted = false;
+            await assert.rejects(ops.syncWorkspace({ saveDocuments: true }), { code: "WORKSPACE_UNTRUSTED" });
+        }
+    );
+
     await scenario("CLI fallback only builds in the most specific workspace containing the ELF", async () => {
         const parent = path.resolve("projects");
         const selected = path.join(parent, "device");
@@ -238,10 +296,45 @@ function createVscodeStub({
                 spawn: okSpawn.spawnFn
             }
         });
-        assert.deepStrictEqual(result, { tool: "cmake-cli", buildDir, code: 0 });
+        assert.deepStrictEqual(result, {
+            tool: "cmake-cli",
+            stage: "build",
+            buildDir,
+            exitCode: 0,
+            code: 0,
+            diagnosticTail: "built"
+        });
         assert.deepStrictEqual(okSpawn.calls, [
             { command: "cmake", args: ["--build", buildDir], options: { cwd: buildDir, shell: false } }
         ]);
+
+        // Failure carries stage, exitCode, buildDir and sanitized diagnosticTail (stripping Bearer tokens).
+        const failSpawn = createFakeSpawn({
+            exitCode: 2,
+            stderr: `\x1b[31merror: TOKEN="TEST_VALUE" API_KEY='DEMO VALUE' token=secret123 Bearer abc.def ${path.join(wsRoot, "main.c")}:10: undeclared\x1b[0m\n`
+        });
+        await assert.rejects(
+            () =>
+                runPreFlashBuild({
+                    host: {},
+                    vscode,
+                    elfPath: path.join(buildDir, "app.elf"),
+                    deps: {
+                        existsSync: (p) => p === path.join(buildDir, "CMakeCache.txt"),
+                        spawn: failSpawn.spawnFn
+                    }
+                }),
+            (error) => {
+                assert.strictEqual(error.code, "flash.buildFailed");
+                assert.strictEqual(error.details.stage, "build");
+                assert.strictEqual(error.details.exitCode, 2);
+                assert.strictEqual(error.details.buildDir, buildDir);
+                assert.ok(error.details.diagnosticTail.includes("main.c:10: undeclared"));
+                assert.doesNotMatch(error.details.diagnosticTail, /TEST_VALUE|DEMO|VALUE|secret123/);
+                assert.ok(!error.details.diagnosticTail.includes("abc.def"));
+                return true;
+            }
+        );
 
         const enoent = createFakeSpawn({ error: Object.assign(new Error("spawn cmake ENOENT"), { code: "ENOENT" }) });
         await assert.rejects(
@@ -268,6 +361,90 @@ function createVscodeStub({
                 }),
             { i18nKey: "flash.buildDirNotFound" }
         );
+    });
+
+    await scenario("runPreFlashBuild saves only dirty documents inside the authorized workspace", async () => {
+        const wsRoot = path.resolve("/ws-a");
+        const otherRoot = path.resolve("/ws-b");
+        const saved = [];
+        const textDocuments = [
+            {
+                isDirty: true,
+                isUntitled: false,
+                uri: { fsPath: path.join(wsRoot, "src", "main.c") },
+                save: async () => {
+                    saved.push("ws-a/main.c");
+                    return true;
+                }
+            },
+            {
+                isDirty: true,
+                isUntitled: false,
+                uri: { fsPath: path.join(otherRoot, "other.c") },
+                save: async () => {
+                    saved.push("ws-b/other.c");
+                    return true;
+                }
+            }
+        ];
+        const { vscode } = createVscodeStub({ workspaceFolders: [{ uri: { fsPath: wsRoot } }] });
+        vscode.workspace.textDocuments = textDocuments;
+        vscode.workspace.saveAll = async () => assert.fail("must not call global saveAll when textDocuments exist");
+        const buildDir = path.join(wsRoot, "build");
+        const okSpawn = createFakeSpawn({ exitCode: 0, stdout: "ok\n" });
+        await runPreFlashBuild({
+            host: {},
+            vscode,
+            elfPath: path.join(buildDir, "app.elf"),
+            deps: { existsSync: (p) => p === path.join(buildDir, "CMakeCache.txt"), spawn: okSpawn.spawnFn }
+        });
+        assert.deepStrictEqual(saved, ["ws-a/main.c"], "must not save dirty documents from other workspaces");
+
+        // Untitled dirty document aborts with flash.saveFailed.
+        textDocuments.push({ isDirty: true, isUntitled: true, save: async () => true });
+        await assert.rejects(
+            () =>
+                runPreFlashBuild({
+                    host: {},
+                    vscode,
+                    elfPath: path.join(buildDir, "app.elf"),
+                    deps: { existsSync: (p) => p === path.join(buildDir, "CMakeCache.txt"), spawn: okSpawn.spawnFn }
+                }),
+            { code: "flash.saveFailed" }
+        );
+    });
+
+    await scenario("save and build the ELF's innermost workspace, aborting on save failure", async () => {
+        const roots = ["/other", "/firmware", "/firmware/board"].map((p) => path.resolve(p));
+        const { vscode, events } = createVscodeStub({
+            workspaceFolders: roots.map((fsPath) => ({ uri: { fsPath } })),
+            cmakeTools: { isActive: true }
+        });
+        const saved = [];
+        let ok = true;
+        vscode.workspace.textDocuments = roots.map((root) => ({
+            uri: { fsPath: path.join(root, "main.c") },
+            isDirty: true,
+            save: async () => {
+                saved.push(root);
+                return ok;
+            }
+        }));
+        const buildDir = path.join(roots[2], "build");
+        const child = createFakeSpawn();
+        const run = () =>
+            runPreFlashBuild({
+                host: {},
+                vscode,
+                elfPath: path.join(buildDir, "app.elf"),
+                deps: { existsSync: (file) => file === path.join(buildDir, "CMakeCache.txt"), spawn: child.spawnFn }
+            });
+        assert.strictEqual((await run()).buildDir, buildDir);
+        assert.deepStrictEqual(saved, [roots[2]]);
+        assert.ok(!events.some(([kind]) => kind === "cmd"), "an unscoped command can build another active project");
+        ok = false;
+        await assert.rejects(run(), { code: "flash.saveFailed" });
+        assert.strictEqual(child.calls.length, 1);
     });
 
     await scenario("runDownload runs CMake build before interrupting RTT/sampling and guards concurrency", async () => {

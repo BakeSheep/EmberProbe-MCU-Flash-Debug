@@ -262,8 +262,11 @@ class DebugVariables {
             handle.frame = frame;
         }
         const nodes = [];
-        for (const local of handle.locals.slice(range.from, range.from + range.size)) {
-            let node = handle.roots.get(local.name);
+        const slice = handle.locals.slice(range.from, range.from + range.size);
+        for (let idx = 0; idx < slice.length; idx++) {
+            const local = slice[idx];
+            const slotKey = `${range.from + idx}:${local.name}`;
+            let node = handle.roots.get(slotKey);
             if (!node) {
                 let item;
                 try {
@@ -287,13 +290,13 @@ class DebugVariables {
                 }
                 this.check(generation);
                 node = this.root(item, frame);
-                handle.roots.set(local.name, node);
+                handle.roots.set(slotKey, node);
             }
             nodes.push(node);
             await this.stl.prepare(node, context);
             await this.metadata(node, context);
         }
-        return { nodes, more: range.from + nodes.length < handle.locals.length };
+        return { nodes, more: range.from + nodes.length < handle.locals.length, total: handle.locals.length };
     }
     async children(node, from, size, generation, context = this.stl.context(node.frame)) {
         await this.stl.prepare(node, context);
@@ -343,7 +346,7 @@ class DebugVariables {
         this.check(generation);
         node.rangeSet = true;
         const total = yes(node.item.dynamic) ? null : Number(node.item.numchild);
-        const more = yes(result.has_more) || (total !== null && from + items.length < total);
+        const more = yes(result.has_more) || (total !== null && from * factor + items.length < total);
         if (!items.length && more) throw new Error("GDB variable iterator made no progress");
         const nodes = items.map((item, index) => {
             // Const applies to the pointer/reference itself, not to its referent. Map keys
@@ -356,7 +359,7 @@ class DebugVariables {
             return child;
         });
         for (const child of nodes) await this.stl.prepare(child, context);
-        return { nodes, more, map };
+        return { nodes, more, map, ...(total !== null ? { total: Math.floor(total / factor) } : {}) };
     }
     async variables(args) {
         const handle = this.session.reference(args.variablesReference, null);
@@ -423,22 +426,36 @@ class DebugVariables {
                 variables.push(variable);
             }
         }
-        if (range.implicit && result.more) {
-            const next = range.from + (result.map ? result.nodes.length / 2 : result.nodes.length);
-            const page = this.syntheticHandle(`page:${parent.ref}:${next}:${filter || ""}`, {
+        const pageCount = result.map ? result.nodes.length / 2 : result.nodes.length;
+        const hasMore = Boolean(result.more);
+        const nextStart = hasMore ? range.from + pageCount : undefined;
+        const total =
+            typeof result.total === "number" && Number.isFinite(result.total)
+                ? result.total
+                : parent.stl && Number.isFinite(parent.stl.count)
+                  ? parent.stl.count
+                  : undefined;
+        if (range.implicit && hasMore) {
+            const page = this.syntheticHandle(`page:${parent.ref}:${nextStart}:${filter || ""}`, {
                 kind: "page",
                 parent,
-                start: next,
+                start: nextStart,
                 filter
             });
             variables.push({
                 name: "More…",
-                value: `from ${next}`,
+                value: `from ${nextStart}`,
                 variablesReference: page.ref,
                 presentationHint: { kind: "virtual", attributes: ["readOnly"] }
             });
         }
-        return { variables };
+        return {
+            variables,
+            start: range.from,
+            hasMore,
+            ...(total !== undefined ? { total } : {}),
+            ...(nextStart !== undefined ? { nextStart } : {})
+        };
     }
     async setVariable(args) {
         const handle = this.session.reference(args.variablesReference, null);
@@ -539,21 +556,28 @@ class DebugVariables {
                 variablesReference: 0
             };
         });
-        if (range.implicit && range.from + names.length < handle.registerNames.length) {
-            const next = range.from + names.length;
-            const page = this.syntheticHandle(`registers:${handle.ref}:${next}`, {
+        const hasMore = range.from + names.length < handle.registerNames.length;
+        const nextStart = hasMore ? range.from + names.length : undefined;
+        if (range.implicit && hasMore) {
+            const page = this.syntheticHandle(`registers:${handle.ref}:${nextStart}`, {
                 kind: "page",
                 parent: handle,
-                start: next
+                start: nextStart
             });
             variables.push({
                 name: "More…",
-                value: `from ${next}`,
+                value: `from ${nextStart}`,
                 variablesReference: page.ref,
                 presentationHint: { kind: "virtual", attributes: ["readOnly"] }
             });
         }
-        return { variables };
+        return {
+            variables,
+            start: range.from,
+            total: handle.registerNames.length,
+            hasMore,
+            ...(nextStart !== undefined ? { nextStart } : {})
+        };
     }
     async setRegister(handle, args) {
         const number = handle.registers?.get(args.name);

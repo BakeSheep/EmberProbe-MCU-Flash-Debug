@@ -1,7 +1,13 @@
 "use strict";
+const { requireAgentAccess } = require("./services/agentAuthorizationPolicy");
 const crypto = require("crypto");
 const { ConfirmationStore } = require("./confirmationStore");
-const { resolvedConnectionIdentity, assertWriteIdentity, canRememberWrite } = require("./hardware/probeConnection");
+const {
+    resolvedConnectionIdentity,
+    assertWriteIdentity,
+    canRememberWrite,
+    canExecuteOnVerifiedConnection
+} = require("./hardware/probeConnection");
 const { normalizeTargetSelection } = require("./hardware/openocdLaunch");
 const { normalizeConnectionIdentity, hasConnectionTarget } = require("./backends/contract");
 const { normalizeTargetIdentity } = require("./chip/targetIdentity");
@@ -129,8 +135,9 @@ function authorizationError(message, code, details) {
 
 class WriteAuthorization {
     constructor(storage, options = {}) {
+        const { attachAuthorizationPolicy } = require("./services/agentAuthorizationPolicy");
         this.storage = storage;
-        this.fullAccess = options.fullAccess || (() => false);
+        this.policy = attachAuthorizationPolicy(this, options);
         this.storageKey = options.storageKey || DEFAULT_STORAGE_KEY;
         this.ttlMs = options.ttlMs || DEFAULT_TTL_MS;
         this.trustTtlMs = options.trustTtlMs || DEFAULT_TRUST_TTL_MS;
@@ -189,8 +196,9 @@ class WriteAuthorization {
                 expiresAt,
                 scope: "workspace",
                 question: !canRememberWrite(identity.connection)
-                    ? "This probe has no reliable serial number. Allow this one-time MCU memory write?"
-                    : "Allow this MCU memory write? Choose once, or allow future writes for this ELF and connection in this workspace for 24 hours. Changing the ELF or connection requires confirmation again.",
+                    ? `This probe has no reliable serial number. Allow this one-time MCU memory write?${plan.haltRequired ? " (Target will briefly halt during non-32-bit/unaligned write.)" : ""}`
+                    : `Allow this MCU memory write?${plan.haltRequired ? " (Target will briefly halt during non-32-bit/unaligned write.)" : ""} Choose once, or allow future writes for this ELF and connection in this workspace for 24 hours. Changing the ELF or connection requires confirmation again.`,
+                ...(plan.haltRequired ? { haltRequired: true } : {}),
                 choices: canRememberWrite(identity.connection) ? ["once", "workspace"] : ["once"],
                 elf: identity.elf,
                 connection: identity.connection,
@@ -205,7 +213,9 @@ class WriteAuthorization {
     }
 
     authorize(plan, options = {}) {
-        const canRemember = canRememberWrite(writeConnectionIdentity(plan?.connection));
+        const identity = writeConnectionIdentity(plan?.connection);
+        const canRemember = canRememberWrite(identity);
+        const canExecute = canExecuteOnVerifiedConnection(identity);
         if (options.remember && !canRemember)
             throw authorizationError(
                 "This probe supports one-time write permission only",
@@ -216,16 +226,16 @@ class WriteAuthorization {
                 "A connection identity is required before confirming a write",
                 "WRITE_CONNECTION_REQUIRED"
             );
-        if (
-            !options.confirmationId &&
-            !options.remember &&
-            options.allowTrusted !== false &&
-            this.fullAccess() &&
-            canRemember
-        )
-            return { authorized: true, mode: "full", remember: false };
-        if (options.allowTrusted !== false && this.isTrusted(plan))
-            return { authorized: true, mode: "workspace", remember: false };
+        if (options.confirmationId || options.remember || options.allowTrusted === false)
+            requireAgentAccess(this.policy);
+        else {
+            const verdict = requireAgentAccess(this.policy, {
+                requiresConnection: true,
+                verifiedConnection: canExecute,
+                hasRememberedGrant: this.isTrusted(plan)
+            });
+            if (verdict.decision === "allow") return { authorized: true, mode: verdict.mode, remember: false };
+        }
         const confirmationId = String(options.confirmationId || "").trim();
         if (!confirmationId) {
             if (options.remember)

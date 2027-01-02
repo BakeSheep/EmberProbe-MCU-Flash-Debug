@@ -318,10 +318,31 @@ const { isNonHaltingWordWrite } = require("../src/writeAccess");
         assert.deepStrictEqual(await session.writeAndVerify([]), { before: [], after: [], halted: false });
     });
 
-    await scenario("Reject overflowing float writes", async () => {
-        const { encodeValue } = require("../src/elfSymbols");
-        throwsCode(() => encodeValue("1e39", "f32"), "INVALID_WRITE_VALUE");
-    });
+    await scenario(
+        "Encode/decode special floats (-0.0, f32 NaN/Inf, f64 overflow), hex u64, and partial write details",
+        async () => {
+            const { encodeValue, decodeValueText } = require("../src/elfSymbols");
+            const { stringifyJson } = require("../src/agentBridge");
+            const { buildAlignedWordRuns } = require("../src/hardware/cmsisDapSwd");
+
+            throwsCode(() => encodeValue("1e39", "f32"), "INVALID_WRITE_VALUE");
+            throwsCode(() => encodeValue("1e309", "f64"), "INVALID_WRITE_VALUE");
+
+            const negZero32 = encodeValue(-0, "f32");
+            assert.strictEqual(decodeValueText(negZero32, "f32"), "-0");
+            const negZero64 = encodeValue("-0.0", "f64");
+            assert.strictEqual(decodeValueText(negZero64, "f64"), "-0");
+            assert.strictEqual(decodeValueText(encodeValue("NaN", "f32"), "f32"), "NaN");
+            assert.strictEqual(decodeValueText(encodeValue("-infinity", "f32"), "f32"), "-Infinity");
+            assert.strictEqual(decodeValueText(encodeValue("infinity", "f64"), "f64"), "Infinity");
+            assert.strictEqual(decodeValueText(encodeValue("0x1000000000000001", "u64"), "u64"), "1152921504606846977");
+            assert.strictEqual(decodeValueText(encodeValue("-0x10", "i64"), "i64"), "-16");
+            assert.strictEqual(stringifyJson({ value: -0 }), '{"value":"-0"}');
+
+            const runs = buildAlignedWordRuns([{ address: 0xfffffffc, size: 4 }], 16);
+            assert.deepStrictEqual(runs, [{ addr: 0xfffffffc, words: 1 }]);
+        }
+    );
 
     console.log("Variable write tests passed");
 })().catch((error) => {

@@ -26,7 +26,7 @@ const RTT_PANEL_ROUTES = {
         const valid =
             validChannel(channel) &&
             typeof text === "string" &&
-            !/[\x00-\x1f\x7f]/.test(text) &&
+            !/[\x00-\x1f\x7f-\x9f]/.test(text) &&
             Buffer.byteLength(text, "utf8") <= MAX_INPUT_BYTES;
         const result = valid
             ? await host._rttTerminals.sendInput(channel, text, { resume: message.resume === true })

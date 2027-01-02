@@ -59,7 +59,7 @@ async function startBackend(bundle, options = {}) {
         })
     );
     child.once("error", () => {
-        exited = true;
+        if (!child.pid) exited = true;
     });
     const port = await new Promise((resolve, reject) => {
         let done = false;
@@ -76,7 +76,11 @@ async function startBackend(bundle, options = {}) {
         child.stdout?.on("data", (chunk) => {
             record(chunk);
             const match = /BACKEND_PORT\s*(\d{1,5})/.exec(log);
-            if (match) settle(resolve, Number(match[1]));
+            if (!match) return;
+            const number = Number(match[1]);
+            if (number < 1 || number > 65535)
+                settle(reject, failure("CUBEMX2_BACKEND_FAILED", "CubeMX2 backend reported an invalid port"));
+            else settle(resolve, number);
         });
         child.stderr?.on("data", record);
         child.once("error", (error) =>
@@ -96,15 +100,22 @@ async function startBackend(bundle, options = {}) {
             { once: true }
         );
     }).catch(async (error) => {
-        await killTree(child.pid, platform, options).catch(() => {});
+        if (!exited) {
+            await killTree(child.pid, platform, options).catch(() => {});
+            await waitForExitOrTimeout(exit, STOP_WAIT_MS, options.clock);
+        }
         if (options.logPath) await fs.appendFile(options.logPath, `[backend]\n${log}\n`).catch(() => {});
+        if (!exited) {
+            options.onExitUnconfirmed?.(exit);
+            throw failure("CUBEMX2_EXIT_UNCONFIRMED", "CubeMX2 backend exit unconfirmed", { reason: error.message });
+        }
         throw error;
     });
-    if (port < 1 || port > 65535) throw failure("CUBEMX2_BACKEND_FAILED", "CubeMX2 backend reported an invalid port");
 
     const session = {
         port,
         pid: child.pid,
+        exit,
         run: (argv, runOptions = {}) =>
             (options.runCli || runCli)(bundle, argv, { env, logPath: options.logPath, ...runOptions, port }),
         // Stop the backend; resolves true once the process has exited.
@@ -165,4 +176,14 @@ async function removeWorkingArea(reportedPath, id) {
     return true;
 }
 
-module.exports = { startBackend, removeWorkingArea, killTree };
+async function closeBackend(backend, retain) {
+    try {
+        if (await backend.close()) return true;
+    } catch {
+        // A failed shutdown does not prove that the backend stopped.
+    }
+    retain(backend.exit ?? new Promise(() => {}));
+    return false;
+}
+
+module.exports = { startBackend, closeBackend, removeWorkingArea, killTree };

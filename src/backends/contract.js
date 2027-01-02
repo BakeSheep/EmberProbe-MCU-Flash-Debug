@@ -69,7 +69,7 @@ const DEFAULT_SESSION_POLICY = Object.freeze({
     degradedI18nKey: null,
     requiresAlignedWordWrite: false,
     usesDescriptorRead: false,
-    retryableWriteVerifyFailure: true,
+    retryableWriteVerifyFailure: false,
     tracksTargetEpoch: false,
     mapWriteErrorResultNames: false
 });

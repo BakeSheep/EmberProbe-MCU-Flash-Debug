@@ -773,17 +773,29 @@
         }
         if (!top.length) return [];
         const globalMax = top[0].raw;
+        const rawNoiseFloor = Number.isFinite(opts?.noiseFloor) && opts.noiseFloor > 0 ? opts.noiseFloor : 0;
+        const noiseFloor = isPower ? rawNoiseFloor * rawNoiseFloor : rawNoiseFloor;
+        if (noiseFloor > 0 && globalMax <= noiseFloor) return [];
         const relFloor = isPower ? globalMax * 1e-12 : globalMax * 1e-6;
         const promRatio = isPower ? 4 : 2;
         const dcMag = magnitudes[0];
         const checkDc = !!win && dcMag > 0 && !(win === "rect" && zeroPadRatio === 1);
         const dcRef = isPower ? 4 * dcMag : 2 * dcMag;
+        const winWeights = win ? offsetWeights[win] : null;
         const accepted = [];
         for (let i = 0; i < top.length; i++) {
             const cand = top[i];
             if (win && cand.raw < relFloor) break;
             if (checkDc) {
-                if (cand.bin < minSep) {
+                if (zeroPadRatio === 1 && winWeights) {
+                    if (cand.bin < winWeights.length) {
+                        const leak = (2 * dcMag * Math.abs(winWeights[cand.bin])) / winWeights[0];
+                        const thresh = isPower ? leak * leak * 1.1025 : leak * 1.05;
+                        if (cand.raw <= thresh) continue;
+                    } else if (cand.raw <= (isPower ? dcMag * dcMag * 1e-24 : dcMag * 1e-12)) {
+                        continue;
+                    }
+                } else if (cand.bin < minSep) {
                     if (cand.raw <= dcRef * (isPower ? 1.1025 : 1.05)) continue;
                 } else {
                     const dcEnv = sidelobeEnvelope(win, cand.bin / zeroPadRatio);

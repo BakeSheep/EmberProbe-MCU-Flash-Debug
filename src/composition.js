@@ -196,8 +196,12 @@ function createProbeServices(host, context, vscode) {
         nativeBackend: () => host._backendRouter?.activeBackend?.()?.facets?.chipInfo?.usesNativeReadFlow === true,
         nativeSettings: () => JSON.stringify(host._samplingConfiguration.chipChoiceSettings()),
         nativeSessionCurrent: (session) => host._nativeSamplingService.isCurrent(session.options),
-        nativeSession: () =>
-            [host.debugLaunch.managedServer, host._sampling.session, host._rtt?.currentNativeSession()].find(
+        nativeSession: () => {
+            const samplingSession =
+                host._sampling.closing || host._sampling.exitUnconfirmed || host._sampling.starting
+                    ? null
+                    : host._sampling.session;
+            return [host.debugLaunch.managedServer, samplingSession, host._rtt?.currentNativeSession()].find(
                 (session) => {
                     const id = session?.options?.backendId || session?.backendId || session?.options?.samplingBackend;
                     return (
@@ -205,7 +209,8 @@ function createProbeServices(host, context, vscode) {
                         !session.stopped
                     );
                 }
-            ),
+            );
+        },
         nativeRead: (cwd) => host._nativeSamplingService.readChip(cwd),
         coordinator: probeCoordinator,
         t: (key, params) => host._t(key, params),
@@ -218,7 +223,14 @@ function createProbeServices(host, context, vscode) {
         commandContext: () => host._commandContext(),
         onPost: (message) => host._webviewView?.webview.postMessage(message),
         onDiagnostics: (diag, info) => host._writeChipDiagnostics(diag, info),
-        isDebugActive: () => !!host.debugLaunch.liveSession(),
+        isDebugActive: () =>
+            Boolean(
+                host._debugBridge?.hasAnySession ||
+                host.debugLaunch.starting ||
+                host.debugLaunch.liveSession() ||
+                host.debugLaunch.managedServer ||
+                probeCoordinator.isActive("debugServer")
+            ),
         yieldRtt: (operation) => host._rtt?.yieldOwnSession(operation),
         getBackendRouter: () => host._backendRouter
     });
@@ -350,7 +362,7 @@ function createSamplingServices(host, context, vscode) {
 }
 
 // Workspace configuration, CubeMX, ELF, SVD, and OpenOCD status.
-function createWorkspaceServices(host, context, vscode, fullAccess) {
+function createWorkspaceServices(host, context, vscode, fullAccess, agentAuthorizationPolicy) {
     const configurationStore = new ConfigurationStore({
         vscode,
         context,
@@ -358,12 +370,45 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
         cleanPath: validation.cleanWindowsPath,
         isSafeCfg: openocdRunner.isSafeCfg,
         t: (key) => host._t(key),
+        fullAccess,
         getBackendRouter: () => host._backendRouter,
         getBackendRegistry: () => host._backendRegistry,
-        beforeChange: (values) => host._assertConnectionEditable(values),
-        onChanged: async () => {
-            host.connectionConfigurationChanged();
-            await host._elfView.refreshBindings();
+        getMaxFrequencyHz: () => host._sampling?._samplingLimits?.().maxFrequencyHz,
+        beforeChange: (values) => {
+            if (values.reset && require("./services/preFlashBuild").isBuildRunning(host))
+                throw Object.assign(new Error("A build is already running"), { code: "PROBE_CONFIGURATION_BUSY" });
+            host._assertConnectionEditable(values);
+        },
+        onChanged: async (changes) => {
+            if (changes?.reset || Object.hasOwn(changes || {}, "iocPath")) await host._agentService?.refreshDiscovery();
+            const connectionKeys = new Set([
+                "debugger",
+                "mcu",
+                "openocdPath",
+                "transport",
+                "probeSerial",
+                "adapterSpeedKhz",
+                "cmsisDapQuirk",
+                "dapPowerDownOnExit",
+                "openocdFlashPreset",
+                "xrdap.spec",
+                ...(host._backendRegistry?.allSettingKeys?.() || [])
+            ]);
+            connectionKeys.delete("samplingAdapterSpeedKhz");
+            const changedKeys = changes ? Object.keys(changes) : [];
+            const samplingSpeedChanged = changedKeys.includes("samplingAdapterSpeedKhz");
+            const connectionChanged =
+                !changes || changes.reset === true || changedKeys.some((key) => connectionKeys.has(key));
+            if (connectionChanged || samplingSpeedChanged) {
+                host.connectionConfigurationChanged(samplingSpeedChanged, !connectionChanged);
+            }
+            try {
+                await host._elfView.refreshBindings();
+            } catch (error) {
+                const elfChanged = !changes || Object.hasOwn(changes, "elf");
+                const missingElf = error?.code === "ENOENT" || error?.code === "ELF_READ_FAILED";
+                if (elfChanged || !missingElf) throw error;
+            }
             host.updateView();
             for (const entry of host._livePanels.values()) host._syncGraphTarget(entry);
         }
@@ -383,11 +428,15 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
     const cubemxConfiguration = new CubeMxConfiguration({
         vscode,
         context,
-        changed: () => host.updateView(),
+        changed: () => {
+            host._agentService?.refreshDiscovery().catch(console.error);
+            return host.updateView();
+        },
         t: (key) => host._t(key)
     });
     const cubemxService = new CubeMxService({
         fullAccess,
+        policy: agentAuthorizationPolicy,
         storage: context.workspaceState,
         storageDir: context.globalStorageUri?.fsPath,
         config: () => host._configurationStore.snapshot(),
@@ -431,6 +480,7 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
         context,
         cacheKeys: CACHE_KEYS,
         t: (key, params) => host._t(key, params),
+        fullAccess,
         getChipInfo: () => host._chipInfoService.info,
         notify: (notice) =>
             host._notices.notify(
@@ -494,6 +544,7 @@ function createAgentServices(host, context, vscode, { probeCoordinator, flashAut
         isTrusted: () => vscode.workspace.isTrusted,
         workspaceProvider: () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
         workspaceFoldersProvider: () => (vscode.workspace.workspaceFolders || []).map((folder) => folder.uri.fsPath),
+        hasCubeMxProvider: () => Boolean(host._configurationStore?.snapshot?.()?.iocPath),
         registry: bridgeRegistry,
         onAudit: (entry) => host._auditAgentCall(entry),
         handlers: createAgentRoutes(host)
@@ -531,12 +582,25 @@ function createServices(host, context, { vscode }) {
         channelEnabled: () => host._agentAccessDecision().enabled,
         enableChannel: () => host.setAgentAccess("enabled")
     });
-    const fullAccess = agentPermissions.isAllowed;
+    const { AgentAuthorizationPolicy } = require("./services/agentAuthorizationPolicy");
+    const agentAuthorizationPolicy = new AgentAuthorizationPolicy({
+        isTrusted: () => !!vscode.workspace.isTrusted && !!vscode.workspace.workspaceFolders?.length,
+        isAgentEnabled: () => host._agentAccessDecision().enabled,
+        isFullAccess: agentPermissions.isAllowed
+    });
+    const fullAccess = () => agentAuthorizationPolicy.isFullAccess();
     const probe = createProbeServices(host, context, vscode);
     const sampling = createSamplingServices(host, context, vscode);
     const { debugBridge } = sampling;
-    const peripheralWriteAuthorization = new PeripheralWriteAuthorization({ fullAccess });
-    const flashAuthorization = new FlashAuthorization({ storage: context.workspaceState, fullAccess });
+    const peripheralWriteAuthorization = new PeripheralWriteAuthorization({
+        fullAccess,
+        policy: agentAuthorizationPolicy
+    });
+    const flashAuthorization = new FlashAuthorization({
+        storage: context.workspaceState,
+        fullAccess,
+        policy: agentAuthorizationPolicy
+    });
     const peripheralAccessService = new PeripheralAccessService({
         debugBridge,
         samplingSession: () =>
@@ -629,8 +693,14 @@ function createServices(host, context, { vscode }) {
         getConfig: () => host._configurationStore.snapshot(),
         forgetFirmware: () => firmwareRecord.forget()
     });
-    const writeAuthorization = new WriteAuthorization(context.workspaceState, { fullAccess });
-    const rttInputAuthorization = new RttInputAuthorization(context.workspaceState, { fullAccess });
+    const writeAuthorization = new WriteAuthorization(context.workspaceState, {
+        fullAccess,
+        policy: agentAuthorizationPolicy
+    });
+    const rttInputAuthorization = new RttInputAuthorization(context.workspaceState, {
+        fullAccess,
+        policy: agentAuthorizationPolicy
+    });
     const backendRegistry = createDefaultBackendRegistry(host, { vscode });
     const backendRouter = new BackendRouter({
         registry: backendRegistry,
@@ -661,7 +731,7 @@ function createServices(host, context, { vscode }) {
             inventory: () => host._connectedProbes.scan(),
             getBackendGeneration: () => host._samplingConfiguration.currentGeneration()
         }),
-        ...createWorkspaceServices(host, context, vscode, fullAccess),
+        ...createWorkspaceServices(host, context, vscode, fullAccess, agentAuthorizationPolicy),
         ...createAgentServices(host, context, vscode, {
             probeCoordinator: probe.probeCoordinator,
             flashAuthorization,
@@ -676,6 +746,7 @@ function createServices(host, context, { vscode }) {
                 host._samplingConfiguration?.status().capabilities?.rtos?.state === "unsupported"
         }),
         agentPermissions,
+        agentAuthorizationPolicy,
         writeAuthorization,
         rttInputAuthorization,
         peripheralWriteAuthorization,

@@ -8,7 +8,7 @@ const { hash, snapshot, assertOutsideLinks, fileDiff, materialize } = require(".
 const { atomicWriteJson } = require("./cubemxOperations");
 const project2 = require("./cubemx2Project");
 const { operationList } = require("./cubemx2Commands");
-const { startBackend, removeWorkingArea } = require("./cubemx2Backend");
+const { startBackend, closeBackend, removeWorkingArea } = require("./cubemx2Backend");
 
 const GENERATION_TIMEOUT_MS = 600000;
 const COMMAND_TIMEOUT_MS = 120000;
@@ -79,6 +79,8 @@ class CubeMx2Generator {
         const { workspace, root, ioc, tool, generator, content, parsed, summary } = await this.project();
         const base = { workspace, root, ioc, tool, generator };
         const prefix = params.prefix === undefined ? undefined : String(params.prefix);
+        if (params.mode === "keys" && !prefix && !params.full)
+            return { ...base, summary, internalFiles: [...parsed.files.keys()], full: false };
         const files =
             prefix === undefined
                 ? undefined
@@ -99,12 +101,8 @@ class CubeMx2Generator {
         return content;
     }
 
-    async plan(params = {}) {
-        rejectContent(params);
-        const project = await this.project();
-        const content = params.candidateHash
-            ? await this._candidate(project.root, params.candidateHash)
-            : project.content;
+    async _validatedCandidate(project, candidateHash) {
+        const content = await this._candidate(project.root, candidateHash);
         const candidate = project2.parseIoc2(content);
         const after = project2.summarize(candidate, project.ioc);
         for (const key of ["chip", "cubemx2Version", "projectName"])
@@ -118,6 +116,15 @@ class CubeMx2Generator {
                 );
         if (candidate.description.workingAreaId !== project.parsed.description.workingAreaId)
             throw failure("CUBEMX_PROJECT_CHANGED", "Candidate belongs to another project; prepare again");
+        return { content, candidate };
+    }
+
+    async plan(params = {}) {
+        rejectContent(params);
+        const project = await this.project();
+        const { content, candidate } = params.candidateHash
+            ? await this._validatedCandidate(project, params.candidateHash)
+            : { content: project.content, candidate: project.parsed };
         if (project.summary.outputPath) {
             const output = path.resolve(project.root, project.summary.outputPath);
             const real = await fs.realpath(output).catch(() => output);
@@ -165,11 +172,16 @@ class CubeMx2Generator {
      */
     async _withBackend(bundle, stage, logPath, signal, fn) {
         const areas = [];
+        const cleanupAreas = async () => {
+            for (const [reported, id] of areas) await removeWorkingArea(reported, id).catch(() => false);
+        };
+        const retain = (exit) => this.service.stageExits.set(stage, exit.then(cleanupAreas));
         const backend = await (this.options.startBackend || startBackend)(bundle, {
             userDataDir: path.join(stage, "backend-user-data"),
             logPath,
             signal,
-            platform: this.service.options.platform
+            platform: this.service.options.platform,
+            onExitUnconfirmed: retain
         });
         const open = async (staged) => {
             const projects = await backend.run(["project", "get-sw-project-list"], {
@@ -186,10 +198,9 @@ class CubeMx2Generator {
         try {
             result = await fn(backend, open);
         } finally {
-            exitConfirmed = await backend.close().catch(() => false);
+            exitConfirmed = await closeBackend(backend, retain);
             // A backend that may still run keeps its working areas; they are removed only after a confirmed exit.
-            if (exitConfirmed)
-                for (const [reported, id] of areas) await removeWorkingArea(reported, id).catch(() => false);
+            if (exitConfirmed) await cleanupAreas();
         }
         return { result, exitConfirmed };
     }
@@ -197,21 +208,27 @@ class CubeMx2Generator {
     async prepare(params = {}) {
         rejectContent(params);
         let candidateHash = params.candidateHash;
+        let parentCandidateHash;
         let operationResults;
         let clockStatus;
         if (params.operations !== undefined) {
-            if (params.candidateHash !== undefined)
-                throw failure("INVALID_ARGUMENT", "Provide operations or candidateHash, not both");
             const operations = operationList(params.operations, { mutating: true });
             const project = await this.project();
-            const prepared = await this._exclusive(() => this._applyOperations(project, operations));
+            let baseContent = project.content;
+            if (params.candidateHash !== undefined) {
+                parentCandidateHash = params.candidateHash;
+                ({ content: baseContent } = await this._validatedCandidate(project, parentCandidateHash));
+            }
+            const prepared = await this._exclusive(() =>
+                this._applyOperations(project, operations, baseContent, parentCandidateHash)
+            );
             candidateHash = hash(prepared.content);
             operationResults = prepared.results;
             clockStatus = prepared.clockStatus;
             const directory = path.join(this.service.store.projectDir(project.root), "candidates");
             await fs.mkdir(directory, { recursive: true });
             await fs.writeFile(path.join(directory, candidateHash + ".ioc2"), prepared.content);
-            await this._pruneCandidates(directory);
+            await this.service._pruneCandidates(directory);
         }
         const plan = await this.plan(candidateHash ? { candidateHash } : {});
         const request = this.service.authorization.request(plan);
@@ -235,6 +252,7 @@ class CubeMx2Generator {
             output: plan.root,
             tool: plan.tool,
             ...(candidateHash ? { candidateHash } : {}),
+            ...(parentCandidateHash ? { parentCandidateHash } : {}),
             ...(operationResults ? { operationResults } : {}),
             ...(clockStatus !== undefined ? { clockStatus } : {}),
             verification
@@ -269,27 +287,13 @@ class CubeMx2Generator {
         };
     }
 
-    async _pruneCandidates(directory) {
-        const entries = await fs.readdir(directory).catch(() => []);
-        if (entries.length <= 20) return;
-        const stats = await Promise.all(
-            entries.map(async (name) => ({
-                name,
-                time: (await fs.stat(path.join(directory, name)).catch(() => null))?.mtimeMs || 0
-            }))
-        );
-        stats.sort((a, b) => b.time - a.time);
-        for (const entry of stats.slice(20))
-            await fs.rm(path.join(directory, entry.name), { force: true }).catch(() => {});
-    }
-
-    async _applyOperations(project, operations) {
+    async _applyOperations(project, operations, baseContent = project.content, parentCandidateHash) {
         const stage = await this.service._createStage("prep2");
         try {
             const staged = await this._stageProject(
                 path.join(stage, "project"),
                 path.basename(project.ioc),
-                project.content
+                baseContent
             );
             const { result } = await this._withBackend(
                 project.bundle,
@@ -299,17 +303,53 @@ class CubeMx2Generator {
                 async (backend, open) => {
                     await open(staged);
                     const results = [];
-                    for (const operation of operations) {
-                        const data = await backend.run(operation.argv, {
-                            project: staged.file,
-                            timeoutMs: COMMAND_TIMEOUT_MS
-                        });
+                    for (let index = 0; index < operations.length; index++) {
+                        const operation = operations[index];
+                        let data;
+                        try {
+                            data = await backend.run(operation.argv, {
+                                ...(operation.usesProject !== false ? { project: staged.file } : {}),
+                                timeoutMs: COMMAND_TIMEOUT_MS
+                            });
+                        } catch (error) {
+                            const flags = operation.argv.filter((part) => part.startsWith("--"));
+                            if (error && typeof error === "object") {
+                                error.details = {
+                                    ...(error.details && typeof error.details === "object" ? error.details : {}),
+                                    operationIndex: index,
+                                    totalOperations: operations.length,
+                                    completedOperations: index,
+                                    saved: false,
+                                    ...(parentCandidateHash ? { parentCandidateHash } : {}),
+                                    command: operation.command,
+                                    ...(flags.length ? { args: flags } : {})
+                                };
+                            }
+                            throw error;
+                        }
                         results.push({
                             command: operation.command,
                             ...(data !== undefined ? { data: limit(data) } : {})
                         });
                     }
-                    await backend.run(["project", "save"], { project: staged.file, timeoutMs: COMMAND_TIMEOUT_MS });
+                    try {
+                        await backend.run(["project", "save"], {
+                            project: staged.file,
+                            timeoutMs: COMMAND_TIMEOUT_MS
+                        });
+                    } catch (error) {
+                        if (error && typeof error === "object") {
+                            error.details = {
+                                ...(error.details && typeof error.details === "object" ? error.details : {}),
+                                totalOperations: operations.length,
+                                completedOperations: operations.length,
+                                saved: false,
+                                ...(parentCandidateHash ? { parentCandidateHash } : {}),
+                                command: "project save"
+                            };
+                        }
+                        throw error;
+                    }
                     const clockStatus = await backend
                         .run(["clock", "get-clock-status"], { project: staged.file, timeoutMs: COMMAND_TIMEOUT_MS })
                         .catch((error) => ({ error: error.message }));
@@ -321,23 +361,30 @@ class CubeMx2Generator {
             project2.parseIoc2(content);
             return { ...result, content };
         } finally {
-            await fs.rm(stage, { recursive: true, force: true }).catch(() => {});
+            await this.service._releaseStage(stage);
         }
     }
 
-    // Read-only CubeMX2 commands against a staged copy of the selected project.
+    // Read-only CubeMX2 commands against a staged copy of the workspace project or a prepared candidate.
     async query(params = {}) {
         const list =
             params.operations !== undefined ? params.operations : [{ command: params.command, args: params.args }];
         const operations = operationList(list, { mutating: false });
+        const filterTerms = parseFilterTerms(params.filter);
         const project = await this.project();
+        let sourceContent = project.content;
+        let candidateHash;
+        if (params.candidateHash !== undefined) {
+            candidateHash = params.candidateHash;
+            ({ content: sourceContent } = await this._validatedCandidate(project, candidateHash));
+        }
         return this._exclusive(async () => {
             const stage = await this.service._createStage("query2");
             try {
                 const staged = await this._stageProject(
                     path.join(stage, "project"),
                     path.basename(project.ioc),
-                    project.content
+                    sourceContent
                 );
                 const { result } = await this._withBackend(
                     project.bundle,
@@ -345,17 +392,38 @@ class CubeMx2Generator {
                     path.join(stage, "query.log"),
                     undefined,
                     async (backend, open) => {
-                        await open(staged);
+                        if (operations.some((op) => op.usesProject !== false)) await open(staged);
                         const results = [];
-                        for (const operation of operations) {
+                        for (let index = 0; index < operations.length; index++) {
+                            const operation = operations[index];
                             try {
                                 const data = await backend.run(operation.argv, {
-                                    project: staged.file,
+                                    ...(operation.usesProject !== false ? { project: staged.file } : {}),
                                     timeoutMs: COMMAND_TIMEOUT_MS
                                 });
-                                results.push({ command: operation.command, ok: true, data: limit(data) });
+                                const isParamList =
+                                    Array.isArray(data) &&
+                                    (operation.command === "sw-config list-available-parameters" ||
+                                        operation.command === "sw-config list-parameters");
+                                const filtered =
+                                    isParamList && filterTerms.length ? filterParameters(data, filterTerms) : data;
+                                const compact =
+                                    params.full === false &&
+                                    operation.command === "sw-config list-available-parameters" &&
+                                    Array.isArray(filtered);
+                                results.push({
+                                    index,
+                                    command: operation.command,
+                                    ok: true,
+                                    data: limit(compact ? filtered.map(parameterSummary) : filtered),
+                                    ...(compact ? { compact: true } : {}),
+                                    ...(isParamList && filterTerms.length
+                                        ? { filtered: true, total: data.length, matched: filtered.length }
+                                        : {})
+                                });
                             } catch (error) {
                                 results.push({
+                                    index,
                                     command: operation.command,
                                     ok: false,
                                     error: { code: error.code, message: error.message }
@@ -365,9 +433,22 @@ class CubeMx2Generator {
                         return results;
                     }
                 );
-                return { generator: "cubemx2", ioc: project.ioc, results: result };
+                const failedIndices = result.filter((item) => !item.ok).map((item) => item.index);
+                const failed = failedIndices.length;
+                const succeeded = result.length - failed;
+                const status = failed === 0 ? "ok" : succeeded > 0 ? "partial" : "error";
+                return {
+                    generator: "cubemx2",
+                    ioc: project.ioc,
+                    ...(candidateHash ? { candidateHash } : {}),
+                    status,
+                    succeeded,
+                    failed,
+                    ...(failed ? { failedIndices } : {}),
+                    results: result
+                };
             } finally {
-                await fs.rm(stage, { recursive: true, force: true }).catch(() => {});
+                await this.service._releaseStage(stage);
             }
         });
     }
@@ -683,11 +764,66 @@ class CubeMx2Generator {
 }
 
 function rejectContent(params) {
-    if (params.candidatePath !== undefined || params.content !== undefined)
+    if (
+        params.candidatePath !== undefined ||
+        params.content !== undefined ||
+        params.changes !== undefined ||
+        params.deletions !== undefined ||
+        params.changesFile !== undefined ||
+        params.outputPath !== undefined
+    )
         throw failure(
             "INVALID_ARGUMENT",
-            "CubeMX2 projects are changed with operations in cubemx.prepare; start with the returned candidateHash"
+            "CubeMX2 .ioc2 projects are changed with operations in cubemx.prepare (changes/deletions/changesFile/outputPath/candidatePath apply only to classic .ioc); start with the returned candidateHash"
         );
+}
+
+const MAX_SUMMARY_VALUES = 32;
+const MAX_FILTER_LENGTH = 256;
+
+function parseFilterTerms(filter) {
+    if (filter === undefined) return [];
+    if (typeof filter !== "string" || !filter.trim() || filter.length > MAX_FILTER_LENGTH || /[\0\r\n]/.test(filter))
+        throw failure("INVALID_ARGUMENT", `filter must be a single-line string up to ${MAX_FILTER_LENGTH} characters`);
+    const terms = filter
+        .split("|")
+        .map((term) => term.trim().toLowerCase())
+        .filter(Boolean);
+    if (!terms.length) throw failure("INVALID_ARGUMENT", "filter must contain at least one search term");
+    return terms;
+}
+
+function filterParameters(list, terms) {
+    return list.filter((item) => {
+        const name = typeof item === "string" ? item : typeof item?.parameter === "string" ? item.parameter : "";
+        const lower = name.toLowerCase();
+        return terms.some((term) => lower.includes(term));
+    });
+}
+
+function parameterSummary(item) {
+    if (typeof item?.parameter !== "string") return item;
+    const { attributes, actions: _actions, ...rest } = item;
+    if (!attributes || typeof attributes !== "object") return rest;
+    const summary = { ...rest };
+    if (typeof attributes.type === "string" && attributes.type) summary.type = attributes.type;
+    let values;
+    if (Array.isArray(attributes.oneOf) && attributes.oneOf.length) {
+        values = attributes.oneOf
+            .filter((entry) => entry && typeof entry === "object")
+            .map((entry) => (entry.const !== undefined ? entry.const : entry.title))
+            .filter((entry) => entry !== undefined);
+    } else if (Array.isArray(attributes.possibleValues) && attributes.possibleValues.length) {
+        values = attributes.possibleValues;
+    }
+    if (values?.length) {
+        summary.values = values.slice(0, MAX_SUMMARY_VALUES);
+        if (values.length > MAX_SUMMARY_VALUES) summary.valuesTruncated = true;
+    }
+    if (attributes.bounds && typeof attributes.bounds === "object" && !Array.isArray(attributes.bounds)) {
+        summary.bounds = attributes.bounds;
+    }
+    return summary;
 }
 
 // Agent-facing results stay bounded; a larger result keeps its start and says so.

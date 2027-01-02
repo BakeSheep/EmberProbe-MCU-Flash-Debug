@@ -269,6 +269,18 @@ const { scenario } = require("../helpers/scenario");
             /read only/
         );
 
+        await scenario("Hover indexes nested vector and array without calling target code", async () => {
+            const hover = (expression) => adapter.handle("evaluate", { expression, context: "hover" });
+            const nested = await hover("telemetry::trend[1][1]");
+            assert.strictEqual(nested.result, "1.5");
+            assert.strictEqual(nested.evaluateName, "telemetry::trend[1][1]");
+            assert.strictEqual((await hover("telemetry::trend[1][1]")).result, "1.5");
+            assert.strictEqual((await hover("fixed[1]")).result, "5");
+            const owned = adapter.varObjects.size;
+            await assert.rejects(hover("telemetry::trend[2][0]"), /index is out of range/);
+            await assert.rejects(hover("telemetry::trend[0][3]"), /index is out of range/);
+            assert.strictEqual(adapter.varObjects.size, owned);
+        });
         assert.match((await evaluate("shortText")).result, /hello/);
         assert.match((await evaluate("longText")).result, /xxxxxxxx|repeats 128 times/);
         assert.strictEqual((await evaluate("emptyText")).variablesReference, 0);

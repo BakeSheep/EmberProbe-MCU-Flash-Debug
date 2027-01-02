@@ -36,10 +36,12 @@ function commandFailure(message, details) {
     const packMissing =
         /\bpacks?\b/i.test(message) && /not (?:be )?(?:found|installed)|missing|download/i.test(message);
     const error = failure(packMissing ? "CUBEMX2_PACK_MISSING" : "CUBEMX2_COMMAND_FAILED", message, details);
-    if (packMissing)
+    if (packMissing) {
+        error.hint = "Install the missing pack in the CubeMX2 application, then prepare again.";
         error.suggestedActions = [
             "Install the missing pack in the CubeMX2 application, then prepare again. EmberProbe does not download packs."
         ];
+    }
     return error;
 }
 

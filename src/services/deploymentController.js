@@ -580,6 +580,15 @@ class DeploymentController {
         return true;
     }
 
+    async offlineProfiles() {
+        if (this._vscode.workspace.isTrusted !== true) throw deploymentError("deployment.trust");
+        const folder = this._activeFolder();
+        if (!folder) throw deploymentError("deployment.profileRequired");
+        const config = await loadDeploymentConfig(folder.uri.fsPath);
+        const profiles = (config?.profiles || []).map(({ id, mode }) => ({ id, mode }));
+        return { profiles, selected: this._savedActiveProfileId() ?? profiles[0]?.id ?? null };
+    }
+
     // Bridge previews never pin a selection, toggle the one-shot switch, touch a probe or grant loader trust.
     /** @param {{profile?:string,scope?:string}} [params] */
     async offlinePlan(params = {}) {

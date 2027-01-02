@@ -64,6 +64,10 @@ class ProbeCoordinator {
         }
     }
 
+    get idleClosing() {
+        return Boolean(this._idleClosing);
+    }
+
     async waitForIdleRelease() {
         while (this._idleClosing) await this._idleClosing;
     }
@@ -84,6 +88,7 @@ class ProbeCoordinator {
                 code: "PROBE_BUSY",
                 requestedOperation,
                 activeOperation,
+                details: { activeOperation, requestedOperation },
                 retryable: true
             }
         );
@@ -96,6 +101,7 @@ class ProbeCoordinator {
                 code: "PROBE_BUSY",
                 requestedOperation: name,
                 activeOperation: "shutdown",
+                details: { activeOperation: "shutdown", requestedOperation: name },
                 retryable: false
             });
         if (this.anyActive()) throw this._busy(name);

@@ -170,7 +170,13 @@ class FileMemento {
             if (this._shared) this._cachedStatKey = null;
             else this._values = next;
         };
-        if (!this._shared) return Promise.resolve(write(new Map(this._values)));
+        if (!this._shared) {
+            try {
+                return Promise.resolve(write(new Map(this._values)));
+            } catch (error) {
+                return Promise.reject(error);
+            }
+        }
         const run = () => updateShared(this._filePath, write, this._clock);
         const task = this._lastWrite ? this._lastWrite.then(run) : run();
         this._lastWrite = task.catch(() => {});

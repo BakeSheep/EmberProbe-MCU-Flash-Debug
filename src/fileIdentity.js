@@ -46,4 +46,36 @@ function workspaceOutputPath(workspace, requested, option = "--output") {
     return output;
 }
 
-module.exports = { normalizeFileIdentity, canonicalFileSync, canonicalFile, leavesDirectory, workspaceOutputPath };
+function workspaceCsvPath(workspace, requested) {
+    const invalid = () =>
+        Object.assign(new Error("Choose a workspace-relative .csv file"), { code: "EXPORT_PATH_INVALID" });
+    if (!workspace || typeof requested !== "string") throw invalid();
+    const output = workspaceOutputPath(workspace, requested, "outputPath");
+    if (path.extname(output).toLowerCase() !== ".csv" || requested !== requested.trimEnd()) throw invalid();
+    return output;
+}
+
+// Check the directory itself, including replacements that keep the same path.
+function projectFolder(root, expected = undefined) {
+    const stat = fs.lstatSync(root, { throwIfNoEntry: false });
+    if (
+        !stat?.isDirectory() ||
+        canonicalFileSync(root) !== normalizeFileIdentity(root) ||
+        (expected && (stat.dev !== expected[0] || stat.ino !== expected[1]))
+    )
+        throw Object.assign(new Error("Project directory changed. Inspect the project before continuing."), {
+            code: "CONTEXT_STALE",
+            retryable: false
+        });
+    return [stat.dev, stat.ino];
+}
+
+module.exports = {
+    normalizeFileIdentity,
+    canonicalFileSync,
+    canonicalFile,
+    leavesDirectory,
+    workspaceOutputPath,
+    workspaceCsvPath,
+    projectFolder
+};

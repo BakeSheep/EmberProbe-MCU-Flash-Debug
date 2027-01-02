@@ -99,7 +99,7 @@ async function nativePreflight(root, config, options) {
     let inspected;
     const file = options.elf || config.elf;
     try {
-        if (!file) throw new Error("Select an ELF in EmberProbe or pass --elf.");
+        if (!file) throw new Error("Select an ELF in EmberProbe or pass elf.");
         inspected = await inspectElf(path.resolve(root, file));
     } catch (error) {
         diagnostics.push(diagnosticForError(error, { operation: "elf.read" }));

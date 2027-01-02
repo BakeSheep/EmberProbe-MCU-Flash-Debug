@@ -726,13 +726,14 @@ function createNearDapDiscoveryFacet({
             const executable = await host._resolveOpenOcdPath(configured);
             return executable ? openocdScripts.discoverTargetConfigs(executable) : [];
         },
-        async discoverProject() {
+        async discoverProject(projectRoot = undefined) {
             const [projects, scripts] = await Promise.all([
                 host._cubemxConfiguration.projectChoices(),
                 host._availableOpenOcdScripts(false)
             ]);
             const result = await detectWorkspace(vscode, {
-                ioc: projects.iocPath,
+                projectRoot,
+                ioc: projectRoot ? undefined : projects.iocPath,
                 mcu: host._context.workspaceState.get(CACHE_KEYS.mcuCore) || "",
                 targets: scripts.targets,
                 interfaces: scripts.interfaces,

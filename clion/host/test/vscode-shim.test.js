@@ -16,6 +16,11 @@ const { buildThemeCss } = require("../theme-defaults");
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
 
 async function testFileMemento() {
+    await scenario("Resolve nested project roots consistently with explicit MCP contexts", () => {
+        const child = path.join(REPO_ROOT, "clion");
+        const shim = createVscodeShim({ workspaceFolders: [REPO_ROOT, child] });
+        assert.equal(shim.workspace.getWorkspaceFolder(shim.Uri.file(path.join(child, "a.elf"))).index, 1);
+    });
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-memento-"));
     try {
         await scenario("Independent projects merge shared keys and observe other hosts' updates", async () => {
@@ -750,6 +755,25 @@ async function testPersistentConfigurationStores() {
             assert.strictEqual(cfg.inspect("openocdPath").globalValue, "/opt/openocd/bin/openocd");
             await cfg.update("adapterSpeedKhz", undefined, restarted.ConfigurationTarget.Workspace);
             assert.strictEqual(cfg.inspect("adapterSpeedKhz").workspaceValue, undefined);
+
+            // ConfigurationTarget.WorkspaceFolder round-trips through inspect/update.
+            await cfg.update("adapterSpeedKhz", 4000, restarted.ConfigurationTarget.WorkspaceFolder);
+            assert.strictEqual(cfg.inspect("adapterSpeedKhz").workspaceFolderValue, 4000);
+            assert.strictEqual(cfg.get("adapterSpeedKhz"), 4000);
+            await cfg.update("adapterSpeedKhz", undefined, restarted.ConfigurationTarget.WorkspaceFolder);
+            assert.strictEqual(cfg.inspect("adapterSpeedKhz").workspaceFolderValue, undefined);
+
+            // applyConfigChanges persists and clears values in workspaceConfigStore.
+            restarted.__clion.applyConfigChanges({ "emberprobe.adapterSpeedKhz": 12000 });
+            assert.strictEqual(new FileMemento(wsFile).get("emberprobe.adapterSpeedKhz"), 12000);
+            restarted.__clion.applyConfigChanges({ "emberprobe.adapterSpeedKhz": undefined });
+            assert.strictEqual(new FileMemento(wsFile).get("emberprobe.adapterSpeedKhz"), undefined);
+
+            // savePreference uses updatePreference so writing rtt.channels does not lock out with SETTING_CONFLICT.
+            const { savePreference } = require(path.join(REPO_ROOT, "src", "services", "frontendSettings"));
+            await cfg.update("rtt.channels", [0], restarted.ConfigurationTarget.Workspace);
+            await savePreference(restarted, "rtt.channels", [0, 1]);
+            assert.deepStrictEqual(cfg.get("rtt.channels"), [0, 1]);
         } finally {
             restarted.__clion.dispose();
             fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -170,13 +170,32 @@ function analyzeMemory(snapshot, definitions = [], initialDiagnostics = []) {
         delete category.ranges;
     }
     const report = regions.map(({ ranges, complete, ...region }) => {
-        const used = complete ? Math.max(region.origin, ...ranges.map((r) => r[1])) - region.origin : null;
+        const allocatedBytes = complete ? unionBytes(ranges) : null;
+        const spanBytes = complete ? Math.max(region.origin, ...ranges.map((r) => r[1])) - region.origin : null;
+        const allocatedPercent = complete && region.capacity > 0 ? (allocatedBytes / region.capacity) * 100 : null;
+        const spanPercent = complete && region.capacity > 0 ? (spanBytes / region.capacity) * 100 : null;
+        const unallocatedGapBytes = complete ? Math.max(0, spanBytes - allocatedBytes) : null;
+        const reservedRanges = complete
+            ? region.sections
+                  .filter((section) => /(?:^|[._-])(?:c?stack|heap)(?:[._-]|$)/i.test(section.name))
+                  .map((section) => {
+                      const start = Number.parseInt(section.address, 16);
+                      return [start, start + section.size];
+                  })
+            : [];
+        const reservedBytes = complete ? unionBytes(reservedRanges) : null;
         return {
             ...region,
             complete,
-            used,
-            sectionBytes: complete ? unionBytes(ranges) : null,
-            percent: complete ? (used / region.capacity) * 100 : null
+            allocatedBytes,
+            allocatedPercent,
+            spanBytes,
+            spanPercent,
+            reservedBytes,
+            unallocatedGapBytes,
+            used: spanBytes,
+            sectionBytes: allocatedBytes,
+            percent: allocatedPercent
         };
     });
     if (!regions.length) warn("MEMORY_LAYOUT_MISSING", "Select a matching .map or linker script for region capacities");
@@ -185,7 +204,14 @@ function analyzeMemory(snapshot, definitions = [], initialDiagnostics = []) {
         flash: categories.flash,
         ram: categories.ram,
         regions: report,
-        usageBasis: { regions: "high-water-span", totals: "section-range-union", includesLinkerReservations: true },
+        usageBasis: {
+            regions: "allocated-and-span",
+            percent: "allocated-section-union",
+            span: "high-water-span",
+            totals: "section-range-union",
+            reservedBasis: "section-name-heuristic",
+            includesLinkerReservations: true
+        },
         diagnostics,
         warnings: [...(snapshot.warnings || []), ...diagnostics.map((d) => `${d.code}: ${d.message}`)]
     };

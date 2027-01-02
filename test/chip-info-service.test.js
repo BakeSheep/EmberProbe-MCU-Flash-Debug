@@ -219,7 +219,10 @@ const { scenario } = require("./helpers/scenario");
         assert.deepStrictEqual(actions, ["pause", "continue", "reset"]);
         assert.ok(chipPosts.some((message) => message.key === "chip.busyDownload"));
         // An Agent gets the refusal as an error it can diagnose instead of a sidebar-only notice.
-        await rejectsCode(chipService.control("pause", true), "PROBE_BUSY");
+        await assert.rejects(
+            chipService.control("pause", true),
+            (error) => error.code === "PROBE_BUSY" && error.details?.activeOperation === "download"
+        );
         active.delete("download");
         let attachmentId = "arrival-A";
         chipService.prepareConnection = async () => ({

@@ -17,8 +17,8 @@ function validateComposite(layout, size, address = 0) {
         address + size > 0x100000000
     )
         invalid();
-    const walk = (node, available, depth, multiplier) => {
-        if (!node || depth > MAX_COMPOSITE_DEPTH || (remaining -= multiplier) < 0) invalid();
+    const walk = (node, available, depth) => {
+        if (!node || depth > MAX_COMPOSITE_DEPTH || --remaining < 0) invalid();
         if (node.kind === "array") {
             const count = node.totalElements;
             const width = node.elementType?.byteSize;
@@ -29,13 +29,11 @@ function validateComposite(layout, size, address = 0) {
                 width <= 0 ||
                 !Number.isSafeInteger(count * width) ||
                 count * width > available ||
-                (!node.elementType.unobservable && count * multiplier > remaining)
+                (!node.elementType.unobservable && count > 65536)
             )
                 invalid();
             if (node.elementType.unobservable) return;
-            if (node.elementType.compositeLayout)
-                walk(node.elementType.compositeLayout, width, depth + 1, multiplier * count);
-            else remaining -= count * multiplier;
+            if (node.elementType.compositeLayout) walk(node.elementType.compositeLayout, width, depth + 1);
         } else {
             for (const member of node.members || []) {
                 const offset = member.offset;
@@ -48,13 +46,12 @@ function validateComposite(layout, size, address = 0) {
                     offset + width > available
                 )
                     invalid();
-                if (!member.unobservable && member.compositeLayout)
-                    walk(member.compositeLayout, width, depth + 1, multiplier);
-                else if ((remaining -= multiplier) < 0) invalid();
+                if (!member.unobservable && member.compositeLayout) walk(member.compositeLayout, width, depth + 1);
+                else if (--remaining < 0) invalid();
             }
         }
     };
-    walk(layout, size, 0, 1);
+    walk(layout, size, 0);
 }
 
 module.exports = { validateComposite };

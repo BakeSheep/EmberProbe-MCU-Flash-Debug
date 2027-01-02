@@ -10,7 +10,14 @@
         runtimeFieldType,
         variableDisplayName
     } = runtime;
-    return function runtimeWatchEntry(name, symbol, segments = [], allowDynamicLeaf = false, legacySteps) {
+    return function runtimeWatchEntry(
+        name,
+        symbol,
+        segments = [],
+        allowDynamicLeaf = false,
+        legacySteps,
+        allowStaticFallback = false
+    ) {
         const graph = symbol.runtimeLayout || symbol.compositeLayout?.runtimeLayout;
         if (!graph) return null;
         const unwrap = (id) => {
@@ -101,7 +108,9 @@
                 }
                 if (type.kind === "pointer" && !enteredContainer) {
                     const explicit =
-                        segment.kind === "dereference" || (segment.kind === "member" && segment.name === "value");
+                        segment.kind === "dereference" ||
+                        (segment.kind === "member" && segment.name === "value") ||
+                        (segment.kind === "index" && Number.isSafeInteger(segment.index) && segment.index >= 0);
                     if (!explicit || (type.pointerTarget && type.pointerTarget !== "data")) return null;
                     followed = true;
                     type = unwrap(type.target);
@@ -192,7 +201,8 @@
         let { type, declaredReference, enteredContainer, followed, reference, runtimeLeaf } = selection;
         reference ||= !!declaredReference;
         const ownsReferences = !!type && runtimeContainsReference(graph, graph.types.indexOf(type));
-        if (!followed && !reference && !ownsReferences && hasPointerTypes && !hasContainers) return null;
+        if (!followed && !reference && !ownsReferences && !allowStaticFallback && hasPointerTypes && !hasContainers)
+            return null;
         if (!followed && !reference && segments.some((segment) => segment?.kind === "dereference")) return null;
         if (type?.stl) enteredContainer = true;
         const rawPointer = type?.kind === "pointer" && (!enteredContainer || reference);

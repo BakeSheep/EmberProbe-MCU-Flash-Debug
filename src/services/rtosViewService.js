@@ -33,7 +33,7 @@ class RtosViewService {
         const deadline = Date.now() + WRITE_WAIT_MS;
         while (this.bridge.writing && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    async refresh(includeStackUsage = true) {
+    async refresh(includeStackUsage = true, task = undefined) {
         if (this.unsupportedByBackend())
             throw Object.assign(new Error("RTOS task inspection is unavailable with probe-rs"), {
                 code: "BACKEND_UNSUPPORTED",
@@ -64,9 +64,11 @@ class RtosViewService {
             throw Object.assign(new Error("Wait for the memory write before refreshing RTOS tasks"), {
                 code: "DEBUG_CONTROL_BUSY"
             });
-        const key = `${session.id}:${epoch}:${inspectionEpoch}:${includeStackUsage ? "stack" : "tasks"}`;
+        const taskKey = typeof task === "string" && task ? `:${task}` : "";
+        const key = `${session.id}:${epoch}:${inspectionEpoch}:${includeStackUsage ? "stack" : "tasks"}${taskKey}`;
         if (this.pending?.key === key) return this.pending.promise;
-        const promise = session.customRequest("emberprobe.rtosSnapshot", { includeStackUsage }).then(async (value) => {
+        const request = { includeStackUsage, ...(taskKey ? { task } : {}) };
+        const promise = session.customRequest("emberprobe.rtosSnapshot", request).then(async (value) => {
             await this._writeIdle();
             if (
                 session !== this.bridge.activeSession ||

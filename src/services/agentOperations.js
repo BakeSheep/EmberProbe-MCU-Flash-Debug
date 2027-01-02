@@ -1,7 +1,11 @@
 "use strict";
 const elfSymbols = require("../elfSymbols");
+const fs = require("node:fs");
+const path = require("node:path");
+const { workspaceCsvPath } = require("../fileIdentity");
 const validation = require("../validation");
 const agentPlans = require("./agentPlans");
+const { newSummary, addValue } = require("./agentHistory");
 const { selectPausedDebugReadSession } = require("./liveWatchService");
 const { CACHE_KEYS } = require("../cacheKeys");
 const { SYSTEM_CLOCK } = require("../samplingClock");
@@ -43,7 +47,7 @@ class AgentOperations {
     get readRunning() {
         return this.host._probeCoordinator?.isActive("agentRead") ?? false;
     }
-    executeCubeMx(params) {
+    executeCubeMx(params, context) {
         return this._vscode.window.withProgress(
             {
                 location: this._vscode.ProgressLocation.Notification,
@@ -52,6 +56,7 @@ class AgentOperations {
             },
             async (progress, token) => {
                 const controller = new AbortController();
+                const off = context?.onAbort?.(() => controller.abort());
                 const subscription = token.onCancellationRequested(() => controller.abort());
                 progress.report({ message: this.host._t("cubemx.generating") });
                 try {
@@ -59,13 +64,14 @@ class AgentOperations {
                         progress.report({ message: this.host._t("cubemx." + stage) })
                     );
                 } finally {
+                    off?.();
                     subscription.dispose();
                 }
             }
         );
     }
-    async setConfiguration(values, context) {
-        const updated = await this.host._configurationStore.update(values, context);
+    async setConfiguration(values, context, checkSelection = undefined) {
+        const updated = await this.host._configurationStore.update(values, context, checkSelection);
         if (Object.hasOwn(values || {}, "svd")) {
             const folder = this.host._svdManager.workspaceForElf();
             if (folder) {
@@ -84,21 +90,155 @@ class AgentOperations {
         }
         return this.host._configurationSnapshot();
     }
-    async discoverProject() {
+    async syncWorkspace(params = {}) {
+        const saveDocuments = params?.saveDocuments === true;
+        const refreshElf = params?.refreshElf !== false;
+        if (params?.saveDocuments !== undefined && typeof params.saveDocuments !== "boolean")
+            throw Object.assign(new Error("saveDocuments must be boolean"), { code: "INVALID_PARAMS" });
+        if (params?.refreshElf !== undefined && typeof params.refreshElf !== "boolean")
+            throw Object.assign(new Error("refreshElf must be boolean"), { code: "INVALID_PARAMS" });
+        if (!saveDocuments && !refreshElf)
+            throw Object.assign(new Error("Enable saveDocuments, refreshElf, or both"), { code: "INVALID_PARAMS" });
+
+        const { workspace } = this._vscode;
+        if (workspace?.isTrusted === false) {
+            throw Object.assign(new Error("Workspace must be trusted before syncing"), {
+                code: "WORKSPACE_UNTRUSTED"
+            });
+        }
+        const root = workspace?.workspaceFolders?.[0]?.uri?.fsPath || "";
+        if (!root) {
+            throw Object.assign(new Error("Sync requires an open trusted workspace folder"), {
+                code: "NO_WORKSPACE"
+            });
+        }
+        let saveSummary = null;
+        if (saveDocuments) {
+            const { saveWorkspaceDocuments } = require("./preFlashBuild");
+            saveSummary = await saveWorkspaceDocuments(this._vscode, root, { skipUntitled: true });
+        }
+        const warnings = [];
+        if (refreshElf) {
+            try {
+                if (typeof this.host._elfView?.refreshBindings === "function") {
+                    await this.host._elfView.refreshBindings();
+                } else {
+                    this.host._elfService?.invalidate?.();
+                    await this.host._elfService?.load?.();
+                }
+            } catch (error) {
+                warnings.push({ stage: "elfIndex", code: error?.code || "ELF_LOAD_FAILED", message: error?.message });
+            }
+        }
+        const elf = this.host._configurationStore?.snapshot?.()?.elf || "";
+        const elfSha256 =
+            this.host._elfService?.cache?.sha256 ||
+            this.host._elfService?.cache?.elf?.sha256 ||
+            this.host._elfService?.lastResult?.sha256 ||
+            "";
+        return {
+            saved: saveDocuments,
+            ...(saveSummary ? saveSummary : {}),
+            refreshed: refreshElf,
+            elf,
+            ...(elfSha256 ? { elfSha256 } : {}),
+            ...(warnings.length ? { warnings } : {})
+        };
+    }
+    async discoverProject(projectRoot = undefined) {
         const activeBackend = this._router().activeBackend();
         if (typeof activeBackend?.facets?.discovery?.discoverProject === "function") {
-            return activeBackend.facets.discovery.discoverProject();
+            return activeBackend.facets.discovery.discoverProject(projectRoot);
         }
         throw backendError("BACKEND_UNSUPPORTED", `Backend ${activeBackend.id} does not support project discovery`);
     }
-    async exportCsv(params) {
+    _hasReadyLivePanel() {
+        for (const entry of this.host._livePanels?.values?.() || []) {
+            if (entry?.ready && !entry.disposed) return true;
+        }
+        return false;
+    }
+    _channelFilters(entry, scope) {
+        const items = entry?.historyItems || this.host._historyFeed?.itemsByScope?.get(scope);
+        if (!Array.isArray(items) || !items.length) return undefined;
+        const filters = {};
+        let any = false;
+        for (const item of items) {
+            const key = item.type ? `${item.name} [${item.type}]` : item.name;
+            const filter = {};
+            if (item.historyIdentity) filter.identity = item.historyIdentity;
+            if (Number.isFinite(item.historyFromMs)) filter.historyFromMs = item.historyFromMs;
+            if (filter.identity || filter.historyFromMs !== undefined) {
+                filters[key] = filter;
+                any = true;
+            }
+        }
+        return any ? filters : undefined;
+    }
+    historyEntry(panelId, allowEmpty = false) {
+        if (panelId === undefined && !this.host._focusedLivePanel()) {
+            if (this.host._sampling?.agentChart) return this.host._sampling.agentChart;
+            const watchKey = CACHE_KEYS.watchList;
+            if (
+                !this._hasReadyLivePanel() &&
+                (allowEmpty || this.host._samplingArchive?.status(this.host._debugSamplingScope(watchKey)).rows)
+            )
+                return { watchKey, archiveOnly: true };
+        }
+        return this.livePanel(panelId, true);
+    }
+    chartContext(entry) {
+        const scope = this.host._debugSamplingScope(entry.watchKey);
+        const revision = entry.historyRevision || 0;
+        const generation = this.host._samplingArchive?.generations?.get(scope);
+        const check = (code = "HISTORY_CURSOR_STALE") => {
+            if (
+                entry.disposed ||
+                scope !== this.host._debugSamplingScope(entry.watchKey) ||
+                revision !== (entry.historyRevision || 0) ||
+                generation !== this.host._samplingArchive?.generations?.get(scope)
+            )
+                throw Object.assign(new Error("Chart changed during request"), { code });
+        };
+        return { scope, revision, check };
+    }
+    async queryHistory(params, context) {
+        const entry = this.historyEntry(params.panelId, true);
+        const { scope, revision, check } = this.chartContext(entry);
+        const channelFilters = params.cursor === undefined ? this._channelFilters(entry, scope) : undefined;
+        const queryParams = channelFilters ? { ...params, channelFilters } : params;
+        const value = await this.host._samplingArchive.readHistory(
+            scope,
+            queryParams,
+            this.clock.now(),
+            (query) =>
+                !this.host._chartHistory || this.host._chartHistory.failed
+                    ? require("./agentHistory").scanHistory(query)
+                    : this.host._chartHistory.request("agentHistory", [query]),
+            context
+        );
+        check();
+        return { panelId: entry.panelId, historyRevision: revision, ...value };
+    }
+    async exportCsv(params, checkSelection = undefined) {
         const panelId = params.panelId === undefined ? undefined : Number(params.panelId);
-        const entry = this.livePanel(panelId, true);
+        const entry = this.historyEntry(panelId);
         const names = Array.isArray(params.variables)
             ? Array.from(new Set(params.variables.map((value) => String(value || "").trim()).filter(Boolean)))
             : [];
-        const from = params.from === undefined ? undefined : Number(params.from);
-        const to = params.to === undefined ? Date.now() : Number(params.to);
+        const to = params.to === undefined ? this.clock.now() : Number(params.to);
+        if (params.lastSeconds !== undefined) {
+            const ls = Number(params.lastSeconds);
+            if (params.from !== undefined || !Number.isFinite(ls) || ls <= 0) {
+                throw Object.assign(new Error("CSV export time range is invalid"), { code: "INVALID_CSV_RANGE" });
+            }
+        }
+        const from =
+            params.from !== undefined
+                ? Number(params.from)
+                : params.lastSeconds !== undefined
+                  ? to - Number(params.lastSeconds) * 1000
+                  : undefined;
         if (
             (from !== undefined && !Number.isFinite(from)) ||
             !Number.isFinite(to) ||
@@ -106,7 +246,7 @@ class AgentOperations {
         ) {
             throw Object.assign(new Error("CSV export time range is invalid"), { code: "INVALID_CSV_RANGE" });
         }
-        const scope = this.host._debugSamplingScope(entry.watchKey);
+        const { scope, check: checkChart } = this.chartContext(entry);
         const available = this.host._samplingArchive.status(scope).variables;
         if (!available.length) {
             throw Object.assign(new Error("The selected chart has no sampled series"), { code: "CSV_EXPORT_EMPTY" });
@@ -125,12 +265,47 @@ class AgentOperations {
                 details: { missing }
             });
         }
-        const result = await this.host._samplingArchive.readCsv({
+        const channelFilters = this._channelFilters(entry, scope);
+        const request = {
             scope,
             names: [...new Set(selected)],
             fromMs: from,
-            toMs: to
-        });
+            toMs: to,
+            ...(channelFilters ? { channelFilters } : {})
+        };
+        const archive = this.host._samplingArchive;
+        let result;
+        let output;
+        if (params.outputPath !== undefined) {
+            const workspace = this._vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+            output = workspaceCsvPath(workspace, params.outputPath);
+            await fs.promises.mkdir(path.dirname(output), { recursive: true });
+            const check = () => {
+                checkSelection?.();
+                checkChart("CSV_EXPORT_CANCELLED");
+                if (
+                    this._vscode.workspace.isTrusted === false ||
+                    this._vscode.workspace.workspaceFolders?.[0]?.uri.fsPath !== workspace ||
+                    workspaceCsvPath(workspace, params.outputPath) !== output
+                )
+                    throw Object.assign(new Error("Export context changed"), { code: "CSV_EXPORT_CANCELLED" });
+            };
+            check();
+            result = await archive.exportCsv({
+                ...request,
+                outputPath: output,
+                maxOutputBytes: 64 * 1024 * 1024,
+                beforePublish(rows) {
+                    check();
+                    if (!rows)
+                        throw Object.assign(new Error("No chart samples in this range"), { code: "CSV_EXPORT_EMPTY" });
+                }
+            });
+        } else {
+            result = await archive.readCsv({ ...request, inlineBytes: params.boundedInline ? 32768 : undefined });
+            checkSelection?.();
+            checkChart();
+        }
         return {
             panelId: entry.panelId,
             names: [...new Set(selected)],
@@ -140,8 +315,16 @@ class AgentOperations {
             rowCount: result.rows,
             // The archive stops recording once it hits its size cap while the chart keeps drawing, so
             // an Agent must be told the CSV covers less than the session it asked about.
-            historyTruncated: result.limitReached === true,
-            csv: result.csv
+            historyTruncated: result.limitReached === true || archive.limitReached === true,
+            ...(output
+                ? { output, bytes: result.bytes }
+                : result.csvOmitted
+                  ? {
+                        csvOmitted: true,
+                        bytes: result.bytes,
+                        nextStep: "Use outputPath or chart_history_query for a bounded page."
+                    }
+                  : { csv: result.csv })
         };
     }
     livePanel(panelId, required = false) {
@@ -151,12 +334,32 @@ class AgentOperations {
         if (required || panelId !== undefined) this.assertLivePanel(entry, panelId);
         return entry;
     }
-    assertLivePanel(entry, panelId = entry?.panelId) {
-        if (!entry?.ready || entry.disposed)
-            throw Object.assign(new Error("The requested Live Watch panel is not open and ready"), {
-                code: "LIVE_PANEL_NOT_OPEN",
-                details: { panelId }
-            });
+    canClearBackground() {
+        return !this._hasReadyLivePanel() && !this.host._focusedLivePanel();
+    }
+    assertLivePanel(entry, panelId = entry?.panelId, clearing = false) {
+        if (entry?.ready && !entry.disposed) return;
+        const details = { panelId };
+        let message = "The requested Live Watch panel is not open and ready";
+        if (panelId !== undefined && (clearing ? this.canClearBackground() : !this.host._focusedLivePanel())) {
+            const watchKey =
+                this.host._sampling?.agentChart?.watchKey ??
+                (!this._hasReadyLivePanel() ? CACHE_KEYS.watchList : undefined);
+            if (
+                watchKey !== undefined &&
+                this.host._samplingArchive?.status(this.host._debugSamplingScope(watchKey))?.rows > 0
+            ) {
+                Object.assign(
+                    details,
+                    { backgroundHistoryAvailable: true },
+                    clearing ? { background: true } : { omitPanelId: true }
+                );
+                message += clearing
+                    ? ". Replace panelId with background=true to clear background history"
+                    : ". Omit panelId to query background history";
+            }
+        }
+        throw Object.assign(new Error(message), { code: "LIVE_PANEL_NOT_OPEN", details });
     }
     listLivePanels() {
         const focused = this.host._focusedLivePanel();
@@ -165,7 +368,12 @@ class AgentOperations {
             for (const tab of group.tabs) {
                 const panelId = livePanelTabId(tab);
                 if (panelId !== null)
-                    panels.set(panelId, { panelId, title: tab.label, visible: tab.isActive === true, ready: false });
+                    panels.set(panelId, {
+                        panelId,
+                        title: tab.label,
+                        visible: tab.isActive === true,
+                        ready: false
+                    });
             }
         }
         for (const { panelId, panel, ready } of this.host._livePanels.values())
@@ -175,21 +383,44 @@ class AgentOperations {
             panels: [...panels.values()].sort((a, b) => a.panelId - b.panelId)
         };
     }
-    historyStatus(params) {
-        const entry = this.livePanel(params.panelId, true);
+    /** @param {{ panelId?: number }} [params] */
+    historyStatus(params = {}) {
+        const entry = this.historyEntry(params.panelId, true);
+        const { error, ...rest } = this.host._historyFeed.archiveStatus(entry);
+        const source = entry.panelId !== undefined ? "panel" : entry.archiveOnly ? "archive" : "background";
         return {
-            panelId: entry.panelId,
+            source,
+            ...(entry.panelId !== undefined ? { panelId: entry.panelId } : { omitPanelId: true }),
             historyRevision: entry.historyRevision || 0,
-            ...this.host._historyFeed.archiveStatus(entry)
+            hasHistory: rest.rows > 0,
+            ...rest,
+            ...(error ? { error } : {})
         };
     }
-    async clearHistory(params) {
-        if (params.panelId === undefined || Object.keys(params).some((key) => key !== "panelId"))
-            throw Object.assign(new Error("Clearing chart history takes only an explicit panelId"), {
+    /** @param {{ panelId?: number, background?: boolean }} [params] */
+    async clearHistory(params = {}) {
+        if (
+            !params ||
+            typeof params !== "object" ||
+            Array.isArray(params) ||
+            Object.keys(params).length !== 1 ||
+            !(
+                (Number.isSafeInteger(params.panelId) && params.panelId > 0) ||
+                (params.background === true && this.canClearBackground())
+            )
+        )
+            throw Object.assign(new Error("Specify panelId, or background=true when no panel is open"), {
                 code: "INVALID_PARAMS"
             });
-        const entry = this.livePanel(params.panelId, true);
-        return { panelId: entry.panelId, historyRevision: await this.host._historyFeed.clear(entry) };
+        const entry = params.background
+            ? this.historyEntry(undefined, true)
+            : this.host._livePanels.get(params.panelId);
+        if (!params.background) this.assertLivePanel(entry, params.panelId, true);
+        const historyRevision = await this.host._historyFeed.clear(entry);
+        return {
+            ...(entry.panelId !== undefined ? { panelId: entry.panelId } : { omitPanelId: true }),
+            historyRevision
+        };
     }
     chartWatchPanel(params, destination) {
         if (destination === "sidebar") {
@@ -250,8 +481,14 @@ class AgentOperations {
                 return null;
             }
         };
-        const covers = (stored, name) =>
-            stored === name || stored.startsWith(`${name}.`) || stored.startsWith(`${name}[`);
+        const covers = (stored, name) => {
+            if (stored === name) return true;
+            if (!stored.startsWith(name)) return false;
+            const rest = stored.slice(name.length);
+            if (rest.startsWith("[") || rest.startsWith("->")) return true;
+            if (!rest.startsWith(".")) return false;
+            return !/^\.\d+(?=\.|\[|->|$)/.test(rest);
+        };
         const results = {};
         const removeFrom = async (key, target) => {
             const current = this.host._scalarWatchList(key);
@@ -280,6 +517,103 @@ class AgentOperations {
             await removeFrom(chartKey, "chart");
         }
         return results;
+    }
+    describeVariable(params) {
+        return require("./agentSymbolList").describeVariable(this.host, params);
+    }
+    async chartFft({ panelId, variables, from, to, lastSeconds, removeDc, window, fftSize }) {
+        const resolvedTo = to === undefined ? this.clock.now() : Number(to);
+        if (lastSeconds !== undefined) {
+            const ls = Number(lastSeconds);
+            if (from !== undefined || !Number.isFinite(ls) || ls <= 0)
+                throw Object.assign(new Error("lastSeconds cannot be combined with from"), {
+                    code: "INVALID_CSV_RANGE"
+                });
+        }
+        const resolvedFrom =
+            from !== undefined
+                ? Number(from)
+                : lastSeconds !== undefined
+                  ? resolvedTo - Number(lastSeconds) * 1000
+                  : NaN;
+        if (
+            !Array.isArray(variables) ||
+            !variables.length ||
+            variables.length > 8 ||
+            variables.some((v) => typeof v !== "string" || !v.trim() || v.length > 512) ||
+            !Number.isFinite(resolvedFrom) ||
+            !Number.isFinite(resolvedTo) ||
+            resolvedFrom >= resolvedTo
+        )
+            throw Object.assign(new Error("Select 1..8 series and a time range"), { code: "INVALID_PARAMS" });
+        const entry = this.historyEntry(panelId, true);
+        const { scope, check } = this.chartContext(entry);
+        const configuredItems = entry.historyItems || this.host._historyFeed?.itemsByScope?.get(scope);
+        const archiveVars = this.host._samplingArchive?.status?.(scope)?.variables || [];
+        const resolvedNames = [];
+        const knownKeys = new Map();
+        if (Array.isArray(configuredItems) && configuredItems.length) {
+            for (const item of configuredItems) {
+                knownKeys.set(item.name, item.name);
+                if (item.type) knownKeys.set(`${item.name} [${item.type}]`, item.name);
+            }
+        }
+        for (const recorded of archiveVars) {
+            const match = /^(.*) \[[^\]]+\]$/.exec(recorded);
+            const bare = match ? match[1] : recorded;
+            if (!knownKeys.has(recorded)) knownKeys.set(recorded, bare);
+            if (!knownKeys.has(bare)) knownKeys.set(bare, bare);
+        }
+        for (const rawName of variables) {
+            const trimmed = rawName.trim();
+            if (knownKeys.size) {
+                const mapped = knownKeys.get(trimmed);
+                if (!mapped) {
+                    throw Object.assign(new Error(`Chart series not found: ${trimmed}`), {
+                        code: "CSV_SERIES_NOT_FOUND",
+                        details: { missing: [trimmed] }
+                    });
+                }
+                if (!resolvedNames.includes(mapped)) resolvedNames.push(mapped);
+            } else {
+                const match = /^(.*) \[[^\]]+\]$/.exec(trimmed);
+                const bare = match ? match[1] : trimmed;
+                if (!resolvedNames.includes(bare)) resolvedNames.push(bare);
+            }
+        }
+        if (entry.archiveOnly) {
+            // Headless sampling only feeds the archive. Reuse the same series identities and worker index as a panel.
+            const archive = this.host._samplingArchive;
+            const { dataPath, cutoff, generation } = await archive.historySource(scope);
+            check();
+            const items = configuredItems;
+            if (!cutoff || !items?.length)
+                throw Object.assign(new Error("No archived chart series"), { code: "HISTORY_NOT_RECORDED" });
+            await this.host._chartHistory.request("configure", [scope, items, generation, { reuseIfUnchanged: true }]);
+            await this.host._chartHistory.request("archiveProgress", [
+                { dataPath, bytes: cutoff, limited: archive.limitReached || !!archive.failed }
+            ]);
+            check();
+        } else this.host._historyFeed.flushAppend(entry);
+        const fftOptions = {
+            ...(removeDc !== undefined ? { removeDc } : {}),
+            ...(window !== undefined ? { window } : {}),
+            ...(fftSize !== undefined ? { fftSize } : {})
+        };
+        const result = await this.host._chartHistory.request("agentFft", [
+            scope,
+            resolvedNames,
+            { min: resolvedFrom, max: resolvedTo },
+            fftOptions
+        ]);
+        check();
+        if (!result.series?.length && resolvedNames.length) {
+            throw Object.assign(new Error(`Chart series not found: ${variables.join(", ")}`), {
+                code: "CSV_SERIES_NOT_FOUND",
+                details: { missing: variables }
+            });
+        }
+        return { panelId: entry.panelId, ...result };
     }
     listVariables(params) {
         return listSymbols(this.host.readElfSymbols(), params || {});
@@ -388,7 +722,7 @@ class AgentOperations {
             const current = this.host._scalarWatchList(key);
             const existing = new Set(current.map((item) => item.name));
             const added = resolved.filter((item) => !existing.has(item.name));
-            await this.host._saveWatchList(key, current.concat(added));
+            if (added.length) await this.host._saveWatchList(key, current.concat(added));
             results[target] = {
                 added: added.map((item) => item.name),
                 alreadyPresent: resolved.filter((item) => existing.has(item.name)).map((item) => item.name)
@@ -441,7 +775,7 @@ class AgentOperations {
     async _runSamples(params, count, intervalMs, syncStatus, context = null) {
         const layoutErrors = new Map();
         await this.host._elfView.prepareLayouts(params.variables, { layoutErrors });
-        const { elfResult, plan, compositePlan, variableErrors } = agentPlans.readPlan(
+        const { elfResult, plan, compositePlan, variableErrors, failedIndices } = agentPlans.readPlan(
             params,
             () => this.host.readElfSymbols(),
             layoutErrors
@@ -450,13 +784,19 @@ class AgentOperations {
         // (deduplicated by name) and navigated per path while decoding, so one struct is not read repeatedly.
         const readItems = [];
         const seenRead = new Set();
+        const requestMetaByKey = new Map();
         for (const item of plan) {
+            requestMetaByKey.set(item.outputKey || item.name, {
+                requestedName: item.requestedName,
+                index: item.requestIndex
+            });
             if (!seenRead.has(item.name)) {
                 seenRead.add(item.name);
                 readItems.push({ name: item.name, address: item.address, size: item.size });
             }
         }
         for (const comp of compositePlan) {
+            requestMetaByKey.set(comp.requestedName, { requestedName: comp.requestedName, index: comp.requestIndex });
             if (!seenRead.has(comp.name)) {
                 seenRead.add(comp.name);
                 readItems.push(
@@ -466,10 +806,15 @@ class AgentOperations {
         }
 
         return this.withProbe(
-            async ({ session, source, temporary }) => {
+            async ({ session, source, temporary, rttYielded }) => {
                 if (temporary && syncStatus)
                     this._postSampling(true, "live.agentSampling", { current: 0, total: count });
                 const result = [];
+                const summary = count > 1 && params.summaryOnly === true ? new Map() : null;
+                const runtimeErrorsByKey = new Map();
+                const runtimeSuccessKeys = new Set();
+                let completed = 0,
+                    lastTimestamp = null;
                 const effectiveIntervalMs = intervalMs;
                 const run = { temporary, cancelled: false, wake: null };
                 (this._sampleRuns ??= new Set()).add(run);
@@ -478,20 +823,46 @@ class AgentOperations {
                     run.wake?.();
                     if (temporary) void this.stopReadIfRunning();
                 });
+                const assertRunning = () => {
+                    if ((temporary && !this.readRunning) || run.cancelled)
+                        throw Object.assign(new Error("Agent sampling was cancelled by the user"), {
+                            code: "AGENT_READ_CANCELLED"
+                        });
+                };
                 try {
                     for (let index = 0; index < count; index++) {
-                        if ((temporary && !this.readRunning) || run.cancelled)
-                            throw Object.assign(new Error("Agent sampling was cancelled by the user"), {
-                                code: "AGENT_READ_CANCELLED"
-                            });
+                        assertRunning();
                         const sampleStart = this.clock.monotonicMs();
-                        result.push(
-                            agentPlans.decodeSample(
-                                plan,
-                                await session.readOnce(this.host._sampling.runtimeReadRanges(readItems, elfResult)),
-                                compositePlan
-                            )
+                        const samples = await session.readOnce(
+                            this.host._sampling.runtimeReadRanges(readItems, elfResult)
                         );
+                        assertRunning();
+                        const sample = agentPlans.decodeSample(plan, samples, compositePlan);
+                        completed++;
+                        lastTimestamp = sample.timestamp;
+                        for (const [name, entry] of Object.entries(sample.values)) {
+                            if (entry?.diagnostic) {
+                                runtimeErrorsByKey.set(name, entry.diagnostic);
+                            } else {
+                                runtimeSuccessKeys.add(name);
+                            }
+                            if (summary) {
+                                if (!summary.has(name)) summary.set(name, newSummary());
+                                const stats = summary.get(name);
+                                if (entry.diagnostic) {
+                                    stats.errors = (stats.errors || 0) + 1;
+                                    stats.lastDiagnostic = entry.diagnostic;
+                                } else if (entry.type === "composite") stats.nonNumeric++;
+                                else
+                                    addValue(
+                                        stats,
+                                        entry.type === "u64" || entry.type === "i64" || entry.valueText === "-0"
+                                            ? (entry.valueText ?? entry.value)
+                                            : entry.value
+                                    );
+                            }
+                        }
+                        if (!summary) result.push(sample);
                         if (temporary && syncStatus)
                             this._postSampling(true, "live.agentSampling", { current: index + 1, total: count });
                         // The interval runs from sample start to sample start, so read time does not stretch it.
@@ -504,57 +875,74 @@ class AgentOperations {
                 } catch (error) {
                     error.details = {
                         ...error.details,
-                        completedSamples: result.length,
+                        completedSamples: completed,
                         requestedSamples: count,
                         intervalMs,
                         source,
-                        lastSampleTimestamp: result.at(-1)?.timestamp ?? null
+                        lastSampleTimestamp: lastTimestamp
                     };
                     throw error;
                 } finally {
                     offAbort?.();
                     this._sampleRuns.delete(run);
                 }
+                const requestedCount = Array.isArray(params.variables) ? params.variables.length : 0;
+                const failures = variableErrors.map((entry, i) => ({ index: failedIndices[i], entry }));
+                for (const [key, diagnostic] of runtimeErrorsByKey) {
+                    if (runtimeSuccessKeys.has(key)) continue;
+                    const meta = requestMetaByKey.get(key);
+                    const reqName = meta.requestedName || key;
+                    const { reason, targetAddress } = diagnostic;
+                    const details = { ...(reason ? { reason } : {}), ...(targetAddress ? { targetAddress } : {}) };
+                    failures.push({
+                        index: meta.index,
+                        entry: {
+                            requestedName: reqName,
+                            error: {
+                                code: diagnostic.code || "LIVE_MEMORY_UNAVAILABLE",
+                                message: diagnostic.message || "Variable read failed",
+                                ...(reason || targetAddress ? { details } : {})
+                            }
+                        }
+                    });
+                }
+                failures.sort((a, b) => a.index - b.index);
+                const allFailedIndices = failures.map((f) => f.index);
+                const combinedErrors = failures.map((f) => f.entry);
+                const failedCount = combinedErrors.length;
+                const succeededCount = Math.max(0, requestedCount - failedCount);
                 return {
                     source,
                     elf: elfResult.elf,
+                    ...(rttYielded ? { rttYielded: true } : {}),
                     ...this.host._writes.firmwareConsistency(elfResult),
-                    samples: result,
-                    ...(variableErrors.length ? { partial: true, variableErrors } : {})
+                    ...(summary
+                        ? { summary: Object.fromEntries(summary), completedSamples: completed, lastTimestamp }
+                        : params.compact === true
+                          ? agentPlans.sampleRows(result)
+                          : { samples: result }),
+                    ...(failedCount
+                        ? {
+                              status: succeededCount > 0 ? "partial" : "error",
+                              partial: succeededCount > 0,
+                              succeeded: succeededCount,
+                              failed: failedCount,
+                              failedIndices: allFailedIndices,
+                              variableErrors: combinedErrors
+                          }
+                        : {})
                 };
             },
             { syncStatus, total: count, allowPausedDebugRead: true, elf: elfResult.elf }
         );
     }
-    async withProbe(handler, options = {}) {
-        if (this.host._debugBridge.replBusy)
-            throw Object.assign(new Error("Wait for the GDB console command before inspecting memory"), {
-                code: "DEBUG_CONTROL_BUSY"
-            });
-        if (this.host._sampling.closing || this.host._sampling.exitUnconfirmed)
-            throw Object.assign(new Error("The previous probe connection has not closed"), {
-                code: "PROBE_EXIT_UNCONFIRMED"
-            });
-        const syncStatus = !!options.syncStatus;
-        const total = options.total || 0;
-        // If the UI is starting sampling, wait briefly for it to connect and then reuse the same Tcl session.
-        const liveDeadline = Date.now() + 7000;
-        while (this.host._sampling.starting && Date.now() < liveDeadline) {
-            await new Promise((resolve) => setTimeout(resolve, 25));
-        }
-
-        let operationLease = null;
-        let startFallback = null;
-        let activeRoute = null;
-        let adoptedOverlay = null;
-        let reserved = false;
+    async _selectExistingProbeSession(options) {
         let session =
             this.host._sampling.running &&
-            (!options.peripheralAccess || (this.host._sampling.intent && !this.host._sampling.session?.stopped))
+            !this.host._sampling.session?.stopped &&
+            (!options.peripheralAccess || this.host._sampling.intent)
                 ? this.host._sampling.session
                 : null;
-        let temporary = false;
-        let checkRoute = () => {};
         let managed;
         let source = "active-sampling";
         if (!session && options.allowPausedDebugRead) {
@@ -600,6 +988,9 @@ class AgentOperations {
             throw Object.assign(new Error("Start sampling or debugging before accessing peripheral registers"), {
                 code: "PERIPHERAL_SAMPLING_REQUIRED"
             });
+        let operationLease = null;
+        let reserved = false;
+        let temporary = false;
         if (!session && options.confirmationId && this._writeReservation?.confirmationId === options.confirmationId) {
             const pending = this._takeWriteReservation();
             if (
@@ -619,6 +1010,40 @@ class AgentOperations {
                 });
             }
         }
+        return { session, managed, source, operationLease, reserved, temporary };
+    }
+    async withProbe(handler, options = {}) {
+        if (this.host._debugBridge.replBusy)
+            throw Object.assign(new Error("Wait for the GDB console command before inspecting memory"), {
+                code: "DEBUG_CONTROL_BUSY"
+            });
+        if (this.host._sampling.closing || this.host._sampling.exitUnconfirmed)
+            throw Object.assign(new Error("The previous probe connection has not closed"), {
+                code: "PROBE_EXIT_UNCONFIRMED"
+            });
+        const syncStatus = !!options.syncStatus;
+        const total = options.total || 0;
+        // If the UI is starting sampling, wait briefly for it to connect and then reuse the same Tcl session.
+        const liveDeadline = this.clock.now() + 7000;
+        while (this.host._sampling.starting && this.clock.now() < liveDeadline) {
+            await new Promise((resolve) => this.clock.schedule(resolve, 25));
+        }
+        if (this.host._debugBridge.replBusy)
+            throw Object.assign(new Error("Wait for the GDB console command before inspecting memory"), {
+                code: "DEBUG_CONTROL_BUSY"
+            });
+        if (this.host._sampling.closing || this.host._sampling.exitUnconfirmed)
+            throw Object.assign(new Error("The previous probe connection has not closed"), {
+                code: "PROBE_EXIT_UNCONFIRMED"
+            });
+
+        let startFallback = null;
+        let activeRoute = null;
+        let adoptedOverlay = null;
+        let rttYielded = false;
+        let checkRoute = () => {};
+        let { session, managed, source, operationLease, reserved, temporary } =
+            await this._selectExistingProbeSession(options);
         if (!session) {
             const router = this._router();
             const resolved = router.requireOperation("sampling", { allowOverlay: false });
@@ -627,23 +1052,49 @@ class AgentOperations {
                 throw Object.assign(new Error("Another Agent variable read is in progress"), {
                     code: "AGENT_READ_BUSY"
                 });
-            // An RTT-owned session is not shared; it gives way and comes back once this read ends.
-            await this.host._rtt?.yieldOwnSession("agentRead");
             if (
                 this.host._downloadRunning ||
                 this.host._chipInfoRunning ||
                 this.host.debugLaunch.starting ||
-                this.host.debugLaunch.liveSession()
+                this.host.debugLaunch.liveSession() ||
+                this.host.debugLaunch.managedServer ||
+                this.host._debugBridge?.hasAnySession
             ) {
                 throw Object.assign(new Error("The debug probe is busy with another operation"), {
                     code: "PROBE_BUSY",
                     details: {
                         activeOperation:
-                            this.host.debugLaunch.starting || this.host.debugLaunch.liveSession() ? "debug" : "probe",
+                            this.host.debugLaunch.starting ||
+                            this.host.debugLaunch.liveSession() ||
+                            this.host.debugLaunch.managedServer ||
+                            this.host._debugBridge?.hasAnySession
+                                ? "debug"
+                                : "probe",
                         debugState: this.host._debugBridge.agentStatus().state
                     }
                 });
             }
+            this.host._probeCoordinator?.assertAvailable?.("agentRead", ["rtt"]);
+            const rttStatus = this.host._rtt?.status?.();
+            if (
+                rttStatus?.state === "running" &&
+                rttStatus?.source === "own-session" &&
+                this.host._rttTerminals?.agentSettings?.()?.recording?.enabled === true
+            ) {
+                throw Object.assign(
+                    new Error(
+                        "RTT recording is active on its own probe session; stop RTT recording before running variables_read, or attach through active sampling/debugging"
+                    ),
+                    {
+                        code: "PROBE_BUSY",
+                        activeOperation: "rtt",
+                        details: { activeOperation: "rtt", requestedOperation: "agentRead", recording: true }
+                    }
+                );
+            }
+            // An RTT-owned session is not shared; it gives way and comes back once this read ends.
+            const yielded = await this.host._rtt?.yieldOwnSession("agentRead");
+            if (yielded === true) rttYielded = true;
             operationLease = this.host._probeCoordinator.acquire("agentRead");
             this._readLease = operationLease;
             this.readCancelled = false;
@@ -653,12 +1104,19 @@ class AgentOperations {
             });
             this._readPreparation = preparation;
             const assertActive = () => {
-                if (operationLease.released || this.readCancelled || this._readLease !== operationLease)
+                if (
+                    this.host._probeCoordinator.closed ||
+                    operationLease.released ||
+                    this.readCancelled ||
+                    this._readLease !== operationLease
+                )
                     throw Object.assign(new Error("Agent variable read was cancelled"), {
                         code: "AGENT_READ_CANCELLED"
                     });
             };
             try {
+                if (this.host._probeCoordinator.idleClosing) await this.host._probeCoordinator.waitForIdleRelease();
+                assertActive();
                 const sessionHandlers = {
                     onConnectionConfirmed: () => {
                         const policy = sessionPolicyFor(session);
@@ -769,7 +1227,7 @@ class AgentOperations {
                     await ensureStarted();
             }
             if (options.elf) assertSessionElfMatches(managed || session, options.elf);
-            const result = await handler({ session, source, temporary, ensureStarted });
+            const result = await handler({ session, source, temporary, ensureStarted, rttYielded });
             if (
                 temporary &&
                 options.holdWriteConfirmation &&
@@ -834,10 +1292,20 @@ class AgentOperations {
         return {
             source: result.source,
             elf: result.elf,
+            ...(result.rttYielded ? { rttYielded: true } : {}),
             firmwareConsistency: result.firmwareConsistency,
             ...(result.warnings ? { warnings: result.warnings } : {}),
             ...result.samples[0],
-            ...(result.variableErrors ? { partial: true, variableErrors: result.variableErrors } : {})
+            ...(result.variableErrors
+                ? {
+                      status: result.status,
+                      partial: result.partial,
+                      succeeded: result.succeeded,
+                      failed: result.failed,
+                      failedIndices: result.failedIndices,
+                      variableErrors: result.variableErrors
+                  }
+                : {})
         };
     }
     async sampleVariables(params, _syncStatus = true, context = null) {
@@ -846,19 +1314,53 @@ class AgentOperations {
         return this._runSamples(params, count, intervalMs, true, context);
     }
     // Reads and decodes the Cortex-M fault registers; shares the _chipInfoRunning lock with chip.read (only one
-    // one-shot OpenOCD process at a time)
+    // one-shot OpenOCD process at a time), or reads SCB/CPU registers directly via DAP when paused in debug.
     async readFault() {
-        const busy = (key, code) => {
-            throw Object.assign(new Error(this.host._t(key)), { i18nKey: key, code });
+        const busy = (key, code, activeOperation) => {
+            throw Object.assign(new Error(this.host._t(key)), {
+                i18nKey: key,
+                code,
+                ...(activeOperation
+                    ? { activeOperation, details: { activeOperation, requestedOperation: "faultRead" } }
+                    : {})
+            });
         };
+        const bridge = this.host._debugBridge;
+        const debugActive = Boolean(
+            this.host.debugLaunch.starting ||
+            this.host.debugLaunch.liveSession() ||
+            this.host.debugLaunch.managedServer ||
+            bridge?.hasAnySession
+        );
+        if (debugActive) {
+            if (
+                !this.host.debugLaunch.starting &&
+                bridge?.paused &&
+                !bridge.conflict &&
+                !bridge.transitionKind &&
+                !bridge.writing &&
+                !bridge.replBusy &&
+                bridge.activeSession?.type === "emberprobe"
+            ) {
+                const { readPausedDebugFault } = require("./faultService");
+                return readPausedDebugFault(bridge, {
+                    faultService: this.host._faultService,
+                    elfService: this.host._elfService,
+                    functionsProvider: () => this.host.readElfSymbols?.().functions || []
+                });
+            }
+            busy("chip.busyDebug", "PROBE_BUSY", "debug");
+        }
         const router = this._router();
         const faultResolved = router.requireOperation("faultRead");
         if (this.host._chipInfoRunning) busy("chip.reading", "CHIP_READ_RUNNING");
-        if (this.host._downloadRunning) busy("chip.busyDownload", "PROBE_BUSY");
-        if (this.host._sampling.running) busy("chip.busyLive", "PROBE_BUSY");
-        if (this.readRunning) busy("chip.busyAgent", "PROBE_BUSY");
-        if (this.host.debugLaunch.starting || this.host.debugLaunch.liveSession()) busy("chip.busyDebug", "PROBE_BUSY");
-        const elfLoad = this.host._elfService.load().catch(() => null);
+        if (this.host._downloadRunning) busy("chip.busyDownload", "PROBE_BUSY", "download");
+        if (this.host._sampling.running) busy("chip.busyLive", "PROBE_BUSY", "liveWatch");
+        if (this.readRunning) busy("chip.busyAgent", "PROBE_BUSY", "agentRead");
+        this.host._probeCoordinator?.assertAvailable("chipInfo", ["rtt"]);
+        const elf = await this.host._elfService.load().catch(() => null);
+        const { assertCortexMTarget } = require("./faultService");
+        assertCortexMTarget({ configuration: this.host._configurationStore?.snapshot?.() }, this.host._elfService, elf);
         await faultResolved.facet.validateConfig?.();
         await this.host._rtt?.yieldOwnSession("chipInfo");
         const lease = this.host._probeCoordinator.acquire("chipInfo");
@@ -866,10 +1368,11 @@ class AgentOperations {
         let exitUnconfirmed = false;
         try {
             const { cwd } = this.host._commandContext();
-            await elfLoad;
+            if (this.host._probeCoordinator.idleClosing) await this.host._probeCoordinator.waitForIdleRelease();
             router.assertOperationCurrent(faultResolved, "faultRead");
             const assertLease = () => {
-                if (lease.released) busy("chip.busyAgent", "PROBE_BUSY");
+                if (lease.released)
+                    busy("chip.busyAgent", "PROBE_BUSY", this.host._probeCoordinator.firstActive() || "agentRead");
                 router.assertOperationCurrent(faultResolved, "faultRead");
             };
             return await faultResolved.facet.read(

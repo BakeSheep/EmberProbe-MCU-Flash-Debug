@@ -30,11 +30,22 @@ const MEMBER_LOCAL_FAILURES = new Set([
     "LIVE_LAYOUT_UNSUPPORTED",
     "LIVE_MEMBER_MISSING",
     "LIVE_POINTER_CYCLE",
-    "LIVE_NULL_POINTER"
+    "LIVE_NULL_POINTER",
+    "LIVE_POINTER_MISALIGNED"
 ]);
 
 function failure(code, message) {
     return Object.assign(new Error(message), { code });
+}
+
+function runtimeDiagnostic(error) {
+    const { reason, targetAddress } = error.details || {};
+    return {
+        code: error.code,
+        message: error.message,
+        ...(reason ? { reason } : {}),
+        ...(targetAddress ? { targetAddress } : {})
+    };
 }
 
 // The time limit, unlike the byte/read limits, depends on link latency rather than the plan.
@@ -60,6 +71,7 @@ function runtimeFailureReason(code) {
             LIVE_ADDRESS_NOT_RAM: "not-ram",
             LIVE_MEMORY_UNAVAILABLE: "memory-unavailable",
             LIVE_POINTER_CYCLE: "cycle",
+            LIVE_POINTER_MISALIGNED: "misaligned",
             LIVE_READ_BUDGET_EXCEEDED: "expansion-budget",
             LIVE_OBJECT_CHANGED: "changing"
         }[code] ||
@@ -136,6 +148,39 @@ class RuntimeObjectReader {
         if (!Number.isSafeInteger(size) || size <= 0 || size > 65536)
             throw failure("LIVE_LAYOUT_UNSUPPORTED", "Runtime object size is unavailable or oversized");
         return size;
+    }
+    naturalAlign(id, seen = new Set()) {
+        if (seen.has(id)) return 1;
+        let type;
+        try {
+            type = this.type(id);
+        } catch {
+            return 1;
+        }
+        if (type.unobservable) return 1;
+        if (type.kind === "scalar") {
+            const bytes = type.watchType ? elf.typeByteLength(type.watchType) : type.byteSize || 1;
+            return Math.min(8, Math.max(1, bytes || 1));
+        }
+        if (type.kind === "pointer" || type.kind === "reference") return type.byteSize === 8 ? 8 : 4;
+        const nextSeen = new Set(seen);
+        nextSeen.add(id);
+        if (type.kind === "array") return this.naturalAlign(type.target, nextSeen);
+        if ((type.kind === "class" || type.kind === "union") && Array.isArray(type.fields) && type.fields.length) {
+            let maxAlign = 1;
+            for (const field of type.fields) {
+                if (field.unobservable || Number.isInteger(field.bitSize) || field.dataBitOffset !== undefined)
+                    continue;
+                const fieldAlign = this.naturalAlign(field.type, nextSeen);
+                if (fieldAlign > 1 && Number.isSafeInteger(field.offset) && field.offset % fieldAlign !== 0) {
+                    // Packed struct/class: natural alignment is 1.
+                    return 1;
+                }
+                if (fieldAlign > maxAlign) maxAlign = fieldAlign;
+            }
+            return maxAlign;
+        }
+        return 1;
     }
     inRange(address, size) {
         return (
@@ -290,6 +335,7 @@ class RuntimeObjectReader {
             address,
             type: field.type,
             field,
+            fromDirectDeref: false,
             writeConst: !!object.writeConst || type.isConst,
             writeForbidden:
                 !!object.writeForbidden ||
@@ -367,7 +413,18 @@ class RuntimeObjectReader {
             throw failure("LIVE_LAYOUT_UNSUPPORTED", "Runtime reference storage must be 32 bits");
         const address = await this.pointer(object);
         if (!address) throw failure("LIVE_NULL_POINTER", "Runtime pointer is null");
-        object = { address, type: type.target, writeForbidden: object.writeForbidden };
+        const blocked = (code, reason) => {
+            const targetAddress = "0x" + address.toString(16).toUpperCase();
+            return Object.assign(failure(code, `Runtime pointer target ${targetAddress} ${reason}`), {
+                details: { targetAddress }
+            });
+        };
+        if (!this.inRange(address, 1)) throw blocked("LIVE_ADDRESS_NOT_RAM", "is outside verified RAM");
+        const align = this.naturalAlign(type.target);
+        if (align > 1 && address % align !== 0) {
+            throw blocked("LIVE_POINTER_MISALIGNED", `is not ${align}-byte aligned`);
+        }
+        object = { address, type: type.target, fromDirectDeref: true, writeForbidden: object.writeForbidden };
         return dynamic ? this.dynamic(object) : object;
     }
     async dynamic(object) {
@@ -717,6 +774,24 @@ class RuntimeObjectReader {
             }
             if (type.kind === "pointer") {
                 const explicit = segment.kind === "dereference" || segment.name === "value";
+                if (segment.kind === "index") {
+                    if (writing) throw invalid("Pointer writes require an explicit dereference path");
+                    if (type.pointerTarget && type.pointerTarget !== "data") throw invalid("Opaque pointer target");
+                    if (!Number.isSafeInteger(segment.index) || segment.index < 0)
+                        throw invalid("Pointer index must be a non-negative integer");
+                    const baseTarget = await this.dereference(object, segment.index === 0);
+                    const stride = this.size(baseTarget.type);
+                    const targetAddress = baseTarget.address + segment.index * stride;
+                    if (!Number.isSafeInteger(targetAddress) || targetAddress + stride > 0x100000000)
+                        throw failure("LIVE_ADDRESS_NOT_RAM", "Indexed pointer points outside addressable memory");
+                    object = {
+                        ...baseTarget,
+                        address: targetAddress,
+                        fromDirectDeref: false,
+                        writeForbidden: true
+                    };
+                    continue;
+                }
                 if (!explicit && writing) throw invalid("Pointer writes require an explicit dereference path");
                 if (type.pointerTarget && type.pointerTarget !== "data") throw invalid("Opaque pointer target");
                 object = await this.dereference(object);
@@ -746,6 +821,12 @@ class RuntimeObjectReader {
                         : storage.named && segment.name === "value"
                           ? 0
                           : storage.labels?.indexOf(segment.name);
+                if (segment.kind === "member" && (!Number.isSafeInteger(position) || position < 0))
+                    throw invalid(
+                        writing && ["size", "capacity", "length"].includes(segment.name)
+                            ? "Runtime container metadata is read-only"
+                            : "Unknown runtime container member"
+                    );
                 if (!Number.isSafeInteger(position) || position < 0 || position >= storage.count)
                     throw invalid("Runtime container index is out of range");
                 object = await this.containerElement(object, type, storage, position);
@@ -761,6 +842,61 @@ class RuntimeObjectReader {
             else throw invalid("Runtime path is not a single typed member");
         }
         return object;
+    }
+    async _pointerTree(object, type, depth, next, followPointers, maxNodes, path) {
+        const pointerValue = await this.pointer(object);
+        const identity = {
+            typeName: type.typeName || type.kind,
+            isPointer: true,
+            pointerTarget: type.pointerTarget,
+            address: object.address,
+            valueText: formatPointer(pointerValue)
+        };
+        const leaf = (reason = undefined, code = undefined) => ({
+            kind: "scalar",
+            type: "u32",
+            ...identity,
+            value: pointerValue,
+            ...(reason ? { unavailable: reason } : {}),
+            // Read-budget leaves say so; views then suggest collapsing groups or pausing.
+            ...(code === "LIVE_READ_BUDGET_EXCEEDED" ? { unavailableCode: code } : {})
+        });
+        if (!followPointers || !pointerValue) return leaf();
+        if (["void", "function", "incomplete"].includes(type.pointerTarget)) return leaf("opaque-pointee");
+        if (this.pointerExpansionStopped) return leaf("expansion-budget", "LIVE_READ_BUDGET_EXCEEDED");
+        try {
+            const target = this.type(type.target);
+            if (
+                target.unobservable ||
+                !["scalar", "class", "union", "array", "pointer", "reference"].includes(target.kind) ||
+                (target.kind === "scalar" && !target.watchType)
+            )
+                return leaf("opaque-pointee");
+            // A closed pointer keeps its address; its target is read once the view opens it.
+            if (!this.opened(path)) return { ...leaf(), collapsed: true };
+            const value = await this.tree(
+                await this.dereference(object),
+                depth + 1,
+                next,
+                followPointers,
+                maxNodes,
+                path + ".value",
+                true
+            );
+            if (value.kind === "unavailable") return leaf(value.unobservable || "opaque-pointee");
+            // An unreadable target keeps the pointer row with its address and reason.
+            if (value.unavailableCode) return leaf(value.unavailable, value.unavailableCode);
+            return {
+                kind: "class",
+                ...identity,
+                pointerValue,
+                members: [{ name: "value", ...value }]
+            };
+        } catch (error) {
+            if (!error.code?.startsWith("LIVE_")) throw error;
+            if (error.code === "LIVE_READ_BUDGET_EXCEEDED") this.pointerExpansionStopped = true;
+            return leaf(runtimeFailureReason(error.code), error.code);
+        }
     }
     async tree(
         object,
@@ -787,13 +923,11 @@ class RuntimeObjectReader {
             let type = this.type(object.type);
             if (type.unobservable)
                 return { kind: "unavailable", typeName: type.typeName, unobservable: type.unobservable };
-            // A child may use what is left except a small reserve for each later sibling, so a deep group
-            // early in a struct is not cut short while shallow siblings leave nodes unused, and a large
-            // one still leaves every later sibling its share up to BRANCH_RESERVE_NODES.
             const branchBudget = (remaining) => {
                 const rest = Math.max(0, maxNodes - this.nodes);
-                const share = Math.floor(rest / remaining);
-                return this.nodes + rest - (remaining - 1) * Math.min(BRANCH_RESERVE_NODES, share);
+                return (
+                    this.nodes + rest - (remaining - 1) * Math.min(BRANCH_RESERVE_NODES, Math.floor(rest / remaining))
+                );
             };
             const unavailable = () => ({
                 kind: "unavailable",
@@ -817,59 +951,7 @@ class RuntimeObjectReader {
                 };
             }
             if (type.kind === "pointer") {
-                const pointerValue = await this.pointer(object);
-                const identity = {
-                    typeName: type.typeName || type.kind,
-                    isPointer: true,
-                    pointerTarget: type.pointerTarget,
-                    address: object.address,
-                    valueText: formatPointer(pointerValue)
-                };
-                const leaf = (reason = undefined, code = undefined) => ({
-                    kind: "scalar",
-                    type: "u32",
-                    ...identity,
-                    value: pointerValue,
-                    ...(reason ? { unavailable: reason } : {}),
-                    // Read-budget leaves say so; views then suggest collapsing groups or pausing.
-                    ...(code === "LIVE_READ_BUDGET_EXCEEDED" ? { unavailableCode: code } : {})
-                });
-                if (!followPointers || !pointerValue) return leaf();
-                if (["void", "function", "incomplete"].includes(type.pointerTarget)) return leaf("opaque-pointee");
-                if (this.pointerExpansionStopped) return leaf("expansion-budget", "LIVE_READ_BUDGET_EXCEEDED");
-                try {
-                    const target = this.type(type.target);
-                    if (
-                        target.unobservable ||
-                        !["scalar", "class", "union", "array", "pointer", "reference"].includes(target.kind) ||
-                        (target.kind === "scalar" && !target.watchType)
-                    )
-                        return leaf("opaque-pointee");
-                    // A closed pointer keeps its address; its target is read once the view opens it.
-                    if (!this.opened(path)) return { ...leaf(), collapsed: true };
-                    const value = await this.tree(
-                        await this.dereference(object),
-                        depth + 1,
-                        next,
-                        followPointers,
-                        maxNodes,
-                        path + ".value",
-                        true
-                    );
-                    if (value.kind === "unavailable") return leaf(value.unobservable || "opaque-pointee");
-                    // An unreadable target keeps the pointer row with its address and reason.
-                    if (value.unavailableCode) return leaf(value.unavailable, value.unavailableCode);
-                    return {
-                        kind: "class",
-                        ...identity,
-                        pointerValue,
-                        members: [{ name: "value", ...value }]
-                    };
-                } catch (error) {
-                    if (!error.code?.startsWith("LIVE_")) throw error;
-                    if (error.code === "LIVE_READ_BUDGET_EXCEEDED") this.pointerExpansionStopped = true;
-                    return leaf(runtimeFailureReason(error.code), error.code);
-                }
+                return await this._pointerTree(object, type, depth, next, followPointers, maxNodes, path);
             }
             if (
                 !open &&
@@ -1013,14 +1095,23 @@ class RuntimeObjectReader {
             }
             if (type.kind !== "scalar" || !type.watchType)
                 throw failure("LIVE_LAYOUT_UNSUPPORTED", "Runtime scalar type is unavailable");
-            const bytes = await this.memory(object.address, this.size(object.type));
             const bits = object.field?.bitSize;
-            const decoded = bits
-                ? elf.decodeBitfieldValue(bytes, type.watchType, object.field.bitOffset || 0, bits)
-                : {
-                      value: elf.decodeValue(bytes, type.watchType),
-                      valueText: elf.decodeValueText(bytes, type.watchType)
-                  };
+            let bytes;
+            let decoded;
+            if (bits) {
+                const rawBitOffset = object.field.bitOffset || 0;
+                const byteAdvance = Math.floor(rawBitOffset / 8);
+                const bitOffset = rawBitOffset % 8;
+                const readSize = Math.ceil((bitOffset + bits) / 8);
+                bytes = await this.memory(object.address + byteAdvance, readSize);
+                decoded = elf.decodeBitfieldValue(bytes, type.watchType, bitOffset, bits);
+            } else {
+                bytes = await this.memory(object.address, this.size(object.type));
+                decoded = {
+                    value: elf.decodeValue(bytes, type.watchType),
+                    valueText: elf.decodeValueText(bytes, type.watchType)
+                };
+            }
             return {
                 kind: "scalar",
                 type: type.watchType,
@@ -1076,6 +1167,7 @@ class RuntimeObjectReader {
     // is read whole only when it replaces several reads that together cover most of it, so an opened
     // root with every group open costs one read instead of one per group.
     async prefetch(object, type, path = "") {
+        if (object.field?.bitSize || type.kind === "scalar") return;
         if (type.byteSize && type.byteSize <= 256) {
             await this.memory(object.address, type.byteSize);
             return;
@@ -1131,8 +1223,13 @@ class RuntimeObjectReader {
     // A dereferenced char shows up to 32 bytes of the string it starts. The read stays
     // inside one verified memory range and within the per-cycle budget.
     async stringPreview(object) {
+        if (!object.fromDirectDeref || object.field?.bitSize) return null;
         const type = this.type(object.type);
-        if (type.kind !== "scalar" || !["u8", "i8"].includes(type.watchType) || !/\bchar\b/.test(type.typeName || ""))
+        if (
+            type.kind !== "scalar" ||
+            !["u8", "i8"].includes(type.watchType) ||
+            !/^(?:const\s+|volatile\s+)*char(?:\s+(?:const|volatile))*$/i.test((type.typeName || "").trim())
+        )
             return null;
         const range = this.item.runtimeRanges?.find(
             (entry) => object.address >= entry.start && object.address < entry.end
@@ -1285,5 +1382,6 @@ module.exports = {
     RUNTIME_CYCLE_BYTES,
     RUNTIME_CYCLE_READS,
     MAX_DISPLAY_NODES,
-    runtimeFailureReason
+    runtimeFailureReason,
+    runtimeDiagnostic
 };

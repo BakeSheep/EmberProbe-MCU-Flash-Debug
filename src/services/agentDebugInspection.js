@@ -93,7 +93,47 @@ class AgentDebugInspection {
         }
     }
 
-    async inspect(params = {}) {
+    async snapshot(params = {}) {
+        const context = this.context();
+        const count = integer(params.count, 20, 1, 100, "count");
+        const threads = await this.inspect({ action: "threads" });
+        this.assertCurrent(context);
+        const threadList = threads.threads || [];
+        const currentBridgeThread =
+            Number.isInteger(this.bridge.threadId) && threadList.some((t) => t.id === this.bridge.threadId)
+                ? this.bridge.threadId
+                : undefined;
+        const threadId =
+            params.threadId ?? currentBridgeThread ?? (threadList.length === 1 ? threadList[0].id : undefined);
+        if (threadId === undefined) return { ...threads, needsThread: true };
+        const stack = await this.inspect({ action: "stack", threadId, count: params.frames ?? 5 }, threads);
+        this.assertCurrent(context);
+        const result = { ...stack, threadId, threads: threadList };
+        const frame = stack.stackFrames[0]?.frame;
+        if (!frame) return result;
+        const { scopes } = await this.inspect({ action: "scopes", frame });
+        this.assertCurrent(context);
+        const local = scopes.find(
+            (s) => s.reference && !s.expensive && (s.presentationHint === "locals" || s.name === "Locals")
+        );
+        if (!local) return { ...result, scopes };
+        const localResult = await this.inspect({ action: "variables", reference: local.reference, count });
+        this.assertCurrent(context);
+        return {
+            ...result,
+            scopes,
+            locals: localResult.variables,
+            ...(Number.isInteger(localResult.total)
+                ? {
+                      localsTotal: localResult.total,
+                      localsHasMore: localResult.hasMore,
+                      localsNextStart: localResult.nextStart
+                  }
+                : {})
+        };
+    }
+
+    async inspect(params = {}, cachedThreads = undefined) {
         const { action } = params;
         if (!["threads", "stack", "scopes", "variables"].includes(action))
             throw fail("DEBUG_INSPECTION_INVALID", "Choose threads, stack, scopes or variables");
@@ -105,14 +145,22 @@ class AgentDebugInspection {
             const threadId = integer(params.threadId, undefined, 1, Number.MAX_SAFE_INTEGER, "threadId");
             const startFrame = integer(params.start, 0, 0, 100000, "start");
             const levels = integer(params.count, 20, 1, 100, "count");
-            const threads = await this.request(context, "threads", {});
+            const threads = cachedThreads || (await this.request(context, "threads", {}));
             if (!(threads.threads || []).some((thread) => thread.id === threadId))
-                throw fail("DEBUG_TASK_EXITED", "The requested debug thread no longer exists");
+                throw fail(
+                    "DEBUG_TASK_EXITED",
+                    "No matching thread. Use a current threadId from debug_inspect(threads). RTOS taskKey identifies a TCB."
+                );
             result = await this.request(context, "stackTrace", { threadId, startFrame, levels });
             result.stackFrames = (result.stackFrames || []).map(({ id, ...frame }) => ({
                 ...frame,
                 frame: this.handle(id, "frame")
             }));
+            result.start = startFrame;
+            if (Number.isInteger(result.totalFrames)) {
+                result.hasMore = startFrame + result.stackFrames.length < result.totalFrames;
+                result.nextStart = result.hasMore ? startFrame + result.stackFrames.length : null;
+            }
         } else if (action === "scopes") {
             result = await this.request(context, "scopes", { frameId: this.resolve(params.frame, "frame") });
             result.scopes = (result.scopes || []).map(({ variablesReference, ...scope }) => ({
@@ -135,6 +183,13 @@ class AgentDebugInspection {
                 ...variable,
                 reference: this.handle(child, "variable")
             }));
+            result.start = start;
+            if (Number.isInteger(result.total)) {
+                result.hasMore = start + result.variables.length < result.total;
+                result.nextStart = result.hasMore ? start + result.variables.length : null;
+            } else if (typeof result.hasMore === "boolean") {
+                result.nextStart = result.hasMore ? start + result.variables.length : null;
+            }
         }
         return this.identified(result, context);
     }
@@ -152,6 +207,40 @@ class AgentDebugInspection {
     // call: it reads target memory like the Variables view and never changes state. The path is checked
     // here too, so a rejected expression gets its own code instead of the adapter's display error.
     async evaluate(params = {}) {
+        if (params.expressions !== undefined) {
+            if (
+                params.expression !== undefined ||
+                !Array.isArray(params.expressions) ||
+                !params.expressions.length ||
+                params.expressions.length > 16
+            )
+                throw fail("DEBUG_INSPECTION_INVALID", "Choose one expression or 1..16 expressions");
+            const context = this.context(),
+                results = [];
+            for (const expression of params.expressions) {
+                this.assertCurrent(context);
+                try {
+                    results.push(await this.evaluate({ expression, frame: params.frame }));
+                } catch (error) {
+                    this.assertCurrent(context);
+                    results.push({ error: { code: error.code || "DEBUG_EVALUATION_FAILED", message: error.message } });
+                }
+            }
+            this.assertCurrent(context);
+            const failedIndices = results.flatMap((item, index) => (item.error ? [index] : []));
+            const failed = failedIndices.length;
+            const succeeded = results.length - failed;
+            return this.identified(
+                {
+                    results,
+                    succeeded,
+                    failed,
+                    failedIndices,
+                    status: failed ? (succeeded ? "partial" : "error") : "ok"
+                },
+                context
+            );
+        }
         const expression = params?.expression;
         if (typeof expression !== "string" || !expression.trim() || expression.length > MAX_EXPRESSION)
             throw fail(
@@ -176,13 +265,106 @@ class AgentDebugInspection {
         return this.identified({ ...result, reference: this.handle(variablesReference, "variable") }, context);
     }
 
-    // Raw reads stay in the Code and SRAM regions of the Cortex-M map. Peripheral, external-device and system
-    // addresses may have read side effects (clearing a status flag, popping a FIFO); peripherals.read checks
-    // those per register against the SVD instead.
+    _isAllowedRange(address, length) {
+        return address + length <= READABLE_MEMORY_END;
+    }
+
+    async readRanges({ ranges = undefined, address = undefined, length = undefined }) {
+        if (
+            address !== undefined ||
+            length !== undefined ||
+            !Array.isArray(ranges) ||
+            ranges.length < 1 ||
+            ranges.length > 16
+        )
+            throw fail("DEBUG_INSPECTION_INVALID", "Choose a single address or 1..16 ranges");
+        let total = 0;
+        const sorted = ranges
+            .map((item, index) => {
+                const start = memoryAddress(item?.address);
+                const size = integer(item?.length, 64, 1, MAX_MEMORY_READ, "length");
+                total += size;
+                if (!this._isAllowedRange(start, size))
+                    throw fail("MEMORY_REGION_NOT_ALLOWED", "Range outside Code or SRAM");
+                return { start, end: start + size, index };
+            })
+            .sort((a, b) => a.start - b.start);
+        if (total > MAX_MEMORY_READ) throw fail("DEBUG_INSPECTION_INVALID", "Combined memory read exceeds 4096 bytes");
+        const context = this.context(),
+            results = [];
+        for (let i = 0; i < sorted.length;) {
+            const first = i,
+                start = sorted[i].start;
+            let end = sorted[i++].end;
+            while (i < sorted.length && sorted[i].start <= end) end = Math.max(end, sorted[i++].end);
+            const group = sorted.slice(first, i);
+            this.assertCurrent(context);
+            let value, error;
+            try {
+                value = await this.readMemory({ address: start, length: end - start });
+            } catch (e) {
+                error = { code: e.code || "MEMORY_READ_FAILED", message: e.message };
+            }
+            this.assertCurrent(context);
+            if (error && group.length > 1) {
+                // One unmapped range in a merged span must not fail its valid neighbors.
+                for (const item of group) {
+                    const size = item.end - item.start;
+                    this.assertCurrent(context);
+                    try {
+                        const single = await this.readMemory({ address: item.start, length: size });
+                        results[item.index] = {
+                            address: hex(item.start),
+                            length: size,
+                            hex: single.hex,
+                            unreadableBytes: single.unreadableBytes
+                        };
+                    } catch (e) {
+                        this.assertCurrent(context);
+                        results[item.index] = {
+                            address: hex(item.start),
+                            length: size,
+                            error: { code: e.code || "MEMORY_READ_FAILED", message: e.message }
+                        };
+                    }
+                }
+                continue;
+            }
+            for (const item of group) {
+                const data = value?.hex.slice(2 * (item.start - start), 2 * (item.end - start));
+                const size = item.end - item.start;
+                results[item.index] = {
+                    address: hex(item.start),
+                    length: size,
+                    ...(error ? { error } : { hex: data, unreadableBytes: size - data.length / 2 })
+                };
+            }
+        }
+        const failedIndices = [];
+        for (let i = 0; i < results.length; i++) {
+            if (results[i]?.error) failedIndices.push(i);
+        }
+        const failed = failedIndices.length;
+        const succeeded = results.length - failed;
+        return this.identified(
+            {
+                status: failed ? (succeeded ? "partial" : "error") : "ok",
+                succeeded,
+                failed,
+                ...(failed ? { failedIndices } : {}),
+                results
+            },
+            context
+        );
+    }
+
+    // Raw reads stay in the Code and SRAM regions of the Cortex-M map.
+    // Peripheral and system addresses may have read side effects; peripherals.read checks those per register.
     async readMemory(params = {}) {
+        if (params.ranges !== undefined) return this.readRanges(params);
         const address = memoryAddress(params?.address);
         const length = integer(params?.length, 64, 1, MAX_MEMORY_READ, "length");
-        if (address + length > READABLE_MEMORY_END)
+        if (!this._isAllowedRange(address, length))
             throw Object.assign(
                 fail("MEMORY_REGION_NOT_ALLOWED", "Raw memory reads are limited to 0x00000000-0x3FFFFFFF"),
                 { details: { address: hex(address), length, limit: hex(READABLE_MEMORY_END - 1) } }

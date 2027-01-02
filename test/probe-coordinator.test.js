@@ -28,7 +28,11 @@ assert.strictEqual(coordinator.firstActive(["chipInfo", "download"]), "download"
 assert.throws(
     () => coordinator.acquire("chipInfo"),
     (error) =>
-        error.code === "PROBE_BUSY" && error.requestedOperation === "chipInfo" && error.activeOperation === "download"
+        error.code === "PROBE_BUSY" &&
+        error.requestedOperation === "chipInfo" &&
+        error.activeOperation === "download" &&
+        error.details?.activeOperation === "download" &&
+        error.details?.requestedOperation === "chipInfo"
 );
 
 download.release();

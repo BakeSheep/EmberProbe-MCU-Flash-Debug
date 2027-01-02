@@ -230,6 +230,52 @@ function compileReadBatches(
     return batches;
 }
 
+const MAX_SCATTER_READ_GAP_BYTES = 4;
+const MAX_READ_BATCH_CACHE_ENTRIES = 8;
+
+function getCachedReadBatches(cache, { items, ranges, scatterReads, mode, reservedBytes = 0, reservedCommands = 0 }) {
+    const cached = cache.find(
+        (entry) =>
+            entry.ranges === ranges &&
+            entry.scatterReads === scatterReads &&
+            entry.mode === mode &&
+            entry.reservedBytes === reservedBytes &&
+            entry.reservedCommands === reservedCommands &&
+            entry.items.length === items.length &&
+            entry.items.every((saved, index) => {
+                const item = items[index];
+                return (
+                    saved.item === item &&
+                    saved.name === item.name &&
+                    saved.address === item.address &&
+                    saved.size === item.size
+                );
+            })
+    );
+    if (cached) return cached.batches;
+    // Scatter queues separate ranges in one DAP run. Limit gap expansion to one RAM word;
+    // larger gaps add transfers without saving an RPC. Ordinary reads retain their broader heuristic.
+    const batches = compileReadBatches(
+        items,
+        ranges,
+        mode === "debug",
+        reservedBytes,
+        scatterReads ? MAX_SCATTER_READ_GAP_BYTES : undefined,
+        reservedCommands
+    );
+    if (cache.length >= MAX_READ_BATCH_CACHE_ENTRIES) cache.shift();
+    cache.push({
+        ranges,
+        scatterReads,
+        mode,
+        reservedBytes,
+        reservedCommands,
+        items: items.map((item) => ({ item, name: item.name, address: item.address, size: item.size })),
+        batches
+    });
+    return batches;
+}
+
 module.exports = {
     MAX_DEBUG_CYCLE_MS,
     MAX_DEBUG_READ_BYTES,
@@ -244,5 +290,6 @@ module.exports = {
     sameConsumerItems,
     validateManagedReadPlan,
     partitionManagedReadPlan,
-    compileReadBatches
+    compileReadBatches,
+    getCachedReadBatches
 };

@@ -601,12 +601,60 @@ class ConnectedProbes {
         this.refresh().catch((error) => console.error("Probe list refresh failed:", error.message));
     }
     async selectForAgent(params) {
-        if (!params || !validation.connectedProbeId(params.deviceId) || Object.keys(params).length !== 1)
-            throw Object.assign(new Error("Pass the exact deviceId from probe.list"), {
+        if (!params || typeof params !== "object" || Array.isArray(params)) {
+            throw Object.assign(new Error("Pass deviceId or rebindTarget: true"), {
                 code: "PROBE_SELECTION_INVALID"
             });
-        const view = await this.select(params.deviceId);
-        return { deviceId: view?.deviceId || "", probe: view?.debugger || "", state: view?.state || "unknown" };
+        }
+        const keys = Object.keys(params);
+        if (
+            !keys.length ||
+            keys.some((key) => key !== "deviceId" && key !== "rebindTarget") ||
+            (params.deviceId !== undefined && !validation.connectedProbeId(params.deviceId)) ||
+            (params.rebindTarget !== undefined && typeof params.rebindTarget !== "boolean") ||
+            (!params.deviceId && params.rebindTarget !== true)
+        ) {
+            throw Object.assign(new Error("Pass the exact deviceId from probe.list or rebindTarget: true"), {
+                code: "PROBE_SELECTION_INVALID"
+            });
+        }
+        let view = null;
+        if (params.deviceId) view = await this.select(params.deviceId);
+        if (params.rebindTarget !== true) {
+            return { deviceId: view?.deviceId || "", probe: view?.debugger || "", state: view?.state || "unknown" };
+        }
+        this.assertDriverIdle();
+        this.host._assertConnectionEditable?.({ probeSerial: true });
+        const targetDeviceId = view?.deviceId || params.deviceId || (await this.selectedDeviceId());
+        const scan = await this.scanTargets(targetDeviceId ? { deviceId: targetDeviceId } : {});
+        if (scan.state !== "complete") {
+            throw Object.assign(new Error("Could not verify connected target chip before rebinding"), {
+                code: scan.reason || "TARGET_NOT_CONNECTED"
+            });
+        }
+        const entry = targetDeviceId
+            ? scan.devices.find((item) => item.deviceId === targetDeviceId) ||
+              (scan.devices.length === 1 ? scan.devices[0] : null)
+            : scan.devices.length === 1
+              ? scan.devices[0]
+              : null;
+        if (!entry?.identity) {
+            throw Object.assign(new Error("Could not read target chip identity on the selected probe"), {
+                code: entry?.reason || "TARGET_NOT_CONNECTED"
+            });
+        }
+        const probe = view?.debugger || this.host._context?.workspaceState?.get?.(CACHE_KEYS.debugger) || "";
+        const target = scan.target || this.host._context?.workspaceState?.get?.(CACHE_KEYS.mcuCore) || "";
+        const identity = await this.host._probeConnectionService.rebindTarget(probe, target, entry.identity);
+        const refreshed = (await this.refresh()) || view;
+        return {
+            deviceId: entry.deviceId || targetDeviceId || refreshed?.deviceId || "",
+            probe: refreshed?.debugger || probe,
+            state: refreshed?.state || "selected",
+            reboundTarget: true,
+            targetIdentity: identity,
+            targetLabel: entry.targetLabel || describeTargetIdentity(identity, target)
+        };
     }
     // Makes a connected device the workspace's probe. A device of another family also switches the interface
     // script to that family's default, so the list and the next operation never disagree.

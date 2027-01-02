@@ -209,7 +209,8 @@ function fixture(rootType = 1) {
         const plan = await f.plan("motor[2]");
         assert.strictEqual(plan.items[0].address, f.base + 1032);
         assert.strictEqual(plan.runtimeChecks.length, 3);
-        await rejectsCode(f.plan("motor[3]"), "WRITE_NOT_ALLOWED");
+        await assert.rejects(f.plan("motor.size"), { code: "WRITE_NOT_ALLOWED", message: /read.only/i });
+        await assert.rejects(f.plan("motor[3]"), { code: "WRITE_NOT_ALLOWED", message: /index is out of range/i });
         await rejectsCode(f.plan("motor._M_start"), "WRITE_NOT_ALLOWED");
         f.word(f.base + 4, f.base + 1024);
         await rejectsCode(verifyWritePreconditions(plan.runtimeChecks, f.read), "WRITE_TARGET_CHANGED");

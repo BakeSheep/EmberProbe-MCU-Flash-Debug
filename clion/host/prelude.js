@@ -167,6 +167,9 @@
             else if (
                 envelope.data?.type === "ready" ||
                 envelope.data?.type === "initCheck" ||
+                envelope.data?.type === "getWebviewSettings" ||
+                envelope.data?.type === "getAgentPermissions" ||
+                envelope.data?.type === "getMcpClients" ||
                 (envelope.data?.type === "samplingArchiveInfo" && envelope.data.openExport !== true)
             ) {
                 outgoingQueue.set(envelope.data.type, payload);

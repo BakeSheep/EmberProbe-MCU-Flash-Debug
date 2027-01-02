@@ -78,8 +78,23 @@ function cleanupStaleSamplingArchives(parentDir, currentPid = process.pid, isAli
 }
 
 function sampleValueText(sample) {
-    if (sample.value == null && (sample.valueText == null || sample.valueText === "-")) return null;
-    if (sample.valueText != null) return String(sample.valueText);
+    if (sample.value == null) {
+        if (sample.valueText == null || sample.valueText === "-") return null;
+        if (/^<unavailable\b/i.test(String(sample.valueText).trim())) return null;
+        return String(sample.valueText);
+    }
+    if (sample.stringPreview) {
+        if (typeof sample.value === "number" && Object.is(sample.value, -0)) return "-0";
+        return String(sample.value);
+    }
+    if (sample.valueText != null) {
+        const text = String(sample.valueText);
+        if (/^<unavailable\b/i.test(text.trim())) {
+            if (typeof sample.value === "number" && Object.is(sample.value, -0)) return "-0";
+            return String(sample.value);
+        }
+        return text;
+    }
     if (typeof sample.value === "number" && Object.is(sample.value, -0)) return "-0";
     return String(sample.value);
 }
@@ -614,6 +629,39 @@ class SamplingArchive {
         return this.exportPromise;
     }
 
+    // A new drain can take ownership of the queue before a waiter on the last drain resumes.
+    // Wait for the byte boundary observed at entry, and exclude appends even within the same batch.
+    async historyRange({ from, to }, cutoff) {
+        while (this.indexedBytes < cutoff && !this.failed) {
+            const drain = this._ensureDrain();
+            if (!drain) throw codedError("SAMPLING_ARCHIVE_READ_FAILED", "Missing pending archive batch");
+            await drain;
+        }
+        const end = Math.min(this.indexedBytes, cutoff);
+        let start = end,
+            stop = end;
+        for (const block of this.timeIndex) {
+            if (block.offset >= end) break;
+            if (block.tMax >= from && block.tMin <= to) {
+                start = Math.min(start, block.offset);
+                stop = end;
+            } else if (start < end && stop === end) stop = block.offset;
+        }
+        return { path: this.dataPath, start, end: stop, historyTruncated: !!this.failed || this.limitReached };
+    }
+
+    async readHistory(scope, params, now, run, context) {
+        if (this.reclaiming) await this.reclaiming.catch(() => {});
+        const scan = (query) => run({ ...query, dictionary: this.encoder.dictionary() });
+        const task = require("./agentHistory").readHistory(this, scope, params, now, scan, context);
+        this.activeReads.add(task);
+        try {
+            return await task;
+        } finally {
+            this.activeReads.delete(task);
+        }
+    }
+
     readCsv(request) {
         if (this.closed) return Promise.reject(codedError("SAMPLING_ARCHIVE_CLOSED", "Sampling history is closed"));
         const task = this._readCsv(request).finally(() => this.activeReads.delete(task));
@@ -629,6 +677,8 @@ class SamplingArchive {
             // just because the user happens to be exporting. flush() is reentrant, so this is safe.
             const result = await this._exportCsv({ ...request, outputPath, maxOutputBytes: AGENT_CSV_MAX_BYTES });
             if (!result.valueRows) throw codedError("CSV_EXPORT_EMPTY", "The selected range has no chart samples");
+            if (request.inlineBytes && result.bytes > request.inlineBytes)
+                return { ...result, csvOmitted: true, limitReached: this.limitReached };
             return { ...result, csv: await fsp.readFile(outputPath, "utf8"), limitReached: this.limitReached };
         } finally {
             await fsp.rm(outputPath, { force: true }).catch(() => {});
@@ -683,6 +733,11 @@ class SamplingArchive {
             if (outputBytes > maxOutputBytes) throw tooLarge();
             await output.write(header);
             const columns = new Map(names.map((name, index) => [name, index])),
+                fromByCol = names.map((name) =>
+                    Number.isFinite(request.channelFilters?.[name]?.historyFromMs)
+                        ? request.channelFilters[name].historyFromMs
+                        : -Infinity
+                ),
                 cells = new Array(names.length).fill(""),
                 present = new Array(names.length).fill(false),
                 channelColumn = [];
@@ -705,7 +760,13 @@ class SamplingArchive {
                 lastValueOnly: true,
                 definition(type, id, state) {
                     if (type === 1 && state.scopes[id] === scope) scopeId = id;
-                    if (type === 2) channelColumn[id] = columns.get(state.channels[id].key) ?? -1;
+                    if (type === 2) {
+                        const channel = state.channels[id];
+                        const col = columns.get(channel.key) ?? -1;
+                        const filter = col >= 0 ? request.channelFilters?.[channel.key] : null;
+                        channelColumn[id] =
+                            filter?.identity && channel.identity && channel.identity !== filter.identity ? -1 : col;
+                    }
                 },
                 row(at, next, rowScope, rowGeneration, t) {
                     if (rowScope !== scopeId || rowGeneration !== generation || t < fromMs || t > toMs) return false;
@@ -717,6 +778,7 @@ class SamplingArchive {
                 select: (id) => channelColumn[id] >= 0,
                 value(id, kind, number, text) {
                     const column = channelColumn[id];
+                    if (rowTime < fromByCol[column]) return;
                     present[column] = kind !== 0;
                     // Finite numbers never need quoting or formula guards; other text keeps the CSV rules.
                     cells[column] =
@@ -768,9 +830,11 @@ class SamplingArchive {
             await output.datasync();
             await output.close();
             output = null;
+            request.beforePublish?.(valueRows);
             await fsp.rename(temporaryPath, targetPath);
             return {
                 outputPath: targetPath,
+                bytes: outputBytes,
                 rows: rowCount,
                 valueRows,
                 seriesCount: names.length,

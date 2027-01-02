@@ -90,13 +90,14 @@ function createOpenOcdDiscoveryFacet(host, currentConfig, vscode) {
                 return { target, readings };
             });
         },
-        async discoverProject() {
+        async discoverProject(projectRoot = undefined) {
             const [projects, scripts] = await Promise.all([
                 host._cubemxConfiguration.projectChoices(),
                 host._availableOpenOcdScripts(false)
             ]);
             const result = await detectWorkspace(vscode, {
-                ioc: projects.iocPath,
+                projectRoot,
+                ioc: projectRoot ? undefined : projects.iocPath,
                 mcu: host._context.workspaceState.get(CACHE_KEYS.mcuCore) || "",
                 targets: scripts.targets,
                 interfaces: scripts.interfaces,
@@ -332,6 +333,7 @@ function createOpenOcdDebugFacet(host, debugControllerCtor, portAllocator) {
         mode: "gdb-server",
         usesOpenOcd: true,
         capabilities: Object.freeze({
+            requiresFlashConfirmationBeforeLaunch: true,
             multicore: true,
             rtos: true,
             runtimeRead: true,

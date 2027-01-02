@@ -61,6 +61,7 @@
     "onCommand:mcu-vscode.nearDapConfigure",
     "onCommand:mcu-vscode.nearDapPair",
     "onCommand:mcu-vscode.nearDapConfigureWifi",
+    "onCommand:mcu-vscode.resetWorkspaceConfig",
     "onDebugResolve:emberprobe"
   ],
   "contributes": {
@@ -201,6 +202,10 @@
       {
         "command": "mcu-vscode.nearDapConfigureWifi",
         "title": "EmberProbe: Near-DAP 通过 USB 配置 Wi-Fi"
+      },
+      {
+        "command": "mcu-vscode.resetWorkspaceConfig",
+        "title": "EmberProbe: 删除工作区配置"
       }
     ],
     "menus": {

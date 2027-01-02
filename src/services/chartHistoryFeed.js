@@ -86,7 +86,7 @@ class ChartHistoryFeed {
             this.itemsByScope.set(scope, entry.historyItems);
         }
         archive.clear(scope);
-        entry.latestSamples.clear();
+        entry.latestSamples?.clear();
         if (entry._batchTimer) clearTimeout(entry._batchTimer);
         entry._batchTimer = null;
         entry._pendingScalars = [];
@@ -127,10 +127,10 @@ class ChartHistoryFeed {
             if (budget) {
                 const message = { type: "archiveBudget", archive: budget, limitCleared: wasLimited && !limited };
                 if (this.host._postLive) this.host._postLive(message);
-                else if (!entry.disposed && entry.historyRevision === revision) entry.post(message);
+                else if (!entry.disposed && entry.historyRevision === revision) entry.post?.(message);
             }
             if (!entry.disposed && entry.historyRevision === revision) {
-                entry.post({ type: "samplingHistoryCleared", historyRevision: revision });
+                entry.post?.({ type: "samplingHistoryCleared", historyRevision: revision });
             }
             if (needsRecovery && history?.failed) void this.recover();
         }

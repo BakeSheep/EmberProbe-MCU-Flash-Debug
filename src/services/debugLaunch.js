@@ -128,6 +128,32 @@ class DebugLaunch {
         );
     }
 
+    _assertStartNotBusy(interactive, warn) {
+        if (this.host._agentOps.readRunning) {
+            if (!interactive)
+                throw Object.assign(new Error("The debug probe is busy with agentRead"), {
+                    code: "PROBE_BUSY",
+                    activeOperation: "agentRead",
+                    details: { activeOperation: "agentRead", requestedOperation: "debugStart" }
+                });
+            return warn("msg.agentReadBusy");
+        }
+        if (this.commandPending || this.starting) {
+            if (!interactive)
+                throw Object.assign(new Error("A debug session is already starting"), {
+                    code: "PROBE_BUSY",
+                    activeOperation: "debugStart",
+                    details: { activeOperation: "debugStart", requestedOperation: "debugStart" }
+                });
+            return warn("msg.debugBusy");
+        }
+        // Agent attachment can halt the target. Only the IDE can hand off an active Live Watch.
+        const coordinator = this.host._probeCoordinator;
+        if (!interactive && coordinator?.anyActive(["liveWatch", "liveStart"]))
+            coordinator.assertAvailable("debugStart");
+        return true;
+    }
+
     async start(resource, configuration, interactive = true, startOptions) {
         let probePrepared = false;
         let startAccepted = false;
@@ -146,8 +172,7 @@ class DebugLaunch {
                 throw new Error("Use an explicit F5 external attach configuration");
             this.host._externalDebug?.assertPhysicalAvailable();
             const operation = router.requireOperation(feature);
-            if (this.host._agentOps.readRunning) return warn("msg.agentReadBusy");
-            if (this.commandPending || this.starting) return warn("msg.debugBusy");
+            if (!this._assertStartNotBusy(interactive, warn)) return false;
             this.commandPending = true;
             this.host._postProbeOperationStatus();
             ownsPending = true;
@@ -305,11 +330,12 @@ class DebugLaunch {
                 startAccepted = true;
                 return addPeripheralViewerSvd(grouped, cleanWindowsPath(grouped.svdPath) || svdPath);
             }
-            await this.prepareProbe(workspaceFolder);
+            await this.prepareProbe(workspaceFolder, interactive);
             startup?.phase("prepare");
             probePrepared = true;
             assertBackend();
             this.startLease = this.host._probeCoordinator.acquire("debugStart");
+            if (this.host._probeCoordinator.idleClosing) await this.host._probeCoordinator.waitForIdleRelease();
             const cwd = effectiveConfig.cwd || workspaceFolder.uri.fsPath;
             const managed =
                 typeof debugFacet.startManagedDebug === "function"
@@ -734,7 +760,7 @@ class DebugLaunch {
         let group = this.managedGroup;
         const created = !group;
         if (!group) {
-            await this.prepareProbe(folder);
+            await this.prepareProbe(folder, interactive);
             try {
                 assertBackend();
                 this.startLease = this.host._probeCoordinator.acquire("debugStart");
@@ -1177,7 +1203,7 @@ class DebugLaunch {
             this.host._postProbeOperationStatus();
         }
     }
-    async prepareProbe(folder) {
+    async prepareProbe(folder, interactive = true) {
         this.host._connectedProbes.assertDriverIdle();
         this.host._debugBridge.setWorkspace(folder || this.host._commandContext().folder);
         // A session that ended with an unconfirmed OpenOCD exit leaves its server reachable; retry
@@ -1188,11 +1214,17 @@ class DebugLaunch {
                 code: "PROBE_BUSY"
             });
         }
+        this.host._probeCoordinator?.assertAvailable(
+            "debugStart",
+            interactive ? ["agentRead", "rtt", "liveWatch", "liveStart"] : ["rtt"]
+        );
         const agentStopped = this.host._agentOps.stopReadIfRunning();
         if (agentStopped) await agentStopped;
         // RTT releases its probe hold and re-attaches to the managed debug server once it is ready.
         const rttYielded = this.host._rtt?.yieldForRestart("debug");
         if (rttYielded) await rttYielded;
+        // A sampling lease may have been acquired while RTT detached.
+        if (!interactive) this.host._probeCoordinator?.assertAvailable("debugStart");
         if (this.host._sampling.inUse) {
             const stopped = this.host._sampling.stop({ preserveIntent: true });
             if (stopped) await stopped;

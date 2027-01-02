@@ -72,7 +72,8 @@ class RttDefmtDecoder {
         spawn: spawnFn = spawn,
         clock = SYSTEM_CLOCK,
         onText = (_text) => {},
-        onError = (_error) => {}
+        onError = (_error) => {},
+        onGap = null
     }) {
         this._executable = executable;
         this._elfPath = elfPath;
@@ -81,6 +82,7 @@ class RttDefmtDecoder {
         this.clock = { ...SYSTEM_CLOCK, ...clock };
         this._onText = onText;
         this._onError = onError;
+        this._onGap = typeof onGap === "function" ? onGap : null;
         this._child = null;
         this._ready = false;
         this._stopped = false;
@@ -165,6 +167,7 @@ class RttDefmtDecoder {
         // Reserve one slot for a reset after a gap, even when the helper stops draining.
         if (this._queue.length >= MAX_PENDING_CHUNKS - 1 || this._pendingBytes + bytes.length > MAX_PENDING_BYTES) {
             this._stats.droppedInputBytes += bytes.length;
+            this._onGap?.(bytes.length);
             this.reset();
             return;
         }

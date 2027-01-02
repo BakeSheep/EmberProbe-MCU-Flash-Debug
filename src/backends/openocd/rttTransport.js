@@ -28,6 +28,7 @@ class OpenOcdRttTransport {
         this.clock = options.clock;
         this.net = options.net || net;
         this._findFreePort = options.findFreePort || findFreePort;
+        this._usesDefaultPortFinder = !options.findFreePort;
         this._sockets = new Map();
         this._pendingSockets = new Set();
         this._connectTimers = new Map();
@@ -88,8 +89,22 @@ class OpenOcdRttTransport {
 
     async openChannels(session, { up, down = [], onOpened, isActive, onConnected, onData, onChannelLost }) {
         const servers = [];
+        const usedPorts = new Set();
         for (const entry of this._serverPlan(up, down)) {
-            const port = await this._findFreePort();
+            let port = null;
+            let lastCandidate = null;
+            for (let attempt = 0; attempt < 8; attempt++) {
+                const candidate = await this._findFreePort();
+                if (!candidate) break;
+                lastCandidate = candidate;
+                if (!usedPorts.has(candidate)) {
+                    port = candidate;
+                    usedPorts.add(candidate);
+                    break;
+                }
+                if (!this._usesDefaultPortFinder) break;
+            }
+            if (!port && !this._usesDefaultPortFinder) port = lastCandidate;
             if (!port) throw rttError("RTT_PORT_UNAVAILABLE", "No free local port for an RTT server");
             servers.push({ port, ...entry });
         }

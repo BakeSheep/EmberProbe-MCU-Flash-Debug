@@ -1,4 +1,5 @@
 "use strict";
+const { fitPage } = require("./agentPage");
 
 const fs = require("fs");
 const path = require("path");
@@ -95,6 +96,7 @@ class SvdManager {
         this.library = new SvdLibraryService({ context: options.context, workerPath: options.workerPath });
         this.official = options.official || new OfficialSvdService();
         this.clock = options.clock || SYSTEM_CLOCK;
+        this.fullAccess = options.fullAccess || (() => false);
         this.activeDownload = null;
         this.discoveries = new Map();
         this.disposed = false;
@@ -371,13 +373,17 @@ class SvdManager {
             this.peekBound(folder)
         ]);
         entries.sort((a, b) => a.hash.localeCompare(b.hash));
-        return {
-            identity,
-            binding: librarySummary(binding),
-            entries: entries.slice(start, start + count).map(librarySummary),
-            total: entries.length,
-            ...(start + count < entries.length ? { nextStart: start + count } : {})
-        };
+        return fitPage(
+            {
+                identity,
+                binding: librarySummary(binding),
+                entries: entries.slice(start, start + count).map(librarySummary),
+                total: entries.length,
+                ...(start + count < entries.length ? { nextStart: start + count } : {})
+            },
+            "entries",
+            start
+        );
     }
 
     async bindLibrary(params) {
@@ -405,14 +411,57 @@ class SvdManager {
         return { binding: librarySummary(entry) };
     }
 
-    async chooseCandidate(candidates, identity) {
+    async chooseCandidate(candidates, identity, agentOptions = null) {
         if (!candidates.length) return null;
         const unique = [
             ...new Map(
                 candidates.map((item) => [[item.device, item.core, item.svd, item.packageVersion].join("|"), item])
             ).values()
         ];
-        if (unique.length === 1 && identity.exact) return unique[0];
+        if (agentOptions?.device) {
+            const needle = String(agentOptions.device).trim().toLowerCase();
+            const matched = unique.filter(
+                (item) =>
+                    String(item.device || "").toLowerCase() === needle ||
+                    String(item.svd || "").toLowerCase() === needle
+            );
+            if (matched.length === 1) return matched[0];
+            throw Object.assign(
+                new Error(
+                    matched.length
+                        ? `Multiple SVD candidates match "${agentOptions.device}"`
+                        : `No official SVD candidate matches "${agentOptions.device}"`
+                ),
+                {
+                    code: "SVD_CANDIDATE_AMBIGUOUS",
+                    retryable: false,
+                    details: {
+                        requested: agentOptions.device,
+                        candidates: unique.map((item) => ({
+                            device: item.device,
+                            core: item.core,
+                            package: `${item.packageVendor}.${item.packageName}@${item.packageVersion}`,
+                            svd: item.svd
+                        }))
+                    }
+                }
+            );
+        }
+        if (unique.length === 1 && (identity.exact || agentOptions)) return unique[0];
+        if (agentOptions?.nonInteractive) {
+            throw Object.assign(new Error("Multiple official SVD candidates match this target; specify device"), {
+                code: "SVD_CANDIDATE_AMBIGUOUS",
+                retryable: false,
+                details: {
+                    candidates: unique.map((item) => ({
+                        device: item.device,
+                        core: item.core,
+                        package: `${item.packageVendor}.${item.packageName}@${item.packageVersion}`,
+                        svd: item.svd
+                    }))
+                }
+            });
+        }
         const selected = await this.vscode.window.showQuickPick(
             unique.map((candidate) => ({
                 label: candidate.device,
@@ -430,15 +479,32 @@ class SvdManager {
         return selected?.candidate || null;
     }
 
-    async downloadForAgent(context) {
-        const result = await this.downloadOfficial(undefined, context);
+    async downloadForAgent(paramsOrContext = {}, maybeContext = undefined) {
+        const isContextOnly =
+            maybeContext === undefined &&
+            paramsOrContext &&
+            (typeof paramsOrContext.onAbort === "function" || typeof paramsOrContext.aborted === "boolean");
+        const params = isContextOnly ? {} : paramsOrContext || {};
+        const context = isContextOnly ? paramsOrContext : maybeContext;
+        if (params.device !== undefined && (typeof params.device !== "string" || !params.device.trim()))
+            throw Object.assign(new Error("device must be a non-empty string"), { code: "INVALID_PARAMS" });
+        if (params.acceptLicense !== undefined && typeof params.acceptLicense !== "boolean")
+            throw Object.assign(new Error("acceptLicense must be a boolean"), { code: "INVALID_PARAMS" });
+        const agentOptions = {
+            nonInteractive: Boolean(
+                this.fullAccess() || params.acceptLicense !== undefined || params.device !== undefined
+            ),
+            ...(params.device ? { device: params.device.trim() } : {}),
+            acceptLicense: params.acceptLicense === true
+        };
+        const result = await this.downloadOfficial(undefined, context, agentOptions);
         return {
             state: result ? "configured" : result === false ? "unavailable" : "cancelled",
             binding: librarySummary(result)
         };
     }
 
-    async downloadOfficial(folder = this.workspaceForElf(), context) {
+    async downloadOfficial(folder = this.workspaceForElf(), context, agentOptions = null) {
         if (!folder) throw Object.assign(new Error(this.t("msg.openWorkspaceFirst")), { code: "NO_WORKSPACE" });
         if (this.activeDownload)
             throw Object.assign(new Error(this.t("svd.downloadBusy")), { code: "SVD_DOWNLOAD_BUSY" });
@@ -517,7 +583,7 @@ class SvdManager {
                     };
                     const candidates = await this.official.discover(identity, { signal: abort.signal, onProgress });
                     assertActive();
-                    const candidate = await this.chooseCandidate(candidates, identity);
+                    const candidate = await this.chooseCandidate(candidates, identity, agentOptions);
                     if (!candidate) {
                         if (!candidates.length)
                             this.notify({
@@ -533,7 +599,25 @@ class SvdManager {
                         signal: abort.signal,
                         onProgress,
                         onLicense: async (license) => {
+                            if (agentOptions?.acceptLicense === true) return true;
                             const names = license.licenses.map((item) => item.spdx || item.title).join(", ");
+                            if (agentOptions?.nonInteractive) {
+                                throw Object.assign(
+                                    new Error(
+                                        `Official CMSIS-Pack license acceptance required (${names || "CMSIS-Pack license"})`
+                                    ),
+                                    {
+                                        code: "SVD_LICENSE_REQUIRED",
+                                        category: "user_decision",
+                                        retryable: false,
+                                        details: {
+                                            source: license.source,
+                                            device: candidate.device,
+                                            licenses: license.licenses
+                                        }
+                                    }
+                                );
+                            }
                             const accept = await this.vscode.window.showWarningMessage(
                                 this.t("svd.acceptLicense", {
                                     source: license.source,

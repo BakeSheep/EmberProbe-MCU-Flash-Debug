@@ -530,6 +530,7 @@ function createBridgedDebugFacet(config, currentConfig) {
         mode: "gdb-server",
         usesOpenOcd: true,
         capabilities: Object.freeze({
+            requiresFlashConfirmationBeforeLaunch: true,
             multicore: true,
             rtos: true,
             runtimeRead: true,

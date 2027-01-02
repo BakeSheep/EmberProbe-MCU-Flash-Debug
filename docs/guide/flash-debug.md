@@ -8,7 +8,7 @@
 
 ### 怎么用
 
-- **下载**：在侧栏点击下载，或在资源管理器中右键 ELF。展开烧录按钮下方的 **其他** 可开启 **烧录前编译**（默认关闭，对应设置 `emberprobe.flash.buildBeforeFlash`）：开启后先保存已打开的修改文件并执行 CMake 编译（优先调用 CMake Tools 的 `cmake.build`，否则查找 `CMakeCache.txt` 并执行 `cmake --build`），编译成功后才停止采样并烧录。工作区未受信任、保存或编译失败，或编译期间切换了 ELF、目标、探针或后端时，本次下载会取消，正在运行的采样和 RTT 不受影响。请核对当前选择后重新下载。
+- **下载**：在侧栏点击下载，或在资源管理器中右键 ELF。展开烧录按钮下方的 **其他** 可开启 **烧录前编译**（默认关闭，对应设置 `emberprobe.flash.buildBeforeFlash`）：开启后先保存 ELF 所属工作区内的修改文件，再执行 CMake 编译。单根工作区优先使用 CMake Tools 的 `cmake.build`。多根工作区或未安装 CMake Tools 时，在对应根目录内查找 `CMakeCache.txt` 并执行 `cmake --build`。如果多个根目录都包含该 ELF，选择路径最长的目录。编译成功后才停止采样并烧录。工作区未受信任、保存或编译失败，或编译期间切换了 ELF、目标、探针或后端时，本次下载会取消，正在运行的采样和 RTT 不受影响。请核对当前选择后重新下载。
 - **调试**：启动 `launch` 配置时自动下载固件，再停在入口处。
 - **Agent**：通过 MCP 的 `flash_program` 工具烧录，需要在对话中确认，见 [Agent 权限](agent.md#agent-权限)。
 
@@ -458,9 +458,9 @@ ELF 中有多个 `_SEGGER_RTT` 时报 `RTT_CONTROL_BLOCK_AMBIGUOUS`，这时也�
 
 单个文件默认 8 MiB（`emberprobe.rtt.logFile.maxBytes`），写满后轮转为 `.1`，只保留一个备份。默认去除 ANSI 颜色序列，关闭 `emberprobe.rtt.logFile.stripAnsi` 可以保留。
 
-MCP 的 `rtt_configure` 可设置采集的 `channels` 和主机时间戳 `timestamps`。修改运行中的采集通道会重启 RTT，成功后请用 `rtt_status` 返回的新缓冲区游标。保留的通道会沿用原有设置。如果其中有通道配置了 `mode`，Agent 的变更请求会返回 `RTT_MODE_REQUIRES_UI_START`，当前采集和录制继续。此时请在 VS Code 的 RTT 卡片中点击“通道”完成修改。
+调用 MCP 的 `rtt_control`，将 `action` 设为 `configure`，可设置采集的 `channels` 和主机时间戳 `timestamps`。修改运行中的采集通道会重启 RTT，成功后请用 `workspace_status` 查询 `rtt` 分段，获取新缓冲区游标。保留的通道会沿用原有设置。如果其中有通道配置了 `mode`，Agent 的变更请求会返回 `RTT_MODE_REQUIRES_UI_START`，当前采集和录制继续。此时请在 VS Code 的 RTT 卡片中点击“通道”完成修改。
 
-用 `rtt_record` 的 `start` 操作保存日志，`outputDirectory` 要指定工作区内一个新目录，例如 `logs/run-1`。设置 `raw: true` 保存原始字节，省略时沿用终端设置。录制可先于 RTT 启动，日志文件在收到输出后写入。用 `rtt_status` 查看录制状态和文件。`rtt_record` 的 `stop` 只停止由该工具启动的录制。RTT 连接由 `rtt_control` 单独控制。
+调用 `rtt_control`，将 `action` 设为 `record_start` 保存日志，`outputDirectory` 要指定工作区内一个新目录，例如 `logs/run-1`。设置 `raw: true` 保存原始字节，省略时沿用终端设置。录制可先于 RTT 启动，日志文件在收到输出后写入。用 `workspace_status` 查询 `rtt` 分段可查看录制状态和文件。`rtt_control` 的 `record_stop` 只停止由该工具启动的录制。要断开 RTT 连接，使用 `stop`。
 
 日志写入失败时会提示并停止该文件的记录，终端继续输出。修改日志设置或重新启动 RTT 后再次尝试。时间戳和日志设置立即生效。
 

@@ -12,8 +12,7 @@ function emitRawField(buffer, dv, selected, t, sink) {
         text = buffer.toString("utf8", cursor + 4, cursor + 4 + dv.getUint32(cursor, true));
         value = Number(text);
     }
-    if (value === 0) value = 0;
-    const exact = kind === 4 && String(value) !== text ? text : null;
+    const exact = kind === 4 && (Object.is(value, -0) ? "-0" : String(value)) !== text ? text : null;
     sink.add(t, value, exact);
 }
 
@@ -245,7 +244,7 @@ function decodeUniformChunk(cached, fastTargets) {
                 const at = offsets[row];
                 times[w] = dv.getFloat64(at + 11, true);
                 const v = dv.getFloat32(at + valOff, true);
-                if (Number.isFinite(v)) values[w] = v === 0 ? 0 : v;
+                if (Number.isFinite(v)) values[w] = v;
                 else sink.markMissingAt(w, fillEnd);
             }
         } else if (kindMask === 2) {
@@ -261,7 +260,7 @@ function decodeUniformChunk(cached, fastTargets) {
                 times[w] = dv.getFloat64(at + 11, true);
                 const v =
                     buffer[at + kindOff] === 2 ? dv.getFloat32(at + valOff, true) : dv.getInt32(at + valOff, true);
-                if (Number.isFinite(v)) values[w] = v === 0 ? 0 : v;
+                if (Number.isFinite(v)) values[w] = v;
                 else sink.markMissingAt(w, fillEnd);
             }
         } else {
@@ -273,7 +272,7 @@ function decodeUniformChunk(cached, fastTargets) {
                 const pos = at + valOff;
                 const v =
                     kd === 2 ? dv.getFloat32(pos, true) : kd === 1 ? dv.getInt32(pos, true) : dv.getFloat64(pos, true);
-                if (Number.isFinite(v)) values[w] = v === 0 ? 0 : v;
+                if (Number.isFinite(v)) values[w] = v;
                 else sink.markMissingAt(w, fillEnd);
             }
         }
@@ -299,7 +298,7 @@ function decodeUniformChunk(cached, fastTargets) {
             tCol0[base0 + row] = dv.getFloat64(at + 11, true);
             for (let k = 0; k < tCount; k++) {
                 const v = dv.getFloat32(at + rels[k], true);
-                if (Number.isFinite(v)) valCols[k][bases[k] + row] = v === 0 ? 0 : v;
+                if (Number.isFinite(v)) valCols[k][bases[k] + row] = v;
                 else sinks[k].markMissingAt(bases[k] + row, bases[k] + count);
             }
         }
@@ -316,7 +315,7 @@ function decodeUniformChunk(cached, fastTargets) {
             for (let k = 0; k < tCount; k++) {
                 const pos = at + rels[k];
                 const v = buffer[pos - 1] === 2 ? dv.getFloat32(pos, true) : dv.getInt32(pos, true);
-                if (Number.isFinite(v)) valCols[k][bases[k] + row] = v === 0 ? 0 : v;
+                if (Number.isFinite(v)) valCols[k][bases[k] + row] = v;
                 else sinks[k].markMissingAt(bases[k] + row, bases[k] + count);
             }
         }
@@ -329,7 +328,7 @@ function decodeUniformChunk(cached, fastTargets) {
                 const kd = buffer[pos - 1];
                 const v =
                     kd === 2 ? dv.getFloat32(pos, true) : kd === 1 ? dv.getInt32(pos, true) : dv.getFloat64(pos, true);
-                if (kd === 1 || Number.isFinite(v)) valCols[k][bases[k] + row] = v === 0 ? 0 : v;
+                if (kd === 1 || Number.isFinite(v)) valCols[k][bases[k] + row] = v;
                 else sinks[k].markMissingAt(bases[k] + row, bases[k] + count);
             }
         }

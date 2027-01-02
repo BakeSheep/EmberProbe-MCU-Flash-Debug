@@ -25,6 +25,7 @@ const { writeConnectionIdentity } = require("../../writeAuthorization");
 const { elfImages, cubeMxChipModels, matchingProbeRsChips } = require("../../autoDetect");
 const { chooseElf } = require("../../hardware/targetDetection");
 const { DEFAULT_CONFIGS } = require("../../hardware/probeChoice");
+const { normalizeNativeFlashChip } = require("../../hardware/native-flash-options");
 const { prepareProbeRsDeploymentIdentity } = require("./deployment");
 
 const nativeRttHelperRequired = () =>
@@ -45,13 +46,13 @@ function buildProbeRsNativeInputIdentity(options) {
     };
 }
 
-async function discoverProbeRsProject(host, vscode) {
+async function discoverProbeRsProject(host, vscode, projectRoot = undefined) {
     const projects = await host._cubemxConfiguration.projectChoices();
     const cfg = frontendConfiguration(vscode);
     const hasCustomTarget = Boolean(String(cfg?.get?.("probeRsTargetDescription", "") || "").trim());
     const cwd = host._commandContext?.().cwd;
     const [images, models, inventory] = await Promise.all([
-        elfImages(vscode),
+        elfImages(vscode, projectRoot),
         projects.iocPath ? cubeMxChipModels(projects.iocPath).catch(() => []) : [],
         host._connectedProbes?.scan?.().catch(() => ({ devices: [] })) || { devices: [] }
     ]);
@@ -244,8 +245,8 @@ function createProbeRsDiscoveryFacet(host, vscode) {
         autoDetectWorkspace({ force }) {
             return host._samplingConfiguration.detectWorkspace(!!force);
         },
-        discoverProject() {
-            return discoverProbeRsProject(host, vscode);
+        discoverProject(projectRoot = undefined) {
+            return discoverProbeRsProject(host, vscode, projectRoot);
         },
         async prepareConnection(request = {}) {
             const cwd = request.cwd || host._commandContext().cwd;
@@ -278,6 +279,13 @@ function createProbeRsBackend(host, { vscode }) {
     return {
         id: "probe-rs",
         displayName: "probe-rs",
+        agentTarget(settings) {
+            const targetDescription = settings.probeRsTargetDescription || "";
+            return {
+                target: normalizeNativeFlashChip(settings.probeRsChip, Boolean(targetDescription)),
+                targetDescription
+            };
+        },
         autoDetectDescriptionKey: "sb.autoDetectProbeRsDesc",
         activationMode: "workspace-selected",
         usesOpenOcdEnvironment: false,

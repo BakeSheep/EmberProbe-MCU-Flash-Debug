@@ -1,6 +1,7 @@
 "use strict";
 const assert = require("assert");
 const { assertColumn, rejectsCode, throwsCode } = require("./helpers/assertions");
+const { scenario } = require("./helpers/scenario");
 const { EventEmitter } = require("events");
 const { PassThrough } = require("stream");
 const { MiClient, parseRecord, quote } = require("../src/debug/mi");
@@ -76,6 +77,49 @@ function session() {
 }
 
 (async () => {
+    await scenario("A late thread-info result cannot stop a new execution epoch", async () => {
+        const { adapter, mi, events } = session();
+        adapter.running = adapter.ready = true;
+        const clock = new (require("./helpers/fake-clock").FakeClock)();
+        adapter.clock = clock;
+        const info = Promise.withResolvers();
+        let queried = false;
+        mi.command = async (command) => {
+            if (command === "-thread-info") {
+                queried = true;
+                return info.promise;
+            }
+            return {};
+        };
+        const interrupt = adapter.interrupt();
+        await clock.advance(3500);
+        assert.strictEqual(queried, true);
+        adapter.onRecord({ kind: "*", class: "stopped", data: { reason: "breakpoint-hit" } });
+        adapter.onRecord({ kind: "*", class: "running", data: {} });
+        info.resolve({ threads: [{ state: "stopped", id: "1" }] });
+        await interrupt;
+        assert.strictEqual(adapter.running, true);
+        assert.strictEqual(events.filter((e) => e.event === "stopped").length, 1);
+    });
+    await scenario("Interrupt fallback publishes one stop and preserves subsequent breakpoints", async () => {
+        const { adapter, events, mi } = session();
+        adapter.ready = adapter.running = true;
+        const epoch = adapter.executionEpoch;
+        mi.command = async (command) => {
+            if (command === "-thread-info") return { threads: [{ id: "2", state: "stopped" }] };
+            throw new Error("interrupt failed");
+        };
+        adapter.internalStop = { interrupted: false };
+        await require("../src/debug/sessionHelpers").interruptWithFallback(adapter);
+        assert.strictEqual(adapter.executionEpoch, epoch + 1);
+        assert.strictEqual(adapter.internalStop.interrupted, false);
+        adapter.onRecord({ kind: "*", class: "stopped", data: { reason: "signal-received", "signal-name": "SIGINT" } });
+        assert.strictEqual(events.filter((e) => e.event === "stopped").length, 1);
+        assert.strictEqual(adapter.executionEpoch, epoch + 1);
+        adapter.onRecord({ kind: "*", class: "running", data: {} });
+        adapter.onRecord({ kind: "*", class: "stopped", data: { reason: "breakpoint-hit" } });
+        assert.strictEqual(events.at(-1).body.reason, "breakpoint");
+    });
     assert.strictEqual(parseRecord("(gdb)"), null);
     assert.strictEqual(parseRecord('~"hi\\n\\303\\251"').text, "hi\né");
     assert.strictEqual(parseRecord('~"😀"').text, "😀");
@@ -424,6 +468,70 @@ function session() {
     const selIdx = tcp.mi.commands.indexOf("-target-select extended-remote 127.0.0.1:3333");
     assert(rtIdx >= 0 && rtIdx < selIdx, "TCP debug session sets remotetimeout 10 before -target-select");
     await tcp.adapter.close();
+
+    await scenario(
+        "Reject stepping a blocked RTOS task and clean up HW breakpoints + resume on managed stop",
+        async () => {
+            const blocked = session();
+            blocked.mi.threads = [
+                { id: "1", name: "IDLE" },
+                { id: "2", name: "Worker" }
+            ];
+            await blocked.adapter.handle("launch", { ...config, rtos: "FreeRTOS" });
+            blocked.adapter.onRecord({
+                kind: "*",
+                class: "stopped",
+                data: { reason: "breakpoint-hit", "thread-id": "2" }
+            });
+            for (const cmd of ["next", "stepIn", "stepOut"]) {
+                await rejectsCode(blocked.adapter.handle(cmd, { threadId: 1 }), "DEBUG_THREAD_NOT_CURRENT");
+            }
+            await blocked.adapter.handle("setFunctionBreakpoints", { breakpoints: [{ name: "main" }] });
+            const listed = await blocked.adapter.handle("emberprobe.listBreakpoints", {});
+            assert.strictEqual(listed.functions.length, 1);
+            assert.strictEqual(listed.functions[0].verified, true);
+            await blocked.adapter.handle("disconnect", { terminateDebuggee: false });
+            assert(
+                blocked.mi.commands.some((c) => c.startsWith("-break-delete ")),
+                "disconnect clears HW breakpoints"
+            );
+            assert(
+                blocked.mi.commands.some((c) => c.includes("monitor resume")),
+                "managed OpenOCD resumes target on stop"
+            );
+            await blocked.adapter.close();
+        }
+    );
+
+    await scenario(
+        "Hover evaluate enforces may-call-functions off and rejects unverified subscript layouts",
+        async () => {
+            const ev = session();
+            await ev.adapter.handle("launch", { ...config });
+            ev.adapter.onRecord({ kind: "*", class: "stopped", data: { reason: "breakpoint-hit", "thread-id": "1" } });
+            ev.adapter.mayCallFunctionsDirty = true;
+            const origCmd = ev.mi.command.bind(ev.mi);
+            ev.mi.command = async (cmd) => {
+                ev.mi.commands.push(cmd);
+                if (cmd === "-gdb-show may-call-functions") return { value: "on" };
+                if (cmd === "-gdb-set may-call-functions off" || cmd === "-gdb-set may-call-functions on") return {};
+                if (cmd.startsWith("-var-create") && cmd.includes("g_nestedTrend[0][1]")) {
+                    return { name: "var_empty", value: "", numchild: "0", type: "int" };
+                }
+                if (cmd.startsWith("-data-evaluate-expression") && cmd.includes("g_nestedTrend[0][1]")) {
+                    throw new Error("Cannot call function operator[] while may-call-functions is off");
+                }
+                return origCmd(cmd);
+            };
+            await assert.rejects(
+                ev.adapter.handle("evaluate", { expression: "app::g_nestedTrend[0][1]", context: "hover" }),
+                /may-call-functions/
+            );
+            assert(!ev.mi.commands.some((command) => command.includes("_M_elems")));
+            assert(ev.mi.commands.includes("-gdb-set may-call-functions off"));
+            await ev.adapter.close();
+        }
+    );
 
     console.log("Independent EmberProbe MI and DAP tests passed");
 })().catch((error) => {

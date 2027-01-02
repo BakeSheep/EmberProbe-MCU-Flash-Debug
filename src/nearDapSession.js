@@ -1,5 +1,6 @@
 "use strict";
 
+const { runtimeDiagnostic } = require("./services/runtimeObjectReader");
 const { SYSTEM_CLOCK } = require("./samplingClock");
 const { NearDapTransport, nearDapError } = require("./nearDapTransport");
 const { NearDapWifiTransport } = require("./nearDapWifiTransport");
@@ -993,7 +994,7 @@ class NearDapSamplingSession {
                                     bytes: null,
                                     graph,
                                     sidebar,
-                                    diagnostic: { code: error.code, message: error.message }
+                                    diagnostic: runtimeDiagnostic(error)
                                 });
                             }
                         }

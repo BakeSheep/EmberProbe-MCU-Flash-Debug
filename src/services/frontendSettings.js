@@ -51,6 +51,13 @@ function checkPreference(vscode, key, value) {
     return fixed === undefined;
 }
 async function savePreference(vscode, key, value) {
+    if (!keys.has(key)) throw new Error("Unknown preference " + key);
+    const config = vscode.workspace.getConfiguration("emberprobe");
+    if (typeof config?.updatePreference === "function") {
+        await config.updatePreference(key, value);
+        await states.get(vscode.workspace)?.update("mcu.preference." + key, value);
+        return;
+    }
     if (checkPreference(vscode, key, value)) await states.get(vscode.workspace).update("mcu.preference." + key, value);
 }
 module.exports = { explicit, bindFrontendSettings, frontendConfiguration, checkPreference, savePreference };

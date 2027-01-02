@@ -76,6 +76,20 @@ function startServer(reply = (method) => ({ method })) {
         const nested = folder("work", "project", "firmware", "src");
         const library = folder("libs", "hal");
 
+        await scenario("A pinned window cannot take an explicitly selected nested project", () => {
+            clearRegistries();
+            const parent = writeEntry(registry, { workspaceFolders: [project, nested] });
+            const options = { instance: parent.instanceId, explicit: true };
+            assert.equal(locator.resolveWorkspace([project], options).instanceId, parent.instanceId);
+            assert.throws(() => locator.resolveWorkspace([nested], options), { code: "BRIDGE_AMBIGUOUS" });
+            writeEntry(registry, { workspaceFolders: [nested], token: "", agentAccess: "disabled" });
+            assert.throws(() => locator.resolveWorkspace([nested], options), { code: "BRIDGE_AMBIGUOUS" });
+            assert.equal(
+                locator.resolveWorkspace([nested], { ...options, explicit: false }).instanceId,
+                parent.instanceId
+            );
+        });
+
         await scenario("Match folders case-insensitively on Windows or case-insensitive filesystems", () => {
             clearRegistries();
             const upper = project.toUpperCase();
@@ -135,6 +149,8 @@ function startServer(reply = (method) => ({ method })) {
                     error.details.registryEntries === 1 &&
                     error.details.searchedFrom === nested
             );
+            writeEntry(registry, { workspaceFolders: [path.dirname(project)] });
+            assert.throws(() => locator.resolveWorkspace([nested]), { code: "BRIDGE_UNAVAILABLE" });
             // A running instance wins over a disabled marker for the same folder
             const live = writeEntry(otherRegistry, { workspaceFolders: [project] });
             assert.strictEqual(locator.locate(nested).instanceId, live.instanceId);
@@ -150,8 +166,13 @@ function startServer(reply = (method) => ({ method })) {
                     error.details.clientProtocol === locator.CLIENT_PROTOCOL
             );
             clearRegistries();
-            writeEntry(registry, { workspaceFolders: [project], protocol: 1, minClientProtocol: undefined });
-            assert.strictEqual(locator.locate(nested).source, "registry", "protocol 1 Bridges stay compatible");
+            for (const protocol of [1, 2]) {
+                clearRegistries();
+                writeEntry(registry, { workspaceFolders: [project], protocol, minClientProtocol: 1 });
+                assert.throws(() => locator.locate(nested), { code: "BRIDGE_PROTOCOL_MISMATCH" });
+                assert.deepStrictEqual(locator.availableWorkspaces({ env: process.env }), []);
+            }
+            assert.ok(locator.MIN_CLIENT_PROTOCOL > 2);
         });
 
         await scenario("Discover a launcher registry while ignoring a stale workspace pointer", () => {

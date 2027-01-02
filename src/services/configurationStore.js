@@ -4,7 +4,7 @@ const fs = require("fs");
 const { configuredFrequencyHz } = require("../samplingFrequency");
 const path = require("path");
 const { isDeepStrictEqual } = require("node:util");
-const { AjvJsonSchemaValidator } = require("@modelcontextprotocol/sdk/validation/ajv-provider.js");
+const { createSchemaValidator } = require("../schemaValidator");
 const { ELF_EXTENSIONS } = require("../hardware/targetDetection");
 const { SETTINGS, SETTING_SCHEMAS, HOST_CONFIRMATION_KEYS, AGENT_FORBIDDEN_KEYS } = require("../workspaceSettings");
 const { normalizeRttSettings, resolveControlBlock } = require("../rttControlBlock");
@@ -14,6 +14,17 @@ const { configuredBackend, configuredNativeHelper } = require("./hardwareBackend
 
 const STATE_KEYS = { elf: "elfPath", svd: "svdPath", mcu: "mcuCore", debugger: "debugger", iocPath: "iocPath" };
 let validateSettings;
+
+function normalizeConfigKey(key) {
+    if (typeof key !== "string") return "";
+    return key.startsWith("emberprobe.") ? key.slice("emberprobe.".length) : key;
+}
+
+function normalizeCfgName(key, value) {
+    if (typeof value !== "string") return value;
+    const prefix = key === "mcu" ? "target/" : "interface/";
+    return value.startsWith(prefix) ? value.slice(prefix.length) : value;
+}
 
 function normalizeSetting(key, value, router) {
     // Normalize values from callers that serialize these settings as strings.
@@ -58,9 +69,12 @@ class ConfigurationStore {
         this.onChanged = options.onChanged || (() => {});
         this.beforeChange = options.beforeChange || (() => {});
         this.t = options.t || ((key) => key);
+        this.fullAccess = options.fullAccess || (() => false);
         this.getBackendRouter = options.getBackendRouter || null;
         this.getBackendRegistry = options.getBackendRegistry || null;
+        this.getMaxFrequencyHz = options.getMaxFrequencyHz || null;
         this._fallbackRouter = null;
+        this.revision = 0;
     }
 
     _router() {
@@ -75,6 +89,15 @@ class ConfigurationStore {
         const cfg = frontendConfiguration(this.vscode);
         const folder = this.vscode.workspace.workspaceFolders?.[0];
         const resource = folder ? frontendConfiguration(this.vscode, folder.uri) : cfg;
+        let maxFrequencyHz;
+        if (this.getMaxFrequencyHz && !this._resolvingMaxFreq) {
+            this._resolvingMaxFreq = true;
+            try {
+                maxFrequencyHz = this.getMaxFrequencyHz();
+            } finally {
+                this._resolvingMaxFreq = false;
+            }
+        }
         return {
             ...Object.fromEntries(
                 Object.entries(SETTINGS).map(([key, definition]) => [
@@ -90,7 +113,7 @@ class ConfigurationStore {
             backend: configuredBackend(cfg, this.getBackendRegistry?.(), this.context.workspaceState),
             probeRsNativePath: configuredNativeHelper(cfg),
             iocPath: this.context.workspaceState.get("mcu.iocPath") || "",
-            sampleFrequencyHz: configuredFrequencyHz(cfg)
+            sampleFrequencyHz: configuredFrequencyHz(cfg, maxFrequencyHz)
         };
     }
 
@@ -128,6 +151,7 @@ class ConfigurationStore {
             ({ key }) => HOST_CONFIRMATION_KEYS.has(key) || (key === "rtt.channels" && hasChannelModes)
         );
         if (!protectedOperations.length) return;
+        if (this.fullAccess()) return;
         const approve = this.t("agent.settingsApprove");
         const changes = protectedOperations.map(
             ({ key, value, target }) =>
@@ -151,14 +175,17 @@ class ConfigurationStore {
             });
     }
 
-    update(values, context) {
-        const pending = (this.updateQueue || Promise.resolve()).then(() => this.commit(values, context));
+    update(values, context, checkSelection = undefined) {
+        const pending = (this.updateQueue || Promise.resolve()).then(() =>
+            this.commit(values, context, checkSelection)
+        );
         // A rejected transaction must not poison the queue for subsequent updates.
         this.updateQueue = pending.catch(() => {});
         return pending;
     }
 
-    async commit(values, context) {
+    async commit(values, context, checkSelection = undefined) {
+        checkSelection?.();
         if (!values || typeof values !== "object" || Array.isArray(values))
             throw Object.assign(new Error("Configuration values must be an object"), { code: "INVALID_CONFIG_VALUE" });
         const cfg = this.vscode.workspace.getConfiguration("emberprobe");
@@ -176,14 +203,15 @@ class ConfigurationStore {
         };
         assertCurrent();
         const operations = [];
-        await this.beforeChange(values);
         const state = this.context.workspaceState;
         const addState = (key, value) => {
             const storageKey = this.cacheKeys[STATE_KEYS[key]];
+            const previous = state.get(storageKey);
+            if (isDeepStrictEqual(previous, value)) return;
             operations.push({
                 key,
                 value,
-                previous: state.get(storageKey),
+                previous,
                 read: () => state.get(storageKey),
                 write: (v) => state.update(storageKey, v)
             });
@@ -202,11 +230,26 @@ class ConfigurationStore {
                       ? ["workspaceFolderValue", targets.WorkspaceFolder]
                       : ["workspaceValue", targets.Workspace];
             const read = () => (typeof scoped.inspect === "function" ? scoped.inspect(key)?.[target] : scoped.get(key));
-            operations.push({ key, value, target, previous: read(), read, write: (v) => scoped.update(key, v, level) });
+            const previous = read();
+            // Compare the actual write scope. Inherited defaults and releasing an external hold are significant.
+            if (scoped.inspect && key !== "experimental.externalGdb.enabled" && isDeepStrictEqual(previous, value))
+                return;
+            operations.push({ key, value, target, previous, read, write: (v) => scoped.update(key, v, level) });
         };
         const router = this._router();
         const settings = {};
-        for (const [key, value] of Object.entries(values)) {
+        const seenKeys = new Set();
+        for (const [rawKey, value] of Object.entries(values)) {
+            const key = normalizeConfigKey(rawKey);
+            if (!key)
+                throw Object.assign(new Error("Unsupported configuration key: " + rawKey), {
+                    code: "UNSUPPORTED_CONFIG"
+                });
+            if (seenKeys.has(key))
+                throw Object.assign(new Error(`Duplicate configuration key: ${key}`), {
+                    code: "INVALID_CONFIG_VALUE"
+                });
+            seenKeys.add(key);
             if (AGENT_FORBIDDEN_KEYS.has(key))
                 throw Object.assign(
                     new Error(`Configuration key cannot be modified through the Agent Bridge: ${key}`),
@@ -217,29 +260,47 @@ class ConfigurationStore {
                 );
             if (Object.hasOwn(SETTINGS, key)) settings[key] = normalizeSetting(key, value, router);
             else if (!Object.hasOwn(STATE_KEYS, key))
-                throw Object.assign(new Error("Unsupported configuration key: " + key), { code: "UNSUPPORTED_CONFIG" });
+                throw Object.assign(new Error("Unsupported configuration key: " + rawKey), {
+                    code: "UNSUPPORTED_CONFIG"
+                });
             else if (key === "iocPath")
                 addState(key, await require("./cubemxEnvironment").workspaceIoc(this.vscode, value));
             else if (key === "elf") addState(key, this.workspacePath(value, ELF_EXTENSIONS));
             else if (key === "svd") addState(key, this.workspacePath(value, ".svd"));
             else if (key === "debugger" || key === "mcu") {
-                if (!this.isSafeCfg(value))
-                    throw Object.assign(new Error("Invalid " + key + " configuration name"), {
-                        code: key === "mcu" ? "INVALID_MCU" : "INVALID_DEBUGGER"
-                    });
-                addState(key, value);
+                const normalized = normalizeCfgName(key, value);
+                if (!this.isSafeCfg(normalized))
+                    throw Object.assign(
+                        new Error(
+                            key === "mcu"
+                                ? "Invalid mcu configuration name (expected OpenOCD target script name without 'target/' prefix, e.g. 'stm32h7x.cfg')"
+                                : "Invalid debugger configuration name (expected OpenOCD interface script name without 'interface/' prefix, e.g. 'cmsis-dap.cfg')"
+                        ),
+                        {
+                            code: key === "mcu" ? "INVALID_MCU" : "INVALID_DEBUGGER"
+                        }
+                    );
+                addState(key, normalized);
             }
         }
-        validateSettings ||= new AjvJsonSchemaValidator().getValidator({ type: "object", properties: SETTING_SCHEMAS });
+        validateSettings ||= createSchemaValidator().getValidator({ type: "object", properties: SETTING_SCHEMAS });
         const validation = validateSettings(settings);
         if (!validation.valid)
             throw Object.assign(new Error(validation.errorMessage), { code: "INVALID_CONFIG_VALUE" });
         validateSettingBehavior(settings, workspace, router);
         for (const [key, value] of Object.entries(settings)) addSetting(key, value);
         assertCurrent();
-        await this.confirmSettings(operations);
-        await this.beforeChange(values);
+        checkSelection?.();
+        if (!operations.length) return this.snapshot();
+        const changes = Object.fromEntries(operations.map(({ key, value }) => [key, value]));
+        await this.beforeChange(changes);
         assertCurrent();
+        checkSelection?.();
+        await this.confirmSettings(operations);
+        await this.beforeChange(changes);
+        assertCurrent();
+        // Check immediately before the first write. The transaction itself can change the selection.
+        checkSelection?.();
         if (operations.some(({ read, previous }) => !isDeepStrictEqual(read(), previous)))
             throw Object.assign(new Error("A setting changed before saving"), { code: "CONFIG_UPDATE_STALE" });
         const applied = [];
@@ -259,7 +320,7 @@ class ConfigurationStore {
                 }
             }
             try {
-                await this.onChanged();
+                await this.onChanged(changes);
             } catch (error) {
                 rollbackErrors.push({ key: "notification", message: error.message });
             }
@@ -269,8 +330,52 @@ class ConfigurationStore {
                 details: { rollbackErrors, actual: this.snapshot() }
             });
         }
-        await this.onChanged();
+        this.revision++;
+        await this.onChanged(changes);
         return this.snapshot();
+    }
+
+    async resetWorkspace() {
+        const state = this.context.workspaceState;
+        const changes = { reset: true, elf: "", svd: "", mcu: "", debugger: "", iocPath: "" };
+        await this.beforeChange(changes);
+        const stateKeys = ["backend", "nearDapSelection", ...Object.values(STATE_KEYS)]
+            .map((name) => this.cacheKeys[name])
+            .filter(Boolean);
+        const clearedStateKeys = [];
+        for (const key of stateKeys) {
+            if (state.get(key) !== undefined) {
+                await state.update(key, undefined);
+                clearedStateKeys.push(key);
+            }
+        }
+        const targets = this.vscode.ConfigurationTarget;
+        const clearedSettings = [];
+        const cfg = this.vscode.workspace.getConfiguration("emberprobe");
+        const settingKeys = Object.keys(SETTINGS);
+        if (targets?.Workspace !== undefined && typeof cfg.inspect === "function") {
+            for (const key of settingKeys) {
+                if (cfg.inspect(key)?.workspaceValue !== undefined) {
+                    await cfg.update(key, undefined, targets.Workspace);
+                    clearedSettings.push(key);
+                }
+            }
+        }
+        if (targets?.WorkspaceFolder !== undefined) {
+            for (const folder of this.vscode.workspace.workspaceFolders || []) {
+                const scoped = this.vscode.workspace.getConfiguration("emberprobe", folder.uri);
+                if (typeof scoped.inspect !== "function") continue;
+                for (const key of settingKeys) {
+                    if (scoped.inspect(key)?.workspaceFolderValue !== undefined) {
+                        await scoped.update(key, undefined, targets.WorkspaceFolder);
+                        clearedSettings.push(`${folder.name || folder.uri.fsPath}:${key}`);
+                    }
+                }
+            }
+        }
+        this.revision++;
+        await this.onChanged(changes);
+        return { clearedStateKeys, clearedSettings };
     }
 }
 

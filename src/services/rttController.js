@@ -133,7 +133,19 @@ class RttController {
         this._metricsBusy = false;
         this._rates = new Map();
         this._fallbackRouter = null;
+        this._dataListeners = new Set();
+        this._statusListeners = new Set();
         this.targetTelemetry = { available: false, reason: "RTT_NOT_RUNNING", sampledAt: null, channels: [] };
+    }
+
+    subscribeData(listener) {
+        this._dataListeners.add(listener);
+        return () => this._dataListeners.delete(listener);
+    }
+
+    subscribeStatus(listener) {
+        this._statusListeners.add(listener);
+        return () => this._statusListeners.delete(listener);
     }
 
     _router() {
@@ -219,7 +231,12 @@ class RttController {
             yieldedFor: this._yieldOperation,
             retry: this._retry,
             block: this._block
-                ? { source: this._block.source, address: this._block.address, size: this._block.size }
+                ? {
+                      source: this._block.source,
+                      address: this._block.address,
+                      size: this._block.size,
+                      exact: this._block.exact === true
+                  }
                 : null,
             channels: this._publicChannels(),
             missingChannels: this.missingChannels,
@@ -349,12 +366,21 @@ class RttController {
         if (backend) {
             const identity = backendConnectionIdentity(backend, options, { required: false });
             if (!identity) return { backend: backendId, anonymous: true };
+            const attachmentId = identity.attachmentId || options.selectionIdentity?.attachmentId || "";
+            const targetIdentity =
+                options.targetIdentity ||
+                (options.targetCheck?.checkId
+                    ? require("../chip/targetIdentity").observedTargetIdentity(options.targetCheck.checkId)
+                    : null);
             return {
                 backend: identity.backendId,
+                ...(identity.transportKind ? { transportKind: identity.transportKind } : {}),
                 ...(identity.probe ? { probe: identity.probe } : {}),
                 ...(identity.probeSerial ? { probeSerial: identity.probeSerial } : {}),
                 ...(identity.endpoint ? { endpoint: identity.endpoint } : {}),
                 ...(identity.deviceId ? { deviceId: identity.deviceId } : {}),
+                ...(attachmentId ? { attachmentId } : {}),
+                ...(targetIdentity ? { targetIdentity } : {}),
                 ...(identity.target ? { target: identity.target } : {}),
                 anonymous: identity.anonymous === true
             };
@@ -421,7 +447,7 @@ class RttController {
                     } finally {
                         this.switchingSamplingHost = false;
                     }
-                    selection = this._selectHost();
+                    selection = this._selectHost(settings);
                     if (interrupts !== this._interrupts) {
                         this._autoHost = selection?.session;
                         return this.status();
@@ -513,12 +539,13 @@ class RttController {
     _yield(operation, ownOnly) {
         this._interrupts++;
         return this._enqueue(async () => {
-            if (this.state === "stopped" || (ownOnly && !this._ownSession)) return;
+            if (this.state === "stopped" || (ownOnly && !this._ownSession)) return false;
             if (this.state === "stop-failed") throw this._exitUnconfirmed();
             this._ownSessionIntent ||= !!this._ownSession;
             this._yieldOperation = operation || null;
             const failure = await this._detachToPending("yielded");
             if (failure) throw failure;
+            return true;
         });
     }
 
@@ -668,8 +695,9 @@ class RttController {
         } catch (error) {
             if (this.state === "stop-failed") return;
             this.error = formatRttError(error);
-            // Another operation took the probe between events; the intent survives and its release tries again.
-            if (error?.retryable) this._postStatus();
+            // Only remain pending-host when another probe operation holds the probe (so its release will trigger
+            // reconcile again). Other errors would otherwise stay permanently stuck in pending-host.
+            if (error?.code === "PROBE_BUSY" || (error?.retryable && this._probeBusy())) this._postStatus();
             else await this._stopInternal("resume-failed");
             return;
         }
@@ -936,7 +964,6 @@ class RttController {
                 const decoder = this._defmtDecoders.get(channel);
                 if (decoder) {
                     decoder.feed(chunk);
-                    return;
                 }
                 this._notifyData(channel);
             },
@@ -949,7 +976,7 @@ class RttController {
                             return this._fail(error);
                     }
                     return this._usesTargetEpochControl() || this._transport?.recoversChannelLostViaStall === true
-                        ? this._recoverStall(run, channel)
+                        ? this._recoverStall(run, channel, error)
                         : this._recoverChannel(run, channel);
                 });
             }
@@ -1045,6 +1072,7 @@ class RttController {
             this._postStatus();
         } catch (error) {
             if (error?.code === "PROBE_CONNECTION_BUSY_TIMEOUT" && this._modeConnectTimer !== null) {
+                if (this._retryTimer !== null) this.clock.cancel(this._retryTimer);
                 this._retryTimer = this.clock.schedule(() => {
                     this._retryTimer = null;
                     void this._enqueue(() => this._applyModes(run, interrupts));
@@ -1165,13 +1193,19 @@ class RttController {
 
     // A stalled stream gets one fresh `rtt stop` and `rtt start` on the same session. A stream that stalls again before
     // any byte arrived ends the run instead of restarting in a loop.
-    async _recoverStall(run, channel) {
+    async _recoverStall(run, channel, causeError = null) {
         if (run !== this._attachRun || this.state !== "running") return;
         if (this._stallRecovered) {
             await this._fail(
-                rttError("RTT_STREAM_STALLED", `RTT channel ${channel} holds data on the target that is not read`, {
-                    channel
-                })
+                causeError && causeError.code
+                    ? causeError
+                    : rttError(
+                          "RTT_STREAM_STALLED",
+                          `RTT channel ${channel} holds data on the target that is not read`,
+                          {
+                              channel
+                          }
+                      )
             );
             return;
         }
@@ -1406,6 +1440,13 @@ class RttController {
         } catch {
             /* A data consumer must not break the transport. */
         }
+        for (const listener of [...this._dataListeners]) {
+            try {
+                listener(channel);
+            } catch {
+                /* Listener errors must not break the transport. */
+            }
+        }
     }
 
     _defmtElf() {
@@ -1523,10 +1564,18 @@ class RttController {
     }
 
     _postStatus() {
+        const current = this.status();
         try {
-            this.onStatus(this.status());
+            this.onStatus(current);
         } catch {
             /* A status consumer must not break the controller. */
+        }
+        for (const listener of [...this._statusListeners]) {
+            try {
+                listener(current);
+            } catch {
+                /* Listener errors must not break the controller. */
+            }
         }
     }
 }

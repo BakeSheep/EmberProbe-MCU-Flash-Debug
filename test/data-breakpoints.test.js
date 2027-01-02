@@ -659,6 +659,21 @@ const watchCommands = (mi) => mi.commands.filter((command) => command.startsWith
         assert(groups.unsafe);
         await assert.rejects(session.execute("-exec-continue"), /unconfirmed software watchpoint/i);
     });
+    await scenario("GDB expressions keep their ELF identity for parent watch cleanup", async () => {
+        const { session } = setup();
+        const groups = new DebugDataBreakpointGroups(session);
+        const prepared = await groups.request({ action: "info", name: "counter" });
+        const added = await groups.request({
+            action: "add",
+            name: "counter",
+            watchName: "_Z7counter.member",
+            ...bp(prepared.info.dataId),
+            generation: prepared.generation
+        });
+        assert.strictEqual(added.entries[0].name, "_Z7counter.member");
+        assert.strictEqual(added.entries[0].expression, "counter");
+        assert.deepStrictEqual((await groups.request({ action: "removeNames", names: ["_Z7counter"] })).entries, []);
+    });
     await scenario("watch-list cleanup removes sidebar watchpoints while running and resumes", async () => {
         const { session, mi } = setup();
         const groups = (session.dataBreakpoints = new DebugDataBreakpointGroups(session));

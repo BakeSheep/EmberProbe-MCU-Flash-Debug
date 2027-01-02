@@ -141,7 +141,9 @@ const { loadProvider } = require("./helpers/load-provider");
     bridge.dispose();
 
     const routes = createAgentRoutes({ _selectDebugSession: (value) => value });
-    assert.deepStrictEqual(routes["debug.select"]({ sessionId: "one" }), { sessionId: "one" });
+    assert.deepStrictEqual((await routes["workspace.config"]({ debugSession: { sessionId: "one" } })).debugSession, {
+        sessionId: "one"
+    });
     const Provider = loadProvider();
     const host = Object.create(Provider.prototype);
     let selected = path.resolve("core0.elf");

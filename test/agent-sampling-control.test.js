@@ -344,7 +344,10 @@ async function testAgentTemporaryXrDap() {
         assert.strictEqual(storage.get("mcu.preference.samplingAdapterSpeedKhz"), 5000);
         assert.ok(chart.some((message) => message.type === "liveUnlimited" && message.enabled));
         assert.ok(chart.some((message) => message.type === "pointerSampling" && !message.expandedOnly));
-        assert.deepStrictEqual((await routes["sampling.status"]()).settings, settings);
+        assert.deepStrictEqual(
+            (await routes["workspace.status"]({ sections: ["sampling"] })).sampling.settings,
+            settings
+        );
         for (const invalid of [{}, { unlimited: "true" }, { clock: { adaptive: true, speedKhz: 5000 } }])
             await rejectsCode(routes["sampling.configure"](invalid), "INVALID_PARAMS");
         await rejectsCode(routes["sampling.configure"]({ frequencyHz: 12.34 }), "INVALID_SAMPLE_FREQUENCY");
@@ -419,9 +422,8 @@ async function testAgentTemporaryXrDap() {
 
     const { provider: q } = fixture();
     q._sampling.activeReadPlan = () => [];
-    const empty = await q._agentOps.controlSampling("start");
-    assert.strictEqual(empty.intentEnabled, true);
-    assert.strictEqual(empty.canRead, false, "empty watch lists do not claim acquisition");
+    await rejectsCode(q._agentOps.controlSampling("start"), "NO_WATCH_VARIABLES");
+    assert.strictEqual(q._sampling.status().running, false, "empty watch lists do not arm phantom running state");
     await q._agentOps.controlSampling("stop");
     q._agentOps._readLease = q._probeCoordinator.acquire("agentRead");
     const temporary = (q._agentOps.readSession = new Session());
@@ -431,6 +433,7 @@ async function testAgentTemporaryXrDap() {
     assertFields(q._agentOps, { readRunning: false, _samplingStatus: null });
 
     // Shared debugging stays alive while Agent disables acquisition and clears restart intent.
+    q._sampling.activeReadPlan = () => [{ name: "tick", address: 0x20000000, size: 4 }];
     q._debugBridge.hasSession = true;
     q.debugLaunch.managedServer = {
         samplingEnabled: true,
@@ -585,6 +588,48 @@ async function testAgentTemporaryXrDap() {
         assert.deepStrictEqual(done, [5, 60000, 40]);
     });
 
+    await scenario(
+        "Abort during a borrowed read without scheduling another wait or finishing successfully",
+        async () => {
+            const Provider = loadProvider({ debug: {}, workspace: {} });
+            const host = Object.create(Provider.prototype);
+            host.readElfSymbols = () => ({
+                elf: {},
+                symbols: [{ name: "tick", address: 0x20000000, size: 4, watchType: "u32" }]
+            });
+            host._elfView.prepareLayouts = async () => {};
+            host._sampling.runtimeReadRanges = () => [];
+            const ops = host._agentOps;
+            ops.clock = new FakeClock();
+            ops.stopReadIfRunning = () => assert.fail("cannot stop a borrowed probe");
+            for (const abortAt of [1, 2]) {
+                let cancel,
+                    reads = 0;
+                ops.withProbe = (handler) =>
+                    handler({
+                        temporary: false,
+                        session: {
+                            readOnce: async () => {
+                                if (++reads === abortAt) cancel();
+                                return [];
+                            }
+                        }
+                    });
+                const result = assert.rejects(
+                    ops.sampleVariables({ variables: ["tick"], count: 2, intervalMs: 60000 }, true, {
+                        onAbort(fn) {
+                            cancel = fn;
+                        }
+                    }),
+                    { code: "AGENT_READ_CANCELLED" }
+                );
+                await ops.clock.advance((abortAt - 1) * 60000);
+                assert.equal(ops.clock.tasks.size, 0);
+                assert.equal(ops._sampleRuns.size, 0);
+                await result;
+            }
+        }
+    );
     await scenario("Stop a variables.sample running on a borrowed connection", async () => {
         const Provider = loadProvider({ debug: {}, workspace: {} });
         const host = Object.create(Provider.prototype);
@@ -726,6 +771,158 @@ async function testAgentTemporaryXrDap() {
             await sampling.stop();
             await history.dispose();
             await archive.dispose();
+        }
+    });
+
+    await scenario(
+        "withProbe rejects busy before yielding RTT, selectFocusedPanel skips unready tabs, and stop clears agentChart",
+        async () => {
+            const { selectFocusedPanel } = require("../src/services/liveWatchService");
+            assert.strictEqual(
+                selectFocusedPanel([
+                    { panelId: 1, focusOrder: 10, ready: false, disposed: false },
+                    { panelId: 2, focusOrder: 5, ready: true, disposed: false }
+                ])?.panelId,
+                2
+            );
+            assert.strictEqual(
+                selectFocusedPanel([{ panelId: 1, focusOrder: 10, ready: false, disposed: false }]),
+                null
+            );
+
+            const { provider } = fixture();
+            let rttYields = 0;
+            Object.defineProperty(provider, "_rtt", {
+                configurable: true,
+                value: {
+                    async yieldOwnSession() {
+                        rttYields++;
+                    },
+                    onSessionsChanged() {}
+                }
+            });
+            provider._debugBridge.agentStatus = () => ({ state: "none" });
+            const busyLease = provider._probeCoordinator.acquire("targetScan");
+            try {
+                await rejectsCode(
+                    provider._agentOps.withProbe(async () => "never"),
+                    "PROBE_BUSY"
+                );
+                assert.strictEqual(
+                    rttYields,
+                    0,
+                    "RTT must not be yielded when another operation already holds the probe"
+                );
+            } finally {
+                busyLease.release();
+            }
+
+            // Concurrent stop({ preserveIntent: false }) while stop({ preserveIntent: true }) is in flight clears agentChart.
+            const ctrl = provider._sampling;
+            let finishStop;
+            ctrl.intent = true;
+            ctrl.agentChart = { watchKey: CACHE_KEYS.watchList, archiveOnly: true };
+            ctrl.session = {
+                stopped: false,
+                setSamplingEnabled() {},
+                stop: () => new Promise((resolve) => (finishStop = () => resolve(true)))
+            };
+            const firstStop = ctrl.stop({ preserveIntent: true });
+            const secondStop = ctrl.stop({ preserveIntent: false });
+            assert.strictEqual(firstStop, secondStop);
+            await Promise.resolve();
+            finishStop();
+            await firstStop;
+            assert.strictEqual(ctrl.intent, false);
+            assert.strictEqual(ctrl.agentChart, null, "agentChart cleared when preserveIntent was upgraded to false");
+        }
+    );
+
+    await scenario(
+        "withProbe protects active own-session RTT recording with PROBE_BUSY and reports rttYielded otherwise",
+        async () => {
+            const { provider } = fixture();
+            let recordingEnabled = true;
+            let rttYields = 0;
+            Object.defineProperty(provider, "_rtt", {
+                configurable: true,
+                value: {
+                    status: () => ({ state: "running", source: "own-session" }),
+                    async yieldOwnSession() {
+                        rttYields++;
+                        return true;
+                    },
+                    onSessionsChanged() {}
+                }
+            });
+            Object.defineProperty(provider, "_rttTerminals", {
+                configurable: true,
+                value: {
+                    agentSettings: () => ({ recording: { enabled: recordingEnabled } })
+                }
+            });
+            provider._debugBridge.agentStatus = () => ({ state: "none" });
+            await rejectsCode(
+                provider._agentOps.withProbe(async () => "blocked"),
+                "PROBE_BUSY"
+            );
+            assert.strictEqual(rttYields, 0, "recording RTT must not be yielded by temporary agent reads");
+
+            // Once recording is off, non-recording own-session RTT yields and exposes rttYielded: true.
+            recordingEnabled = false;
+            let sawYielded = false;
+            await provider._agentOps.withProbe(async ({ rttYielded }) => {
+                sawYielded = rttYielded;
+                return "ok";
+            });
+            assert.strictEqual(rttYields, 1);
+            assert.strictEqual(sawYielded, true);
+        }
+    );
+
+    await scenario("Stopping a read during idle release cancels preparation and releases its lease", async () => {
+        const { AgentOperations } = require("../src/services/agentOperations");
+        for (const action of ["stop", "shutdown", "failure"]) {
+            const pc = new ProbeCoordinator(),
+                events = [];
+            const mock = {
+                _probeCoordinator: pc,
+                _backendRouter: {
+                    requireOperation: () => ({
+                        backend: { id: "mock" },
+                        facet: {
+                            prepareOptions: async () => ({}),
+                            createSession: () => ({ start: () => events.push("start"), stop: () => true })
+                        }
+                    }),
+                    assertOperationCurrent() {}
+                },
+                _debugBridge: {},
+                _sampling: {},
+                _postLive() {},
+                debugLaunch: { liveSession: () => false }
+            };
+            const ops = new AgentOperations(mock, { vscode: {} });
+            const idle = Promise.withResolvers(),
+                closing = Promise.withResolvers(),
+                live = pc.acquire("liveWatch");
+            pc.retainIdle("liveWatch", () => {
+                closing.resolve();
+                return idle.promise;
+            });
+            live.release();
+            const read = ops.withProbe(async () => events.push("read"));
+            await closing.promise;
+            if (action === "shutdown") pc.close();
+            const stop = action === "stop" ? ops.stopReadIfRunning() : null;
+            const failure = action === "failure";
+            if (failure) idle.reject(new Error("idle release failed"));
+            else idle.resolve();
+            await assert.rejects(read, failure ? /idle release failed/ : { code: "AGENT_READ_CANCELLED" });
+            if (action === "stop") assert.ok(stop);
+            await stop;
+            assert.deepStrictEqual(events, []);
+            assert.ok(!pc.firstActive());
         }
     });
 

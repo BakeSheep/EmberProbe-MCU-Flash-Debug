@@ -201,9 +201,8 @@ function denied() {
     return Object.assign(new Error("The user did not approve this operation"), {
         code: "CONFIRMATION_DENIED",
         category: "user_decision",
-        likelyCause: "The user declined or dismissed the confirmation.",
         retryable: false,
-        suggestedActions: ["The operation ended. Do not retry or substitute another tool unless the user asks again."]
+        hint: "Operation ended by user; do not retry or substitute another tool unless asked again."
     });
 }
 

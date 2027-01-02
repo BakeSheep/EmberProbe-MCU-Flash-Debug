@@ -26,12 +26,126 @@ function isBuildRunning(host) {
     return !!(host && activeBuilds.get(host));
 }
 
-function createBuildError(i18nKey, fallbackMessage, i18nParams = undefined) {
+const TAIL_MAX_BYTES = 8192;
+
+function createBuildError(i18nKey, fallbackMessage, i18nParams = undefined, details = undefined) {
     return Object.assign(new Error(fallbackMessage), {
         i18nKey,
         code: i18nKey,
-        ...(i18nParams ? { i18nParams } : {})
+        ...(i18nParams ? { i18nParams } : {}),
+        ...(details ? { details } : {})
     });
+}
+
+function sanitizeBuildTail(raw, workspaceRoot = "") {
+    if (!raw) return "";
+    // Strip ANSI escape codes and redact bearer/token secrets.
+    let text = String(raw)
+        .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+        .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1<redacted>")
+        .replace(
+            /((?:token|password|secret|api[_-]?key)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|[^\s"']+)/gi,
+            "$1<redacted>"
+        );
+    if (workspaceRoot) {
+        const rootNorm = path.resolve(workspaceRoot);
+        const escapedRoot = rootNorm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        text = text.replace(new RegExp(`${escapedRoot}[\\\\/]?`, "g"), "");
+    }
+    // Redact remaining home directory prefixes outside the workspace.
+    const home = process.env.HOME || process.env.USERPROFILE || "";
+    if (home && home.length > 2) {
+        const escapedHome = path.resolve(home).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        text = text.replace(new RegExp(escapedHome, "g"), "<home>");
+    }
+    return text.trim();
+}
+
+function createTailBuffer(maxBytes = TAIL_MAX_BYTES, workspaceRoot = "") {
+    /** @type {Buffer<ArrayBufferLike>} */
+    let buffer = Buffer.alloc(0);
+    return {
+        push(chunk) {
+            const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk || ""), "utf8");
+            if (!bytes.length) return;
+            const combined = buffer.length ? Buffer.concat([buffer, bytes]) : bytes;
+            buffer = combined.length > maxBytes ? combined.subarray(combined.length - maxBytes) : combined;
+        },
+        text() {
+            return sanitizeBuildTail(buffer.toString("utf8"), workspaceRoot);
+        }
+    };
+}
+
+function canonicalOrResolved(target) {
+    try {
+        return fs.realpathSync(target);
+    } catch {
+        return path.resolve(target);
+    }
+}
+
+async function saveWorkspaceDocuments(vscode, workspaceRoot, options = {}) {
+    const workspace = vscode?.workspace;
+    if (!workspace) return { savedDocuments: 0, skippedUntitled: 0 };
+    if (typeof workspace.saveWorkspaceDocuments === "function") {
+        const summary = await workspace.saveWorkspaceDocuments(workspaceRoot, {
+            skipUntitled: options.skipUntitled === true
+        });
+        if (
+            !Number.isSafeInteger(summary?.savedDocuments) ||
+            summary.savedDocuments < 0 ||
+            !Number.isSafeInteger(summary?.skippedUntitled) ||
+            summary.skippedUntitled < 0 ||
+            (!options.skipUntitled && summary.skippedUntitled)
+        ) {
+            throw createBuildError("flash.saveFailed", "Could not save all files before building", undefined, {
+                stage: "save"
+            });
+        }
+        return { savedDocuments: summary.savedDocuments, skippedUntitled: summary.skippedUntitled };
+    }
+    if (Array.isArray(workspace.textDocuments) && workspaceRoot) {
+        const rootReal = canonicalOrResolved(workspaceRoot);
+        let savedDocuments = 0;
+        let skippedUntitled = 0;
+        for (const doc of workspace.textDocuments) {
+            if (!doc?.isDirty) continue;
+            if (doc.isUntitled) {
+                if (options.skipUntitled) {
+                    skippedUntitled++;
+                    continue;
+                }
+                throw createBuildError(
+                    "flash.saveFailed",
+                    "Could not save all files before building: untitled dirty document",
+                    undefined,
+                    { stage: "save" }
+                );
+            }
+            const filePath = doc.uri?.fsPath || doc.fileName;
+            if (!filePath) continue;
+            const docReal = canonicalOrResolved(filePath);
+            if (!isInsideRoot(docReal, rootReal)) continue;
+            const saved = await doc.save?.();
+            if (saved === false) {
+                throw createBuildError(
+                    "flash.saveFailed",
+                    `Could not save file before building: ${path.relative(rootReal, docReal)}`,
+                    undefined,
+                    { stage: "save", file: path.relative(rootReal, docReal) }
+                );
+            }
+            savedDocuments++;
+        }
+        return { savedDocuments, skippedUntitled };
+    }
+    if ((await workspace.saveAll?.(false)) === false) {
+        throw createBuildError("flash.saveFailed", "Could not save all files before building", undefined, {
+            stage: "save"
+        });
+    }
+    return { savedDocuments: 0, skippedUntitled: 0 };
 }
 
 function hasCmakeCache(dir, existsSync) {
@@ -43,20 +157,23 @@ function isInsideRoot(target, root) {
     return !leavesDirectory(rel);
 }
 
-function findCmakeBuildDir(elfPath, workspaceFolders = [], deps = {}) {
-    const existsSync = deps.existsSync || fs.existsSync;
-    const roots = (Array.isArray(workspaceFolders) ? workspaceFolders : [])
+function folderRoots(workspaceFolders) {
+    return (Array.isArray(workspaceFolders) ? workspaceFolders : [])
         .map((folder) => (typeof folder === "string" ? folder : folder?.uri?.fsPath))
         .filter(Boolean)
         .map((root) => path.resolve(root));
-
+}
+function elfRoot(roots, elfPath) {
+    return roots.filter((root) => isInsideRoot(path.resolve(elfPath), root)).sort((a, b) => b.length - a.length)[0];
+}
+function findCmakeBuildDir(elfPath, workspaceFolders = [], deps = {}) {
+    const existsSync = deps.existsSync || fs.existsSync;
+    const roots = folderRoots(workspaceFolders);
     let candidateRoots = roots;
     if (elfPath) {
         const resolvedElf = path.resolve(elfPath);
         // In a multi-root workspace another project's successful build says nothing about this ELF.
-        const matchingRoot = roots
-            .filter((root) => isInsideRoot(resolvedElf, root))
-            .sort((a, b) => b.length - a.length)[0];
+        const matchingRoot = elfRoot(roots, resolvedElf);
         if (matchingRoot) candidateRoots = [matchingRoot];
         else if (roots.length > 1) candidateRoots = [];
         let current = path.dirname(resolvedElf);
@@ -85,23 +202,48 @@ function writeTerminalLine(emitter, text) {
     emitter.fire(normalized);
 }
 
-function runCmakeCliBuild({ vscode, runner, buildDir, spawnFn }) {
+function runCmakeCliBuild({
+    vscode,
+    runner,
+    buildDir,
+    workspaceRoot = "",
+    stage = "build",
+    preset = undefined,
+    spawnFn,
+    executable = "cmake",
+    cancelSignal = undefined,
+    context = undefined,
+    args = ["--build", buildDir]
+}) {
     const acquired = vscode?.window?.createTerminal && runner?.acquireTerminal ? runner.acquireTerminal(vscode) : null;
     const writeEmitter = acquired?.writeEmitter || null;
-    const signal = acquired?.signal;
+    const signal = cancelSignal || acquired?.signal;
+    const tail = createTailBuffer(TAIL_MAX_BYTES, workspaceRoot || buildDir);
     if (acquired?.terminal) acquired.terminal.show(true);
     if (acquired && !acquired.created) writeEmitter?.fire("\r\n");
     writeTerminalLine(writeEmitter, `\x1b[1;36mEmberProbe CMake Build\x1b[0m\r\n`);
-    writeTerminalLine(writeEmitter, `cmake --build "${buildDir}"\r\n`);
+    writeTerminalLine(
+        writeEmitter,
+        `cmake ${args.map((arg) => (arg.startsWith("--") ? arg : JSON.stringify(arg))).join(" ")}\r\n`
+    );
 
     return new Promise((resolve, reject) => {
-        if (signal?.aborted) {
-            reject(createBuildError("flash.buildCancelled", "CMake build cancelled"));
+        const meta = (exitCode) => ({
+            stage,
+            buildDir,
+            ...(preset ? { preset } : {}),
+            ...(exitCode !== undefined ? { exitCode } : {}),
+            ...(tail.text() ? { diagnosticTail: tail.text() } : {})
+        });
+        if (signal?.aborted || context?.aborted) {
+            reject(createBuildError("flash.buildCancelled", "CMake build cancelled", undefined, meta()));
             return;
         }
         let settled = false;
         let child;
+        let off;
         const cleanup = () => {
+            off?.();
             if (signal && onAbort) signal.removeEventListener("abort", onAbort);
         };
         const finishError = (error) => {
@@ -118,26 +260,36 @@ function runCmakeCliBuild({ vscode, runner, buildDir, spawnFn }) {
                     // Process already exited.
                 }
             }
-            finishError(createBuildError("flash.buildCancelled", "CMake build cancelled"));
+            finishError(createBuildError("flash.buildCancelled", "CMake build cancelled", undefined, meta()));
         };
         if (signal) signal.addEventListener("abort", onAbort, { once: true });
+        off = context?.onAbort?.(onAbort);
+        if (settled) return;
 
         try {
-            child = spawnFn("cmake", ["--build", buildDir], { cwd: buildDir, shell: false });
+            child = spawnFn(executable, args, { cwd: buildDir, shell: false });
         } catch (error) {
             if (error?.code === "ENOENT") {
-                finishError(createBuildError("flash.buildCommandMissing", "cmake command not found"));
+                finishError(
+                    createBuildError("flash.buildCommandMissing", "cmake command not found", undefined, meta())
+                );
             } else {
                 finishError(error);
             }
             return;
         }
 
-        child.stdout?.on("data", (chunk) => writeTerminalLine(writeEmitter, chunk.toString("utf8")));
-        child.stderr?.on("data", (chunk) => writeTerminalLine(writeEmitter, chunk.toString("utf8")));
+        const onChunk = (chunk) => {
+            tail.push(chunk);
+            writeTerminalLine(writeEmitter, chunk.toString("utf8"));
+        };
+        child.stdout?.on("data", onChunk);
+        child.stderr?.on("data", onChunk);
         child.once("error", (error) => {
             if (error?.code === "ENOENT") {
-                finishError(createBuildError("flash.buildCommandMissing", "cmake command not found"));
+                finishError(
+                    createBuildError("flash.buildCommandMissing", "cmake command not found", undefined, meta())
+                );
             } else {
                 finishError(error);
             }
@@ -148,24 +300,40 @@ function runCmakeCliBuild({ vscode, runner, buildDir, spawnFn }) {
             cleanup();
             if (exitSignal || code == null) {
                 writeTerminalLine(writeEmitter, `\r\n\x1b[1;33mCMake build cancelled\x1b[0m\r\n`);
-                reject(createBuildError("flash.buildCancelled", "CMake build cancelled"));
+                reject(createBuildError("flash.buildCancelled", "CMake build cancelled", undefined, meta()));
                 return;
             }
             if (code !== 0) {
                 writeTerminalLine(writeEmitter, `\r\n\x1b[1;31m✗ CMake build failed (exit code ${code})\x1b[0m\r\n`);
-                reject(createBuildError("flash.buildFailed", `CMake build failed (exit code ${code})`, { code }));
+                reject(
+                    createBuildError(
+                        "flash.buildFailed",
+                        `CMake build failed (exit code ${code})`,
+                        { code },
+                        meta(code)
+                    )
+                );
                 return;
             }
             writeTerminalLine(writeEmitter, `\r\n\x1b[1;32m✓ CMake build succeeded\x1b[0m\r\n`);
-            resolve({ tool: "cmake-cli", buildDir, code: 0 });
+            const diagnosticTail = tail.text();
+            resolve({
+                tool: "cmake-cli",
+                stage,
+                buildDir,
+                ...(preset ? { preset } : {}),
+                exitCode: 0,
+                code: 0,
+                ...(diagnosticTail ? { diagnosticTail } : {})
+            });
         });
     });
 }
 
 /**
- * @param {{ host?: any, vscode?: any, elfPath?: string, deps?: { existsSync?: typeof fs.existsSync, findCmakeBuildDir?: typeof findCmakeBuildDir, spawn?: typeof spawn } }} options
+ * @param {{ host?: any, vscode?: any, elfPath?: string, context?:any, projectRoot?:string, assertCurrent?:()=>void, deps?: { existsSync?: typeof fs.existsSync, findCmakeBuildDir?: typeof findCmakeBuildDir, spawn?: typeof spawn } }} options
  */
-async function runPreFlashBuild({ host, vscode, elfPath, deps = {} }) {
+async function runPreFlashBuild({ host, vscode, elfPath, context, projectRoot, assertCurrent, deps = {} }) {
     if (vscode?.workspace?.isTrusted === false) {
         throw createBuildError("flash.buildUntrusted", "Workspace is not trusted");
     }
@@ -174,38 +342,96 @@ async function runPreFlashBuild({ host, vscode, elfPath, deps = {} }) {
     }
     if (host) activeBuilds.set(host, true);
     try {
-        if ((await vscode?.workspace?.saveAll?.(false)) === false)
-            throw createBuildError("flash.saveFailed", "Could not save all files before building");
+        const effectiveFolders = projectRoot
+            ? [projectRoot, ...(vscode?.workspace?.workspaceFolders || [])]
+            : vscode?.workspace?.workspaceFolders || [];
+        const roots = [...new Set(folderRoots(effectiveFolders))];
+        const workspaceRoot = (elfPath && elfRoot(roots, elfPath)) || (roots.length === 1 ? roots[0] : "");
+        if (!workspaceRoot && roots.length > 1)
+            throw createBuildError("flash.buildDirNotFound", "Cannot determine workspace for ELF", undefined, {
+                stage: "configure"
+            });
+        await saveWorkspaceDocuments(vscode, workspaceRoot);
 
-        const cmakeTools = vscode?.extensions?.getExtension?.(CMAKE_TOOLS_EXTENSION_ID);
+        assertCurrent?.();
+        // The global command targets the active CMake project, which can belong to a different workspace root.
+        const cmakeTools = roots.length <= 1 && vscode?.extensions?.getExtension?.(CMAKE_TOOLS_EXTENSION_ID);
+        let fallbackToCli = false;
         if (vscode?.workspace?.buildBeforeFlash || (cmakeTools && vscode?.commands?.executeCommand)) {
             if (cmakeTools && !cmakeTools.isActive && typeof cmakeTools.activate === "function") {
                 await cmakeTools.activate();
             }
-            const exitCode = vscode.workspace.buildBeforeFlash
-                ? await vscode.workspace.buildBeforeFlash(elfPath)
-                : await vscode.commands.executeCommand("cmake.build");
-            if (exitCode === 0) return { tool: "cmake-tools", code: 0 };
-            if (exitCode == null) {
-                throw createBuildError("flash.buildCancelled", "CMake build did not finish or was cancelled");
+            assertCurrent?.();
+            let raw;
+            try {
+                raw = vscode.workspace.buildBeforeFlash
+                    ? await vscode.workspace.buildBeforeFlash(elfPath, { projectRoot, context })
+                    : await vscode.commands.executeCommand("cmake.build");
+            } catch (error) {
+                if (vscode.workspace.buildBeforeFlash && error?.fallbackToCli === true) {
+                    fallbackToCli = true;
+                } else {
+                    throw error;
+                }
             }
-            throw createBuildError("flash.buildFailed", `CMake build failed (exit code ${exitCode})`, {
-                code: exitCode
-            });
+            if (!fallbackToCli) {
+                const isObj = raw && typeof raw === "object";
+                const exitCode = isObj ? raw.exitCode : raw;
+                const stage = isObj && typeof raw.stage === "string" ? raw.stage : "build";
+                const buildDir = isObj && typeof raw.buildDir === "string" ? raw.buildDir : undefined;
+                const diagnosticTail =
+                    isObj && typeof raw.diagnosticTail === "string"
+                        ? sanitizeBuildTail(raw.diagnosticTail, workspaceRoot)
+                        : undefined;
+                if (exitCode === 0) {
+                    return {
+                        tool: "cmake-tools",
+                        stage,
+                        exitCode: 0,
+                        code: 0,
+                        ...(buildDir ? { buildDir } : {}),
+                        ...(diagnosticTail ? { diagnosticTail } : {})
+                    };
+                }
+                if (exitCode == null) {
+                    throw createBuildError(
+                        "flash.buildCancelled",
+                        "CMake build did not finish or was cancelled",
+                        undefined,
+                        {
+                            stage,
+                            ...(buildDir ? { buildDir } : {}),
+                            ...(diagnosticTail ? { diagnosticTail } : {})
+                        }
+                    );
+                }
+                throw createBuildError(
+                    "flash.buildFailed",
+                    `CMake build failed (exit code ${exitCode})`,
+                    { code: exitCode },
+                    {
+                        stage,
+                        exitCode,
+                        ...(buildDir ? { buildDir } : {}),
+                        ...(diagnosticTail ? { diagnosticTail } : {})
+                    }
+                );
+            }
         }
 
-        const buildDir = (deps.findCmakeBuildDir || findCmakeBuildDir)(
-            elfPath,
-            vscode?.workspace?.workspaceFolders || [],
-            deps
-        );
+        const buildDir = (deps.findCmakeBuildDir || findCmakeBuildDir)(elfPath, effectiveFolders, deps);
         if (!buildDir) {
-            throw createBuildError("flash.buildDirNotFound", "No CMakeCache.txt found");
+            throw createBuildError("flash.buildDirNotFound", "No CMakeCache.txt found", undefined, {
+                stage: "configure"
+            });
         }
         return await runCmakeCliBuild({
             vscode,
+            context,
             runner: host?._flashService?.runner,
             buildDir,
+            workspaceRoot,
+            stage: "build",
             spawnFn: deps.spawn || spawn
         });
     } finally {
@@ -214,6 +440,9 @@ async function runPreFlashBuild({ host, vscode, elfPath, deps = {} }) {
 }
 
 module.exports = {
+    TAIL_MAX_BYTES,
+    sanitizeBuildTail,
+    saveWorkspaceDocuments,
     CMAKE_TOOLS_EXTENSION_ID,
     isBuildBeforeFlashEnabled,
     isBuildRunning,

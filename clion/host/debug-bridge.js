@@ -123,6 +123,80 @@ class DebugBridge {
         });
     }
 
+    _bpKey(bp) {
+        if (!bp) return "";
+        if (typeof bp.functionName === "string") return `fn:${bp.functionName}:${bp.condition || ""}`;
+        const file = bp.location?.uri?.fsPath || "";
+        const line = (bp.location?.range?.start?.line ?? 0) + 1;
+        return `src:${file}:${line}:${bp.condition || ""}`;
+    }
+
+    _syncSessionBreakpoints(state, files, syncFunctions) {
+        if (!state || state.terminated) return;
+        const track = (promise) => {
+            if (!state.pendingBpSync) state.pendingBpSync = new Set();
+            state.pendingBpSync.add(promise);
+            promise.finally(() => state.pendingBpSync?.delete(promise));
+        };
+        for (const file of files) {
+            const matched = this._breakpoints.filter(
+                (bp) => bp?.location?.uri?.fsPath === file && bp.enabled !== false
+            );
+            const list = matched.map((bp) => ({
+                line: (bp.location?.range?.start?.line ?? 0) + 1,
+                ...(bp.condition ? { condition: bp.condition } : {}),
+                ...(bp.hitCondition ? { hitCondition: bp.hitCondition } : {}),
+                ...(bp.logMessage ? { logMessage: bp.logMessage } : {})
+            }));
+            track(
+                this._sendInternalRequest(state.id, "setBreakpoints", {
+                    source: { path: file, name: path.basename(file) },
+                    breakpoints: list
+                })
+                    .then((body) => {
+                        const dapList = Array.isArray(body?.breakpoints) ? body.breakpoints : [];
+                        matched.forEach((bp, i) => {
+                            if (dapList[i]) state.protocolBreakpoints?.set(this._bpKey(bp), dapList[i]);
+                        });
+                    })
+                    .catch(() => {})
+            );
+        }
+        if (syncFunctions) {
+            const matched = this._breakpoints.filter(
+                (bp) => typeof bp?.functionName === "string" && bp.enabled !== false
+            );
+            const list = matched.map((bp) => ({
+                name: bp.functionName,
+                ...(bp.condition ? { condition: bp.condition } : {}),
+                ...(bp.hitCondition ? { hitCondition: bp.hitCondition } : {})
+            }));
+            track(
+                this._sendInternalRequest(state.id, "setFunctionBreakpoints", { breakpoints: list })
+                    .then((body) => {
+                        const dapList = Array.isArray(body?.breakpoints) ? body.breakpoints : [];
+                        matched.forEach((bp, i) => {
+                            if (dapList[i]) state.protocolBreakpoints?.set(this._bpKey(bp), dapList[i]);
+                        });
+                    })
+                    .catch(() => {})
+            );
+        }
+    }
+
+    _dispatchBreakpointChanges(items) {
+        const files = new Set();
+        let syncFunctions = false;
+        for (const item of items) {
+            if (typeof item?.functionName === "string") syncFunctions = true;
+            else if (item?.location?.uri?.fsPath) files.add(item.location.uri.fsPath);
+        }
+        if (!files.size && !syncFunctions) return;
+        for (const state of this._sessions.values()) {
+            this._syncSessionBreakpoints(state, files, syncFunctions);
+        }
+    }
+
     addBreakpoints(items) {
         const added = [];
         for (const item of items || []) {
@@ -131,7 +205,10 @@ class DebugBridge {
                 added.push(item);
             }
         }
-        if (added.length) this._onDidChangeBreakpoints.fire({ added, removed: [], changed: [] });
+        if (added.length) {
+            this._onDidChangeBreakpoints.fire({ added, removed: [], changed: [] });
+            this._dispatchBreakpointChanges(added);
+        }
     }
 
     removeBreakpoints(items) {
@@ -139,7 +216,11 @@ class DebugBridge {
         const removed = this._breakpoints.filter((item) => removeSet.has(item));
         if (!removed.length) return;
         this._breakpoints = this._breakpoints.filter((item) => !removeSet.has(item));
+        for (const state of this._sessions.values()) {
+            for (const bp of removed) state.protocolBreakpoints?.delete(this._bpKey(bp));
+        }
         this._onDidChangeBreakpoints.fire({ added: [], removed, changed: [] });
+        this._dispatchBreakpointChanges(removed);
     }
 
     syncLineBreakpoints(file, breakpoints) {
@@ -207,7 +288,14 @@ class DebugBridge {
             name: resolvedConfig.name || "EmberProbe",
             workspaceFolder: folder,
             configuration: resolvedConfig,
-            customRequest: (command, args) => this._sendInternalRequest(sessionId, command, args)
+            customRequest: (command, args) => this._sendInternalRequest(sessionId, command, args),
+            getDebugProtocolBreakpoint: async (bp) => {
+                const current = this._sessions.get(sessionId);
+                if (current?.pendingBpSync?.size) {
+                    await Promise.allSettled([...current.pendingBpSync]);
+                }
+                return current?.protocolBreakpoints?.get(this._bpKey(bp));
+            }
         };
 
         const defaultExecutable = this._defaultAdapterExecutable(resolvedConfig.type);
@@ -240,7 +328,8 @@ class DebugBridge {
             cwd,
             env,
             stdio: ["pipe", "pipe", "pipe"],
-            shell: false
+            shell: false,
+            windowsHide: true
         });
 
         // A failed spawn emits error and close without exit. Do not publish a phantom session.
@@ -255,6 +344,9 @@ class DebugBridge {
             pendingInternal: new Map(),
             internalSeqBase: 1_000_000,
             externalSeqMap: new Map(),
+            externalBpRequests: new Map(),
+            protocolBreakpoints: new Map(),
+            pendingBpSync: new Set(),
             nextAdapterSeq: 1,
             stopPromise: null,
             terminated: false
@@ -317,16 +409,39 @@ class DebugBridge {
         if (!message || typeof message !== "object") return { ok: false, error: "Invalid DAP message" };
 
         const outbound = { ...message };
+        let mirrored = null;
         if (outbound.type === "request" && typeof outbound.seq === "number") {
             const adapterSeq = state.nextAdapterSeq++;
             state.externalSeqMap.set(adapterSeq, outbound.seq);
             outbound.seq = adapterSeq;
+            if (outbound.command === "setBreakpoints" && outbound.arguments?.source?.path) {
+                const file = String(outbound.arguments.source.path);
+                const bps = Array.isArray(outbound.arguments.breakpoints) ? outbound.arguments.breakpoints : [];
+                this.syncLineBreakpoints(file, bps);
+                mirrored = bps.map((bp) => `src:${file}:${Number(bp.line) || 1}:${bp.condition || ""}`);
+            } else if (outbound.command === "setFunctionBreakpoints") {
+                const bps = Array.isArray(outbound.arguments?.breakpoints) ? outbound.arguments.breakpoints : [];
+                const kept = this._breakpoints.filter((bp) => typeof bp?.functionName !== "string");
+                const next = bps.map((bp) => ({
+                    id: `clion-fnbp-${bp.name}`,
+                    enabled: true,
+                    functionName: String(bp.name || ""),
+                    condition: bp.condition,
+                    hitCondition: bp.hitCondition
+                }));
+                this._breakpoints = [...kept, ...next];
+                mirrored = next.map((bp) => this._bpKey(bp));
+            }
+            if (mirrored) state.externalBpRequests?.set(adapterSeq, mirrored);
         }
         try {
             await this._writeToAdapter(state, outbound);
             return { ok: true };
         } catch (error) {
-            if (outbound.type === "request") state.externalSeqMap.delete(outbound.seq);
+            if (outbound.type === "request") {
+                state.externalSeqMap.delete(outbound.seq);
+                state.externalBpRequests?.delete(outbound.seq);
+            }
             return { ok: false, error: error.message };
         }
     }
@@ -345,7 +460,7 @@ class DebugBridge {
                     seq,
                     type: "request",
                     command: "disconnect",
-                    arguments: { terminateDebuggee: true }
+                    arguments: { terminateDebuggee: state.session.configuration?.request !== "attach" }
                 }).catch(() => {});
             }
         } catch {
@@ -440,6 +555,14 @@ class DebugBridge {
             const originalSeq = state.externalSeqMap.get(message.request_seq);
             if (originalSeq !== undefined) {
                 state.externalSeqMap.delete(message.request_seq);
+                const bpKeys = state.externalBpRequests?.get(message.request_seq);
+                if (bpKeys) {
+                    state.externalBpRequests.delete(message.request_seq);
+                    const dapBps = Array.isArray(message.body?.breakpoints) ? message.body.breakpoints : [];
+                    bpKeys.forEach((key, index) => {
+                        if (dapBps[index]) state.protocolBreakpoints?.set(key, dapBps[index]);
+                    });
+                }
                 if (this._rpc) {
                     this._rpc.notify("debug.dapMessage", {
                         sessionId: state.id,
@@ -469,6 +592,9 @@ class DebugBridge {
             pending.reject(new Error("Debug adapter exited"));
         }
         state.externalSeqMap.clear();
+        state.externalBpRequests?.clear();
+        state.protocolBreakpoints?.clear();
+        state.pendingBpSync?.clear();
         for (const tracker of state.trackers) {
             try {
                 tracker.onExit?.(code, signal);

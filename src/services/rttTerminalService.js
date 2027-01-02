@@ -299,6 +299,7 @@ class RttTerminalService {
     }
 
     _withLogChoice(settings) {
+        if (!settings.logEnabled && this._logPaused) this._logPaused = false;
         const logFile = this._agentLog?.file || this._logChoice;
         if (!logFile) return this._logPaused ? { ...settings, logEnabled: false, logFile: "" } : settings;
         return {
@@ -386,13 +387,13 @@ class RttTerminalService {
         if (order.length === selected.size && order.every((index) => selected.has(index))) return true;
         const kept = new Map(configured.map((entry) => [entry.index, entry.raw]));
         const next = order.map((index) => kept.get(index) ?? index);
-        const restart = this.state !== "stopped";
+        const restart = this.state === "running" || this.state === "starting";
         if (restart) rttStartSettings({ channels: next }, origin);
         this._changingChannels = true;
         try {
             await savePreference(this._vscode, "rtt.channels", next);
             this._postStatus();
-            if (restart && this.state !== "stopped") {
+            if (restart && (this.state === "running" || this.state === "starting")) {
                 await this.stopCommand();
                 await this._startCommand(origin);
             }
@@ -409,6 +410,7 @@ class RttTerminalService {
             timestamps: timestamps === true,
             recording: {
                 enabled: logEnabled === true,
+                ...(logEnabled === true ? { owner: this._agentLog ? "agent" : "user" } : {}),
                 raw: logRaw === true,
                 maxBytesPerFile: clampLogBytes(logMaxBytes),
                 outputDirectory: this._agentLog?.directory ?? null,
@@ -645,26 +647,39 @@ class RttTerminalService {
             const entry = this._channels.get(channel.index) || this._createEntry(channel, status);
             entry.name = channel.name || "";
             entry.active = true;
-            this._applyLog(entry, settings);
             entry.down = downSize(status, channel);
             const generation = generations.get(channel.index);
-            if (generation === undefined) continue;
-            const formatChanged = entry.format !== channel.format || entry.encoding !== channel.encoding;
-            entry.format = channel.format;
-            entry.encoding = channel.encoding;
-            if (entry.generation !== undefined && entry.generation !== generation) {
-                // A new attachment replaced the buffers; mark the boundary and read from its beginning.
-                this._mark(entry, "rtt.termReattached");
-                entry.formatter = this._newFormatter(entry);
-            } else if (formatChanged) entry.formatter = this._newFormatter(entry);
-            // A known generation starts at zero, even if its first poll follows an eviction.
-            if (entry.generation !== generation) {
-                entry.cursor = 0;
-                entry.rawGeneration = generation;
-                entry.rawCursor = 0;
-                entry.inputRemainder = undefined;
+            const wasLive = entry.generation !== undefined;
+            if (generation !== undefined) {
+                const formatChanged = entry.format !== channel.format || entry.encoding !== channel.encoding;
+                if (entry.generation !== undefined && entry.generation !== generation) {
+                    if (entry.format === "defmt" && entry.formatter?._partial) {
+                        const tail = entry.formatter.flush();
+                        if (tail) {
+                            this._emit(entry, tail);
+                            this._appendLog(entry, tail);
+                        }
+                    }
+                    entry.format = channel.format;
+                    entry.encoding = channel.encoding;
+                    // A new attachment replaced the buffers; mark the boundary and read from its beginning.
+                    this._mark(entry, "rtt.termReattached");
+                    entry.formatter = this._newFormatter(entry);
+                } else {
+                    entry.format = channel.format;
+                    entry.encoding = channel.encoding;
+                    if (formatChanged) entry.formatter = this._newFormatter(entry);
+                }
+                // A known generation starts at zero, even if its first poll follows an eviction.
+                if (entry.generation !== generation) {
+                    entry.cursor = 0;
+                    entry.rawGeneration = generation;
+                    entry.rawCursor = 0;
+                    entry.inputRemainder = undefined;
+                }
+                entry.generation = generation;
             }
-            entry.generation = generation;
+            this._applyLog(entry, settings, wasLive);
         }
     }
 
@@ -705,13 +720,17 @@ class RttTerminalService {
 
     // Keeps the writer unless its target changed. A path that failed stays off until the settings change or RTT
     // restarts, so the statuses of a running attachment do not retry and re-report it.
-    _applyLog(entry, settings) {
-        const file = this._logFileFor(entry.channel, settings);
+    _applyLog(entry, settings, skipExistingDefmt = entry.generation !== undefined) {
+        const baseFile = String(settings?.logFile || "").trim();
+        const file =
+            entry.log && entry.logBaseFile === baseFile && entry.log.file
+                ? entry.log.file
+                : this._logFileFor(entry.channel, settings);
         const maxBytes = clampLogBytes(settings.logMaxBytes);
         if (file && file === entry.logFailed) return;
         const raw = settings.logRaw === true;
         if (entry.log && entry.log.file === file && entry.log.maxBytes === maxBytes && entry.log.raw === raw) return;
-        if (file && raw && !entry.log?.raw && entry.format === "defmt" && entry.generation !== undefined) {
+        if (file && raw && !entry.log?.raw && entry.format === "defmt" && skipExistingDefmt) {
             // Decoded reads never advance the wire cursor. Skip history only on a live recording start.
             const buffer = this._controller()
                 .status()
@@ -723,6 +742,7 @@ class RttTerminalService {
         }
         entry.log?.close();
         entry.log = null;
+        entry.logBaseFile = null;
         entry.ansi.reset();
         if (!file) return;
         const log = new RttLogWriter({
@@ -731,7 +751,10 @@ class RttTerminalService {
             validatePath: this._agentLog?.validatePath,
             onError: (error) => {
                 entry.logFailed = file;
-                if (entry.log === log) entry.log = null;
+                if (entry.log === log) {
+                    entry.log = null;
+                    entry.logBaseFile = null;
+                }
                 this._notice(
                     {
                         level: "error",
@@ -744,6 +767,7 @@ class RttTerminalService {
             }
         });
         entry.log = log;
+        entry.logBaseFile = baseFile;
         log.open(file);
     }
 
@@ -886,7 +910,7 @@ class RttTerminalService {
         if (!resume && entry) entry.inputRemainder = undefined;
         const payload = saved ? saved.bytes : Buffer.from(text + ending, "utf8");
         const bytes = payload.length;
-        const max = down - 1; // A ring buffer holds one byte less than its size.
+        const max = Math.min(down - 1, MAX_WRITE_BYTES); // A ring buffer holds one byte less than its size.
         if (bytes > max) return { ok: false, message: this._t("rtt.inputTooLong", { bytes, max }) };
         const generation = entry?.generation;
         let pending;
@@ -908,8 +932,12 @@ class RttTerminalService {
                         };
                     }
                     entry.inputRemainder = undefined;
-                    this._appendLog(entry, `${text}\r\n`);
-                    if (echo) this._emit(entry, `\x1b[2m> ${text}\x1b[0m\r\n`);
+                    if (echo) {
+                        this._writeEcho(entry, {
+                            logText: `> ${text}`,
+                            panelText: `\x1b[2m> ${text}\x1b[0m`
+                        });
+                    }
                 }
                 this._remember(channel, text);
                 this._flushPanel();
@@ -988,13 +1016,36 @@ class RttTerminalService {
                     resultUnknown: false
                 });
             if (entry && this._channels.get(channel) === entry && typeof echo === "string") {
-                this._appendLog(entry, `${echo}\r\n`);
-                this._emit(entry, `\x1b[2m${this._t("rtt.agentInputEcho", { text: echo })}\x1b[0m\r\n`);
+                const label = this._t("rtt.agentInputEcho", { text: echo });
+                this._writeEcho(entry, {
+                    logText: label,
+                    panelText: `\x1b[2m${label}\x1b[0m`
+                });
                 this._flushPanel();
             }
             this._postStatus();
             return { bytes: written, maxBytes: max };
         });
+    }
+
+    // Drain pending uplink bytes and ensure a line boundary before logging/echoing host input,
+    // writing directly to the log file without passing through firmware's AnsiStripper state.
+    _writeEcho(entry, { logText, panelText }) {
+        if (this.state === "running" && entry.active) this._drain(entry);
+        const atStart = typeof entry.formatter?.isAtLineStart === "function" ? entry.formatter.isAtLineStart() : true;
+        const prefix = atStart ? "" : "\r\n";
+        if (!atStart && entry.formatter) {
+            if ("atLineStart" in entry.formatter) entry.formatter.atLineStart = true;
+            if ("pendingCr" in entry.formatter) entry.formatter.pendingCr = false;
+            if (entry.formatter._lines) {
+                entry.formatter._lines.atLineStart = true;
+                entry.formatter._lines.pendingCr = false;
+            }
+        }
+        if (entry.log && !entry.log.raw && (!entry.format || entry.format === "text")) {
+            entry.log.append(`${prefix}${logText}\r\n`);
+        }
+        this._emit(entry, `${prefix}${panelText}\r\n`);
     }
 
     _notePaused() {
@@ -1004,12 +1055,12 @@ class RttTerminalService {
         for (const entry of active) this._emit(entry, `\r\n${this._t("rtt.termPending")}\r\n`);
     }
 
-    // A session boundary shown in the panel and recorded in its log.
+    // A session boundary shown in the panel and recorded in plain-text logs.
     _mark(entry, key, params = undefined) {
         const line = `\r\n${this._t(key, params)}\r\n`;
         entry.ansi.reset();
         this._emit(entry, line);
-        if (!entry.log?.raw) entry.log?.append(line);
+        if (!entry.log?.raw && (!entry.format || entry.format === "text")) entry.log?.append(line);
     }
 
     // RTT ended for this channel: what the formatter held goes out, and the channel stays readable with the reason as

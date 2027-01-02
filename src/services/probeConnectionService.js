@@ -12,12 +12,14 @@ const {
     normalizeOpenOcdFlashPreset,
     connectionIdentity,
     connectionError,
+    hasVerifiedTargetIdentity,
     trustedSerial,
     probeFamily
 } = require("../hardware/probeConnection");
 const { runOpenOcdOnce } = require("./openocdExec");
 const {
     normalizeTargetIdentity,
+    allZeroIdentityFields,
     targetCheckCommand,
     targetCheckMonitor,
     observedTargetIdentity,
@@ -111,7 +113,7 @@ class ProbeConnectionService {
     rememberTargetReading(device, identity) {
         const key = targetKey(device);
         this.targetReadings.delete(key);
-        if (!identity) return;
+        if (!hasVerifiedTargetIdentity(identity)) return;
         this.targetReadings.set(key, identity);
         if (this.targetReadings.size > MAX_TARGET_READINGS)
             this.targetReadings.delete(this.targetReadings.keys().next().value);
@@ -249,13 +251,45 @@ class ProbeConnectionService {
     // The user confirmed the chip on the probe is the intended one: record it as automatic mode's target.
     async acceptTargetMismatch() {
         const mismatch = this.targetMismatch;
-        if (!mismatch) return false;
+        if (!hasVerifiedTargetIdentity(mismatch?.observed)) return false;
         await this.recordQueue;
         if (!this.isAutomatic(this.getConfig())) return false;
         this.targetMismatch = null;
         await this.saveTarget(mismatch.probe, mismatch.target, mismatch.observed);
         this.onTargetStateChanged();
         return true;
+    }
+
+    // Controlled re-verification recovery (e.g. probe_select with rebindTarget: true): refuses all-zero/missing
+    // identity readings so sleep/SWD faults never overwrite the recorded target identity.
+    async rebindTarget(probe, target, identity) {
+        const normalized = normalizeTargetIdentity(identity);
+        const allZeroFields = allZeroIdentityFields(normalized || identity);
+        if (!hasVerifiedTargetIdentity(identity)) {
+            throw Object.assign(
+                new Error(
+                    "Refused to rebind target: observed chip identity is missing or all-zero (target may be in low-power sleep, unpowered, or SWD fault)"
+                ),
+                {
+                    code: "PROBE_TARGET_MISMATCH",
+                    category: "target_connection",
+                    retryable: true,
+                    details: {
+                        target: target || "",
+                        observed: normalized,
+                        mismatchKind: "suspected_sleep_or_bus_fault",
+                        ...(allZeroFields.length ? { allZeroFields } : {})
+                    }
+                }
+            );
+        }
+        await this.recordQueue;
+        this.targetMismatch = null;
+        if (probe && target && this.isAutomatic({ probe, target })) {
+            await this.saveTarget(probe, target, normalized);
+        }
+        this.onTargetStateChanged();
+        return normalized;
     }
 
     async saveTarget(probe, target, chip) {
@@ -552,7 +586,7 @@ class ProbeConnectionService {
         const check = connection.targetCheck;
         const identity = observedTargetIdentity(check.checkId);
         if (
-            !identity ||
+            !hasVerifiedTargetIdentity(identity) ||
             this.recorded.has(connection) ||
             (connection.settingsIdentity && this.settingsChanged({ options: connection }))
         )

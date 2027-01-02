@@ -817,6 +817,42 @@ async function testBackgroundStatusBroadcasts(debugType) {
             const restarted = await bridge.control("restart");
             assert.strictEqual(restarted.action, "restart");
             assertColumn(requests, "command", ["restart"], "restart does not query threads while running");
+            assert.strictEqual(bridge.transitionKind, "", "transitionKind cleared after restart");
+        } finally {
+            bridge.dispose();
+        }
+    });
+    await scenario("Reset transition clears on continued event and control timeout resets transitionKind", async () => {
+        const { DebugSessionBridge } = require("../src/services/debugSessionBridge");
+        const localClock = new FakeClock();
+        const bridge = new DebugSessionBridge({
+            schedule: localClock.schedule,
+            cancel: localClock.cancel,
+            now: localClock.now,
+            controlTimeoutMs: 50
+        });
+        const session = {
+            id: "timeout-1",
+            type: "emberprobe",
+            configuration: {},
+            customRequest: async () => ({})
+        };
+        try {
+            bridge.attach(session);
+            bridge.handleMessage(session, {
+                type: "response",
+                command: "initialize",
+                success: true,
+                body: { supportsRestartRequest: true }
+            });
+            bridge.handleMessage(session, { type: "event", event: "stopped", body: { threadId: 1 } });
+            bridge.transitionKind = "reset";
+            bridge.handleMessage(session, { type: "event", event: "continued" });
+            assert.strictEqual(bridge.transitionKind, "", "continued clears reset transitionKind");
+            const pending = bridge.control("pause");
+            localClock.advance(60);
+            await rejectsCode(pending, "DEBUG_CONTROL_TIMEOUT");
+            assert.strictEqual(bridge.transitionKind, "", "timeout clears transitionKind so next pause works");
         } finally {
             bridge.dispose();
         }

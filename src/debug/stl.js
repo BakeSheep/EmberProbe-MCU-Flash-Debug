@@ -76,9 +76,48 @@ function safePath(expression) {
         expression.length > 16384 ||
         !/^[\w\s:$*.<>,&()[\]+-]+$/.test(unquoted) ||
         /\+\+|--/.test(unquoted) ||
-        /\b\w+\s*\(/.test(unquoted)
+        /\(\s*\)/.test(unquoted) ||
+        /[\w\]>']\s*\(/.test(unquoted) ||
+        /\(\s*\*[^)]*\)\s*\(/.test(unquoted) ||
+        /\)\s*\([^)]*,/.test(unquoted)
     )
         throw new Error("STL display requires a side-effect-free variable path");
+    // Reject function-pointer call casts like ((void(*)(void))0x1234)(x): a cast before '(' must not contain nested '('.
+    let depth = 0;
+    for (let i = 0; i < unquoted.length; i++) {
+        if (unquoted[i] === "(") depth++;
+        else if (unquoted[i] === ")") {
+            depth--;
+            if (depth < 0) throw new Error("STL display requires a side-effect-free variable path");
+            let j = i + 1;
+            while (j < unquoted.length && /\s/.test(unquoted[j])) j++;
+            if (unquoted[j] === "(") {
+                // Find the matching '(' for unquoted[i].
+                let inner = 0;
+                let open = i - 1;
+                let nestedParen = false;
+                for (; open >= 0; open--) {
+                    if (unquoted[open] === ")") inner++;
+                    else if (unquoted[open] === "(") {
+                        if (inner === 0) break;
+                        inner--;
+                        nestedParen = true;
+                    }
+                }
+                const inside = open >= 0 ? unquoted.slice(open + 1, i).trim() : "";
+                // Allow only simple C/C++ type casts like (float)(x) or (const struct Foo &)(bar).
+                if (
+                    nestedParen ||
+                    !inside ||
+                    /^[0-9*&+\-]|->|\[/.test(inside) ||
+                    !/^(?:(?:const|volatile|struct|class|union|enum|signed|unsigned|long|short)\s+)*[A-Za-z_][\w:<>]*(\s*(?:const|volatile|\*|&))*\s*$/.test(
+                        inside
+                    )
+                )
+                    throw new Error("STL display requires a side-effect-free variable path");
+            }
+        }
+    }
     return expression;
 }
 

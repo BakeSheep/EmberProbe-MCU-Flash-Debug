@@ -58,6 +58,7 @@ class FakeDebugBridge {
     assertPausedAccess() {
         if (!this.paused) throw Object.assign(new Error("paused required"), { code: "TARGET_NOT_PAUSED" });
     }
+    inspectionEpoch = 17;
     agentStatus() {
         return { state: this.paused ? "paused" : "running", epoch: this.epoch, session: { id: "debug-1" } };
     }
@@ -141,10 +142,42 @@ class FakeDebugBridge {
         assert.strictEqual(listed.peripherals[0].registers[0].path, "GPIOA.MODER");
         assert.strictEqual(listed.peripherals[0].registers[0].fields[1].enumerations[1].name, "Output");
 
+        await scenario("Page registers before expanding optional field definitions", async () => {
+            const page = await service.list({ peripheral: "GPIOA", count: 1, start: 1, includeFields: false });
+            assert.equal(page.nextStart, 2);
+            assert.equal(page.peripherals[0].registers[0].path, "GPIOA.ALT");
+            assert.equal(page.peripherals[0].registers[0].fields, undefined);
+            await assert.rejects(service.list({ count: 0 }), { code: "INVALID_PARAMS" });
+        });
+        await scenario("Compact register reads preserve values, selected fields and partial failures", async () => {
+            for (const partial of [false, true]) {
+                const read = await service.read({ targets: ["GPIOA.MODER"], partial, includeFields: false });
+                assert.ok(read.registers[0].value);
+                assert.equal(read.sessionId, "debug-1");
+                assert.equal(read.stopEpoch, read.session.epoch);
+                assert.equal(read.inspectionEpoch, 17);
+                assert.equal(read.registers[0].fields, undefined);
+            }
+            await assert.rejects(service.read({ targets: ["GPIOA.MODER"], includeFields: 1 }), {
+                code: "INVALID_PARAMS"
+            });
+        });
         const read = await service.read({ targets: ["GPIOA.MODER.MODE0", "GPIOA.WIDE"] });
         assert.strictEqual(read.registers[0].value, "0x00000005");
         assert.strictEqual(read.registers[0].fields[0].enum, "Output");
         assert.strictEqual(read.registers[1].value, "0x0807060504030201");
+        await scenario("Read valid registers only once while preserving side-effect and name errors", async () => {
+            const n = debugBridge.reads.length;
+            const result = await service.read({
+                partial: true,
+                targets: ["GPIOA.STATUS", "GPIOA.MODER", "absent", "GPIOA.MODER.MODE0"]
+            });
+            assert.equal(result.partial, true);
+            assert.equal(result.registers[0].code, "PERIPHERAL_READ_SIDE_EFFECT");
+            assert.equal(result.registers[2].code, "SVD_TARGET_NOT_FOUND");
+            assert.equal(result.registers[1].value, result.registers[3].value);
+            assert.equal(debugBridge.reads.length - n, 1);
+        });
         const readsBeforeInvalidBatch = debugBridge.reads.length;
         await assert.rejects(
             () =>
@@ -237,6 +270,17 @@ class FakeDebugBridge {
             assert.strictEqual((await service.write(request)).confirmationRequired, true);
         });
         const originalRead = debugBridge.readPausedMemory.bind(debugBridge);
+        await scenario("Peripheral reads discard stale inspection results before paging", async () => {
+            debugBridge.readPausedMemory = async (...args) => {
+                const data = await originalRead(...args);
+                debugBridge.inspectionEpoch++;
+                return data;
+            };
+            for (const partial of [true, false]) {
+                await rejectsCode(service.read({ targets: ["GPIOA.MODER"], partial }), "DEBUG_STATE_CHANGED");
+            }
+            debugBridge.readPausedMemory = originalRead;
+        });
         debugBridge.readPausedMemory = async (address, count) => {
             const data = await originalRead(address, count);
             debugBridge.epoch++;
@@ -510,6 +554,51 @@ class FakeDebugBridge {
             f.service.dispose();
         }
     });
+
+    await scenario(
+        "SVD alpha dimIndex, modify semantics, read-only siblings, wide register range, alias overlap, and narrow paused reads",
+        async () => {
+            const { parseSvd } = require("../src/services/svdPeripheralService");
+            const xml = device(
+                peripheral(
+                    "GPIO",
+                    `<register><name>PORT_%s</name><dim>3</dim><dimIncrement>4</dimIncrement><dimIndex>A-C</dimIndex>` +
+                        `<addressOffset>0</addressOffset><access>read-write</access><modifiedWriteValues>modify</modifiedWriteValues>` +
+                        `<writeConstraint><range><minimum>0x100</minimum><maximum>0xFFFF</maximum></range></writeConstraint>` +
+                        `<fields>` +
+                        `<field><name>EN</name><bitOffset>0</bitOffset><bitWidth>1</bitWidth><access>read-write</access></field>` +
+                        `<field><name>EN_ALIAS</name><bitOffset>0</bitOffset><bitWidth>1</bitWidth><access>read-write</access></field>` +
+                        `<field><name>STAT</name><bitOffset>1</bitOffset><bitWidth>1</bitWidth><access>read-only</access></field>` +
+                        `</fields></register>` +
+                        `<register><name>BYTE0</name><addressOffset>0x20</addressOffset><size>8</size><access>read-write</access></register>` +
+                        `<register><name>BYTE1</name><addressOffset>0x21</addressOffset><size>8</size><access>read-write</access></register>`
+                )
+            );
+            const parsed = parseSvd(xml);
+            assert(parsed.registersByPath.has("gpio.port_a"));
+            assert(parsed.registersByPath.has("gpio.port_c"));
+            const f = makePeripheral(xml);
+            try {
+                f.memory.set(0x40000000, Buffer.from([0x00, 0x02, 0x00, 0x00])); // 0x0200 in [0x100..0xFFFF]
+                await f.service.writeFromUi({ writes: [{ target: "GPIO.PORT_A.EN", value: "1" }] });
+                assert.strictEqual(Buffer.from(f.memory.get(0x40000000)).readUInt32LE(0), 0x0201);
+                await rejectsCode(
+                    f.service.writeFromUi({
+                        writes: [
+                            { target: "GPIO.PORT_A.EN", value: "1" },
+                            { target: "GPIO.PORT_A.EN_ALIAS", value: "0" }
+                        ]
+                    }),
+                    "DUPLICATE_PERIPHERAL_WRITE"
+                );
+                const readsBefore = f.counts().reads;
+                await f.service.read({ targets: ["GPIO.BYTE0", "GPIO.BYTE1"] });
+                assert.strictEqual(f.counts().reads - readsBefore, 2, "8-bit registers are not merged over paused DAP");
+            } finally {
+                f.service.dispose();
+            }
+        }
+    );
 
     console.log("SVD peripheral tests passed");
 })().catch((error) => {

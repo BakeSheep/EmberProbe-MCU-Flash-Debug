@@ -1,5 +1,6 @@
 "use strict";
 const { ConfirmationStore, fingerprint } = require("./confirmationStore");
+const { attachAuthorizationPolicy, requireAgentAccess } = require("./services/agentAuthorizationPolicy");
 
 const KEY = "agent.rttInputTrusted";
 const TRUST_TTL_MS = 24 * 60 * 60 * 1000;
@@ -19,7 +20,7 @@ function invalid(message) {
 class RttInputAuthorization {
     constructor(storage, options = {}) {
         this.storage = storage;
-        this.fullAccess = options.fullAccess || (() => false);
+        this.policy = attachAuthorizationPolicy(this, options);
         this.confirmations = new ConfirmationStore(options);
         this.now = this.confirmations.now;
     }
@@ -38,11 +39,17 @@ class RttInputAuthorization {
         };
     }
 
-    // plan: { trust, identity, preview } from RttAgentService. trust is null when the firmware identity is unknown, and
-    // then only a one-time approval is offered.
+    _evaluate(plan) {
+        return requireAgentAccess(this.policy, {
+            requiresConnection: true,
+            verifiedConnection: !plan.anonymous || plan.verifiedConnection === true,
+            hasRememberedGrant: Boolean(plan.trust && this.status(plan.trust).trusted)
+        });
+    }
+
     request(plan) {
-        if (this.fullAccess() && !plan.anonymous) return { confirmationRequired: false, mode: "full" };
-        if (plan.trust && this.status(plan.trust).trusted) return { confirmationRequired: false, mode: "workspace" };
+        const verdict = this._evaluate(plan);
+        if (verdict.decision === "allow") return { confirmationRequired: false, mode: verdict.mode };
         return {
             confirmationRequired: true,
             ...this.confirmations.request(plan.identity),
@@ -57,14 +64,15 @@ class RttInputAuthorization {
     // Returns the mode that allowed the write. A confirmation ID always wins, so a stale ID is never silently replaced
     // by full access or a remembered permission.
     authorize(plan, id, remember) {
+        if (id) requireAgentAccess(this.policy);
         if (remember && !id) throw invalid("remember needs the confirmation ID the user approved");
         if (remember && !plan.trust)
             throw invalid(
                 "This RTT input cannot be remembered: the probe identity is anonymous or firmware identity is unknown"
             );
         if (!id) {
-            if (this.fullAccess() && !plan.anonymous) return "full";
-            if (plan.trust && this.status(plan.trust).trusted) return "workspace";
+            const verdict = this._evaluate(plan);
+            if (verdict.decision === "allow") return verdict.mode;
             throw invalid("RTT input needs the user's confirmation");
         }
         if (!this.confirmations.consume(String(id), plan.identity))
