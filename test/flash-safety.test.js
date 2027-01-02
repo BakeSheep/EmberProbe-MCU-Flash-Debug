@@ -392,11 +392,26 @@ const { FirmwareRecord } = require("../src/services/firmwareRecord");
             };
             const flashed = await service.execute(params);
             assert.strictEqual(flashed.verified, true);
+            assert.strictEqual(flashed.rttYielded, undefined);
             assert.deepStrictEqual(flashed.programming, {
                 unchanged: false,
                 flashClockKhz: 12000,
                 speedFallback: true
             });
+            // When RTT held the probe and yielded for flash, the receipt reports rttYielded: true.
+            const { confirmationId: _spent, ...planParams } = params;
+            const freshPlan = await service.authorize(planParams);
+            const rttLease = coordinator.acquire("rtt");
+            service.yieldRtt = () => {
+                rttLease.release();
+                return Promise.resolve();
+            };
+            const flashedAfterYield = await service.execute({
+                ...planParams,
+                confirmationId: freshPlan.confirmationId
+            });
+            assert.strictEqual(flashedAfterYield.verified, true);
+            assert.strictEqual(flashedAfterYield.rttYielded, true);
             await assert.rejects(service.execute(params), /invalid/);
         } finally {
             release?.();
@@ -419,7 +434,13 @@ const { FirmwareRecord } = require("../src/services/firmwareRecord");
             }
         });
         const live = coordinator.acquire("liveWatch");
-        await assert.rejects(service.execute({}), { code: "PROBE_BUSY", activeOperation: "liveWatch" });
+        await assert.rejects(
+            service.execute({}),
+            (error) =>
+                error.code === "PROBE_BUSY" &&
+                error.activeOperation === "liveWatch" &&
+                error.details?.activeOperation === "liveWatch"
+        );
         assert.deepStrictEqual(yields, [], "a flash that cannot start leaves RTT attached");
         live.release();
         const rtt = coordinator.acquire("rtt");
@@ -722,6 +743,134 @@ const { FirmwareRecord } = require("../src/services/firmwareRecord");
                 assert.strictEqual(authorization.status().saved, false);
                 assert.strictEqual(recordCalls, 1);
                 assert.strictEqual(coordinator.anyActive(), false);
+            } finally {
+                await fs.rm(tempRoot, { recursive: true, force: true });
+            }
+        }
+    );
+
+    await scenario(
+        "AgentFlashService.plan routes through backend SPI for bridged, custom, and blocked backends without touching local USB OpenOCD",
+        async () => {
+            const { BackendRegistry } = require("../src/backends/registry");
+            const { BackendRouter } = require("../src/backends/router");
+            const { createBridgedOpenOcdFacets } = require("../src/backends/openocd/bridgedFacets");
+            const { buildElf32 } = require("./helpers/elf-fixture");
+            const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "emberprobe-plan-spi-"));
+            try {
+                const elfPath = path.join(tempRoot, "firmware.elf");
+                await fs.writeFile(elfPath, buildElf32());
+                let bridgeReady = true;
+                let backendId = "bridged-dap";
+                const registry = new BackendRegistry();
+                const bridgedFacets = createBridgedOpenOcdFacets(
+                    {
+                        _context: { workspaceState: { get: () => "stm32f4x.cfg" } },
+                        _resolveOpenOcdPath: async () => process.execPath
+                    },
+                    {
+                        vscode: { workspace: { getConfiguration: () => ({ get: (_k, f) => f }) } },
+                        backendId: "bridged-dap",
+                        prepareConnection: async () => ({ serialPort: "COM9" }),
+                        withEndpoint: async (_p, task) => task({ host: "127.0.0.1", port: 5000 }),
+                        checkPlanReady: () =>
+                            bridgeReady ? { ready: true } : { ready: false, message: "Select a wireless board first." }
+                    }
+                );
+                registry.register({
+                    id: "bridged-dap",
+                    displayName: "Bridged DAP",
+                    activationMode: "workspace-selected",
+                    transportKinds: ["tcp"],
+                    facets: { flash: bridgedFacets.flash }
+                });
+                registry.register({
+                    id: "custom-spi",
+                    displayName: "Custom SPI",
+                    activationMode: "workspace-selected",
+                    transportKinds: ["virtual"],
+                    facets: {
+                        flash: {
+                            supportsAgentFlash: true,
+                            prepareAgentRequest: async (p) => {
+                                if (p.target === "bad-req") throw new Error("Rejected request");
+                                return { target: p.target || "CUSTOM_CHIP", probe: "virtual-0", transport: "swd" };
+                            },
+                            prepareAgentIdentity: async () => ({}),
+                            executeAgentFlash: async () => ({ verified: true }),
+                            download: async () => ({})
+                        }
+                    }
+                });
+                registry.register({
+                    id: "no-flash",
+                    displayName: "No Flash",
+                    activationMode: "workspace-selected",
+                    transportKinds: ["virtual"],
+                    facets: {}
+                });
+                const router = new BackendRouter({
+                    registry,
+                    getConfig: () => ({ get: (k, f) => (k === "backend" ? backendId : f) })
+                });
+                const afs = new AgentFlashService({
+                    getConfig: () => ({
+                        backend: backendId,
+                        mcu: "stm32f4x.cfg",
+                        openocdPath: process.execPath,
+                        elf: elfPath
+                    }),
+                    resolveExecutable: async (v) => v,
+                    cwd: () => tempRoot,
+                    resolveLaunch: (executable, probe, target) => ({ executable, probe, target }),
+                    check: async () => ({ compatible: true, version: "0.12.0" }),
+                    getBackendRouter: () => router
+                });
+
+                const okBridged = await afs.plan({ elf: elfPath, adapterSpeedKhz: 4000 });
+                assert.strictEqual(okBridged.ready, true);
+                assert.strictEqual(okBridged.backend, "bridged-dap");
+                assert.strictEqual(okBridged.usesOpenOcdScripts, true);
+                assert.strictEqual(okBridged.probe, "cmsis-dap-tcp.cfg");
+                assert.strictEqual(okBridged.adapterSpeedKhz, 4000);
+
+                const badTransport = await afs.plan({ elf: elfPath, transport: "jtag" });
+                assert.strictEqual(badTransport.ready, false);
+                assert.ok(badTransport.notes.some((n) => /only supports SWD/.test(n)));
+
+                const badSerial = await afs.plan({ elf: elfPath, probeSerial: "USB123" });
+                assert.strictEqual(badSerial.ready, false);
+                assert.ok(badSerial.notes.some((n) => /probe serial override/.test(n)));
+
+                await assert.rejects(afs.plan({ workspace: os.tmpdir(), elf: elfPath }), {
+                    code: "PATH_OUTSIDE_WORKSPACE"
+                });
+                await assert.rejects(afs.plan({ elf: path.join(os.tmpdir(), "outside.elf") }), {
+                    code: "PATH_OUTSIDE_WORKSPACE"
+                });
+                await assert.rejects(afs.plan({ elf: "../outside.elf" }), {
+                    code: "PATH_OUTSIDE_WORKSPACE"
+                });
+
+                bridgeReady = false;
+                const notReadyBridged = await afs.plan({ elf: elfPath });
+                assert.strictEqual(notReadyBridged.ready, false);
+                assert.ok(notReadyBridged.notes.some((n) => /Select a wireless board/.test(n)));
+
+                backendId = "custom-spi";
+                const okCustom = await afs.plan({ elf: elfPath, program: false });
+                assert.strictEqual(okCustom.ready, true);
+                assert.strictEqual(okCustom.backend, "custom-spi");
+                assert.strictEqual(okCustom.usesOpenOcdScripts, false);
+
+                const badCustom = await afs.plan({ elf: path.join(tempRoot, "missing.elf"), target: "bad-req" });
+                assert.strictEqual(badCustom.ready, false);
+                assert.ok(badCustom.diagnostics.length >= 2);
+
+                backendId = "no-flash";
+                const blocked = await afs.plan({ elf: elfPath });
+                assert.strictEqual(blocked.ready, false);
+                assert.strictEqual(blocked.diagnostics[0].error.code, "BACKEND_UNSUPPORTED");
             } finally {
                 await fs.rm(tempRoot, { recursive: true, force: true });
             }

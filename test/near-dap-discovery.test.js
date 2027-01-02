@@ -1100,8 +1100,8 @@ async function main() {
             assert.strictEqual(fixture.context.workspaceState.get(CACHE_KEYS.mcuCore), "stm32h7x.cfg");
             assert.strictEqual(fixture.context.workspaceState.get(CACHE_KEYS.debugger), "");
 
-            // ConfigurationStore rejects unsafe nearDap.port values and requires confirmation for nearDap.memoryAp.
-            assert.ok(HOST_CONFIRMATION_KEYS.has("nearDap.memoryAp"));
+            // Removed nearDap.* VS Code settings are no longer registered or accepted by ConfigurationStore.
+            assert.strictEqual(HOST_CONFIRMATION_KEYS.has("nearDap.memoryAp"), false);
             const store = new ConfigurationStore({
                 vscode: fixture.vscode,
                 context: fixture.context,
@@ -1109,8 +1109,8 @@ async function main() {
                 cleanPath: (p) => p,
                 isSafeCfg: () => true
             });
-            await rejectsCode(store.update({ "nearDap.port": "\\\\.\\PhysicalDrive0" }), "INVALID_CONFIG_VALUE");
-            await rejectsCode(store.update({ "nearDap.port": "/dev/sda" }), "INVALID_CONFIG_VALUE");
+            await rejectsCode(store.update({ "nearDap.port": "\\\\.\\PhysicalDrive0" }), "UNSUPPORTED_CONFIG");
+            await rejectsCode(store.update({ "nearDap.port": "/dev/sda" }), "UNSUPPORTED_CONFIG");
             fixture.dispose();
         }
     );

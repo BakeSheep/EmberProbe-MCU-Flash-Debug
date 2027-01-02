@@ -154,6 +154,19 @@ const quickClock = { setTimeout: (fn) => setImmediate(fn), clearTimeout: (handle
                 await assert.rejects(start(silent, { clock: quickClock }), /did not report its port/);
                 assert.strictEqual(silent.kills.length, 1);
                 await assert.rejects(start(fakeBackend({ output: "BACKEND_PORT 70000\n" })), /invalid port/);
+                const stuck = fakeBackend({ output: "BACKEND_PORT 70000\n", exitOnKill: false });
+                let retained;
+                await assert.rejects(
+                    start(stuck, {
+                        clock: quickClock,
+                        onExitUnconfirmed: (exit) => {
+                            retained = exit;
+                        }
+                    }),
+                    { code: "CUBEMX2_EXIT_UNCONFIRMED" }
+                );
+                assert.equal(stuck.kills.length, 1);
+                assert.ok(retained instanceof Promise);
                 const controller = new AbortController();
                 controller.abort();
                 await assert.rejects(start(fakeBackend(), { signal: controller.signal }), { code: "CUBEMX_CANCELLED" });

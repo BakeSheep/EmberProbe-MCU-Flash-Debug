@@ -12,7 +12,11 @@ class RtosViewService {
         this.pending = null;
     }
     unsupportedByBackend(session = this.bridge.activeSession) {
-        return session ? session.configuration?.__emberprobeNativeDebug === true : !!this.isBackendUnsupported();
+        if (!session) return !!this.isBackendUnsupported();
+        if (typeof session.configuration?.__emberprobeCapabilities?.rtos === "boolean") {
+            return session.configuration.__emberprobeCapabilities.rtos === false;
+        }
+        return session.configuration?.__emberprobeNativeDebug === true;
     }
     status() {
         const status = this.bridge.agentStatus();
@@ -33,9 +37,9 @@ class RtosViewService {
         const deadline = Date.now() + WRITE_WAIT_MS;
         while (this.bridge.writing && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    async refresh(includeStackUsage = true) {
+    async refresh(includeStackUsage = true, task = undefined) {
         if (this.unsupportedByBackend())
-            throw Object.assign(new Error("RTOS task inspection is unavailable with probe-rs"), {
+            throw Object.assign(new Error("RTOS task inspection is unavailable with the active debug backend"), {
                 code: "BACKEND_UNSUPPORTED",
                 i18nKey: "backend.rtos"
             });
@@ -46,7 +50,7 @@ class RtosViewService {
             });
         const session = this.bridge.assertUniqueSession();
         if (this.unsupportedByBackend(session))
-            throw Object.assign(new Error("RTOS task inspection is unavailable with probe-rs"), {
+            throw Object.assign(new Error("RTOS task inspection is unavailable with the active debug backend"), {
                 code: "BACKEND_UNSUPPORTED",
                 i18nKey: "backend.rtos"
             });
@@ -64,9 +68,11 @@ class RtosViewService {
             throw Object.assign(new Error("Wait for the memory write before refreshing RTOS tasks"), {
                 code: "DEBUG_CONTROL_BUSY"
             });
-        const key = `${session.id}:${epoch}:${inspectionEpoch}:${includeStackUsage ? "stack" : "tasks"}`;
+        const taskKey = typeof task === "string" && task ? `:${task}` : "";
+        const key = `${session.id}:${epoch}:${inspectionEpoch}:${includeStackUsage ? "stack" : "tasks"}${taskKey}`;
         if (this.pending?.key === key) return this.pending.promise;
-        const promise = session.customRequest("emberprobe.rtosSnapshot", { includeStackUsage }).then(async (value) => {
+        const request = { includeStackUsage, ...(taskKey ? { task } : {}) };
+        const promise = session.customRequest("emberprobe.rtosSnapshot", request).then(async (value) => {
             await this._writeIdle();
             if (
                 session !== this.bridge.activeSession ||

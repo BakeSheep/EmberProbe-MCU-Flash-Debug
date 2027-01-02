@@ -77,15 +77,19 @@ function sizeToCswCode(size, createError = defaultSwdError) {
 function buildAlignedWordRuns(ranges, maxRunWords) {
     const rawRuns = [];
     for (const range of ranges) {
-        const start = (range.address >>> 0) & ~3;
-        const end = ((range.address >>> 0) + range.size + 3) & ~3;
-        let addr = start >>> 0;
-        const limit = end >>> 0;
+        const base = range.address >>> 0;
+        const size = Number(range.size) || 0;
+        if (size <= 0 || base + size > 0x100000000) {
+            throw defaultSwdError("SWD_INVALID_ARG", "Memory read range exceeds 32-bit address space");
+        }
+        const start = Math.floor(base / 4) * 4;
+        const limit = Math.min(0x100000000, Math.ceil((base + size) / 4) * 4);
+        let addr = start;
         while (addr < limit) {
-            const pageEnd = ((addr & ~0x3ff) + 0x400) >>> 0;
+            const pageEnd = Math.floor(addr / 0x400) * 0x400 + 0x400;
             const segEnd = Math.min(limit, pageEnd);
-            rawRuns.push({ addr, words: (segEnd - addr) >>> 2 });
-            addr = segEnd >>> 0;
+            rawRuns.push({ addr, words: (segEnd - addr) / 4 });
+            addr = segEnd;
         }
     }
     rawRuns.sort((a, b) => a.addr - b.addr || b.words - a.words);
@@ -93,10 +97,14 @@ function buildAlignedWordRuns(ranges, maxRunWords) {
     const merged = [];
     for (const run of rawRuns) {
         const prev = merged.at(-1);
-        const runEnd = (run.addr + run.words * 4) >>> 0;
-        if (prev && (prev.addr & ~0x3ff) === (run.addr & ~0x3ff) && run.addr <= (prev.addr + prev.words * 4) >>> 0) {
-            const prevEnd = (prev.addr + prev.words * 4) >>> 0;
-            if (runEnd > prevEnd) prev.words = (runEnd - prev.addr) >>> 2;
+        const runEnd = run.addr + run.words * 4;
+        if (
+            prev &&
+            Math.floor(prev.addr / 0x400) === Math.floor(run.addr / 0x400) &&
+            run.addr <= prev.addr + prev.words * 4
+        ) {
+            const prevEnd = prev.addr + prev.words * 4;
+            if (runEnd > prevEnd) prev.words = (runEnd - prev.addr) / 4;
         } else {
             merged.push({ addr: run.addr, words: run.words });
         }

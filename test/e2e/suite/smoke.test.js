@@ -181,43 +181,58 @@ async function run() {
         "Editor runtime can start and initialize the bundled MCP server"
     );
     assert.ok(mcpConnection.toolCount > 0);
-    const client = new Client({ name: "emberprobe-extension-host-test", version: "1.0.0" });
-    try {
-        await client.connect(
-            new StdioClientTransport({
-                command: process.execPath,
-                args: [mcpServer],
-                env: { ELECTRON_RUN_AS_NODE: "1" }
-            })
-        );
-        const { prompts } = await client.listPrompts();
-        assert.strictEqual(prompts.length, 6);
-        for (const { name } of prompts) {
-            const result = await client.getPrompt({ name });
-            assert.match(result.messages[0].content.text, /Use the EmberProbe MCP tools/);
-        }
-    } finally {
-        await client.close();
+    for (const [toolsets, toolCount, promptCount] of [
+        ["", 35, 5],
+        ["all", 40, 6]
+    ]) {
+        await scenario("Bundled MCP catalog and prompts for " + (toolsets || "plain workspace"), async () => {
+            const client = new Client({ name: "emberprobe-extension-host-test", version: "1.0.0" });
+            try {
+                await client.connect(
+                    new StdioClientTransport({
+                        command: process.execPath,
+                        args: [mcpServer],
+                        env: {
+                            ELECTRON_RUN_AS_NODE: "1",
+                            EMBERPROBE_WORKSPACE: vscode.workspace.workspaceFolders[0].uri.fsPath,
+                            EMBERPROBE_MCP_TOOLSETS: toolsets
+                        }
+                    })
+                );
+                const { tools } = await client.listTools();
+                assert.strictEqual(tools.length, toolCount);
+                const { prompts } = await client.listPrompts();
+                assert.strictEqual(prompts.length, promptCount);
+                assert.strictEqual(
+                    prompts.some((p) => p.name === "cubemx_generate"),
+                    toolsets === "all"
+                );
+                for (const { name } of prompts) {
+                    const result = await client.getPrompt({ name });
+                    assert.match(result.messages[0].content.text, /never fabricate confirmationId/i);
+                }
+            } finally {
+                await client.close();
+            }
+        });
     }
     console.log(`✓ MCP server definition provider ${mcpSupported ? "registered" : "skipped on this host"}`);
 
     const config = vscode.workspace.getConfiguration("emberprobe");
     assert.strictEqual(config.get("tclPort"), 6666);
     assert.strictEqual(config.get("sampleFrequencyHz"), 30);
-    assert.strictEqual(config.get("xrdap.spec"), "");
-    assert.strictEqual(config.get("xrdap.unlimitedPeriodUs"), 200);
     const settings = extension.packageJSON.contributes.configuration.flatMap((group) =>
         Object.entries(group.properties)
     );
-    assert.strictEqual(settings.length, 57);
+    assert.strictEqual(settings.length, 46);
     assert.strictEqual(config.get("flash.make"), null);
     assert.deepStrictEqual(config.get("trustedExternalFlash"), []);
     assert.strictEqual(config.get("dapPowerDownOnExit"), false);
     assert.strictEqual(config.get("openocdFlashPreset"), "");
-    assert.strictEqual(config.get("nearDap.flashKeepAliveMs"), 30000);
     assert.strictEqual(config.get("backend"), "openocd");
     assert.strictEqual(config.get("probeRsChip"), "");
     assert.strictEqual(config.get("probeRsNativePath"), "");
+    assert.strictEqual(config.get("xrdap.spec"), "");
     for (const [key, setting] of settings)
         assert.deepStrictEqual(
             vscode.workspace.getConfiguration().inspect(key)?.defaultValue,
@@ -232,7 +247,18 @@ async function run() {
         "prettyPrinterPath",
         "chartBackgroundIcon.enabled",
         "memory.regionKinds",
-        "mcp.toolsets"
+        "mcp.toolsets",
+        "xrdap.unlimitedPeriodUs",
+        "nearDap.mode",
+        "nearDap.port",
+        "nearDap.wifiHost",
+        "nearDap.peer",
+        "nearDap.peerSave",
+        "nearDap.unlimitedFrequencyHz",
+        "nearDap.baudrate",
+        "nearDap.sleInterval",
+        "nearDap.flashKeepAliveMs",
+        "nearDap.memoryAp"
     ])
         assert.strictEqual(config.inspect(key)?.defaultValue, undefined, `${key} must no longer be registered`);
     assert.strictEqual(config.get("cmsisDapQuirk"), "auto");
@@ -659,12 +685,14 @@ async function run() {
         assert.deepStrictEqual(provider._chartBackgroundState().icon, icon);
         await sendGraph({ type: "setChartBackgroundEnabled", enabled: false });
         assert.equal(provider._chartBackgroundState().enabled, false);
+        assert.equal(provider._chartBackgroundState().hasIcon, true);
         assert.equal(provider._chartBackgroundState().icon, null);
         assert.deepStrictEqual(controller.store.read(), icon, "disabling keeps the imported shape");
         await sendGraph({ type: "setChartBackgroundEnabled", enabled: true });
         assert.deepStrictEqual(provider._chartBackgroundState().icon, icon);
-        await vscode.commands.executeCommand("mcu-vscode.removeChartBackgroundIcon");
+        await sendGraph({ type: "removeChartBackgroundIcon" });
         assert.equal(provider._chartBackgroundState().icon, null);
+        assert.equal(provider._chartBackgroundState().hasIcon, false);
     } finally {
         controller.vscode = originalVscode;
         await controller.store.setEnabled(previousVisibility);
@@ -690,7 +718,15 @@ async function run() {
                 ),
             "hidden waveform tab inventory"
         );
-        const listed = await provider._agentService.call("chart.panels.list", {}, { channel: "mcp" });
+        const chartStatus = async (params = {}) =>
+            (
+                await provider._agentService.call(
+                    "workspace.status",
+                    { sections: ["charts"], ...params },
+                    { channel: "mcp" }
+                )
+            ).charts;
+        const listed = (await chartStatus()).panels;
         assert.deepStrictEqual(
             listed.panels.find((panel) => panel.panelId === 2),
             {
@@ -708,7 +744,7 @@ async function run() {
         const restored = provider._livePanels.get(2);
         pending.reveal();
         await waitFor(() => restored.ready, "restored waveform ready");
-        const history = await provider._agentService.call("chart.history.status", { panelId: 2 }, { channel: "mcp" });
+        const { history } = await chartStatus({ panelId: 2 });
         assert.strictEqual(history.panelId, 2);
         assert.strictEqual(history.rows, 0);
         assert.notStrictEqual(restored.watchKey, graph.watchKey, "duplicate saved identities get independent storage");

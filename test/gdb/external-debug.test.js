@@ -88,7 +88,10 @@ const { RspMemory } = require("./rsp-memory");
         }
         console.log("Real ARM GDB external remote/extended-remote attach, memory, disconnect and reconnect passed");
         for (const request of ["attach", "launch"]) {
-            const session = new EmberDebugSession({ mode: "probe-rs" });
+            const session = new EmberDebugSession({
+                mode: "probe-rs",
+                capabilities: { dataBreakpoints: false, rtos: false }
+            });
             session.setRunAsServer(true);
             const events = [];
             session.sendEvent = (event) => events.push(event);

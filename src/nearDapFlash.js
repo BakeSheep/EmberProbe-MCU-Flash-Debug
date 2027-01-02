@@ -87,7 +87,7 @@ async function withNearDapFlashEndpoint(options, task, keepAlive = null) {
         const host = String(options.wifiHost || "").trim();
         const port = Number(options.wifiPort) || DEFAULT_WIFI_PORT;
         if (!host) {
-            throw nearDapError("NEARDAP_WIFI_HOST_REQUIRED", "Configure emberprobe.nearDap.wifiHost first", {
+            throw nearDapError("NEARDAP_WIFI_HOST_REQUIRED", "Configure a Near-DAP Wi-Fi address first", {
                 i18nKey: "backend.nearDapWifiHostRequired"
             });
         }
@@ -218,7 +218,7 @@ async function openNearDapOpenOcdEndpoint(options = {}) {
         const host = String(options.wifiHost || "").trim();
         const port = Number(options.wifiPort) || DEFAULT_WIFI_PORT;
         if (!host) {
-            throw nearDapError("NEARDAP_WIFI_HOST_REQUIRED", "Configure emberprobe.nearDap.wifiHost first", {
+            throw nearDapError("NEARDAP_WIFI_HOST_REQUIRED", "Configure a Near-DAP Wi-Fi address first", {
                 i18nKey: "backend.nearDapWifiHostRequired"
             });
         }

@@ -10,7 +10,12 @@ const {
     resetNearDapDiscoveryCache,
     scanWifiNetworks
 } = require("../../nearDapDiscovery");
-const { classifyRssiLevel, normalizeNearDapPeer, parseNearDapWifiHost } = require("../../nearDapProtocol");
+const {
+    DEFAULT_HIGH_BAUD,
+    classifyRssiLevel,
+    normalizeNearDapPeer,
+    parseNearDapWifiHost
+} = require("../../nearDapProtocol");
 const {
     configureNearDapPeer,
     configureNearDapWifi,
@@ -92,7 +97,7 @@ class NearDapActions {
     }
 
     _highBaudrate() {
-        return Number(this._config().get("nearDap.baudrate", 2000000)) || 2000000;
+        return DEFAULT_HIGH_BAUD;
     }
 
     changedError() {
@@ -102,28 +107,9 @@ class NearDapActions {
         });
     }
 
-    assertSelection(mode, port, endpoint, mac) {
-        const config = this._config();
-        const wanted = {
-            backend: "near-dap",
-            "nearDap.mode": mode,
-            ...(mode === "wifi" ? { "nearDap.wifiHost": endpoint } : { "nearDap.port": port })
-        };
-        for (const [key, value] of Object.entries(wanted)) {
-            const fixed = readExplicitSetting(config, key);
-            if (fixed === undefined) continue;
-            if (key === "nearDap.port" && canonicalPortKey(fixed) === canonicalPortKey(value)) continue;
-            if (key === "nearDap.wifiHost" && parseNearDapWifiHost(fixed)?.canonical === endpoint) continue;
-            if (fixed !== value) this.settingConflict(key);
-        }
-        if (mode === "sle" && mac && boardMac(readExplicitSetting(config, "nearDap.peer")) === mac) {
-            this.settingConflict("nearDap.peer");
-        }
-    }
-
-    assertPeerSelection(peer) {
-        const fixed = normalizeNearDapPeer(readExplicitSetting(this._config(), "nearDap.peer"));
-        if (fixed && fixed !== normalizeNearDapPeer(peer)) this.settingConflict("nearDap.peer");
+    assertSelection() {
+        const fixed = readExplicitSetting(this._config(), "backend");
+        if (fixed !== undefined && fixed !== "near-dap") this.settingConflict("backend");
     }
 
     settingConflict(key) {
@@ -150,7 +136,7 @@ class NearDapActions {
         const port = route.board?.port || "";
         const endpoint = route.wifi?.endpoint || "";
         const mac = boardMac(route.mac);
-        this.assertSelection(mode, port, endpoint, mac);
+        this.assertSelection();
         await this._ensureNearDapBackendSelected(this._config());
         await this._updateSelection(
             mode === "wifi" ? { mode, wifiHost: endpoint, wifiMac: mac } : { mode, port, serialMac: mac }
@@ -180,28 +166,19 @@ class NearDapActions {
         await state.update(CACHE_KEYS.nearDapSelection, next);
     }
 
-    _readSetting(config, saved, key, field, fallback) {
-        const explicit = readExplicitSetting(config, key);
-        if (explicit !== undefined) return explicit;
-        if (saved && Object.prototype.hasOwnProperty.call(saved, field) && saved[field] !== undefined) {
-            return saved[field];
-        }
-        return config.get(key, fallback);
-    }
-
     _separator(label) {
         const kind = this.vscode.QuickPickItemKind?.Separator;
         return kind === undefined ? [] : [{ label, kind }];
     }
 
-    _readState(config = this._config()) {
+    _readState() {
         const saved = this._workspaceState()?.get?.(CACHE_KEYS.nearDapSelection) || null;
-        const rawMode = String(this._readSetting(config, saved, "nearDap.mode", "mode", "sle") || "sle")
+        const rawMode = String(saved?.mode || "sle")
             .trim()
             .toLowerCase();
         const mode = rawMode === "wired" ? "wired" : rawMode === "wifi" ? "wifi" : "sle";
-        const port = normalizeSerialPortName(this._readSetting(config, saved, "nearDap.port", "port", ""));
-        const wifiRaw = String(this._readSetting(config, saved, "nearDap.wifiHost", "wifiHost", "") || "").trim();
+        const port = normalizeSerialPortName(saved?.port || "");
+        const wifiRaw = String(saved?.wifiHost || "").trim();
         let wifiTarget = null;
         if (wifiRaw) {
             try {
@@ -263,7 +240,7 @@ class NearDapActions {
     }
 
     async _withProbe(task) {
-        this.host._assertConnectionEditable({ "nearDap.mode": true });
+        this.host._assertConnectionEditable({ nearDapSelection: true });
         const lease = this.host._probeCoordinator.acquire("backendSetup");
         try {
             await this.host._probeCoordinator.waitForIdleRelease?.();
@@ -310,7 +287,7 @@ class NearDapActions {
         const upper = mode.toUpperCase();
         const expectedLocalMac = boardMac(board.localMac);
         if (!expectedLocalMac) throw this.changedError();
-        if (mode !== "idle") this.assertSelection(mode, board.port, "", expectedLocalMac);
+        if (mode !== "idle") this.assertSelection();
         let info = null;
         await this._withProbe(async () => {
             info = await this.control.selectNearDapMode(board.port, upper, {
@@ -329,8 +306,8 @@ class NearDapActions {
     }
 
     async _applyWifiSelection(canonicalHost, mac = "") {
-        this.host._assertConnectionEditable({ "nearDap.wifiHost": canonicalHost, "nearDap.mode": "wifi" });
-        this.assertSelection("wifi", "", canonicalHost, mac);
+        this.host._assertConnectionEditable({ nearDapSelection: true });
+        this.assertSelection();
         await this._ensureNearDapBackendSelected(this._config());
         await this._updateSelection({ mode: "wifi", wifiHost: canonicalHost, wifiMac: mac });
         await this.refreshSelection();
@@ -461,7 +438,7 @@ class NearDapActions {
             return this._switchSerialBoardMode(mode, board);
         }
         if (mode === "idle") return null;
-        this.assertSelection(mode, chosenPort, "", "");
+        this.assertSelection();
         await this._ensureNearDapBackendSelected(this._config());
         await this._updateSelection({ mode, port: chosenPort, serialMac: "" });
         await this.refreshSelection();
@@ -561,7 +538,7 @@ class NearDapActions {
      * Unified, low-friction 4-mode Near-DAP setup (NearLink / USB Direct / Wi-Fi / Idle) and device tools.
      */
     async configureConnection(context = {}) {
-        this.host._assertConnectionEditable({ "nearDap.mode": true });
+        this.host._assertConnectionEditable({ nearDapSelection: true });
         const state = this._readState();
         const mac = boardMac(context.mac);
         const endpoint =
@@ -710,8 +687,7 @@ class NearDapActions {
     }
 
     async _pickSerialBoard(placeHolder, options = {}) {
-        const config = this._config();
-        const currentPort = this._readState(config).port;
+        const currentPort = this._readState().port;
         const preferredPort = normalizeSerialPortName(options.preferredPort || "");
         const boards = await this._listSerialBoards();
 
@@ -776,7 +752,7 @@ class NearDapActions {
      * Discovers READY Near-DAP Wi-Fi probes on the LAN (UDP broadcast + mDNS + direct TCP hints) and selects one.
      */
     async discoverWifiBoards() {
-        this.host._assertConnectionEditable({ "nearDap.wifiHost": true });
+        this.host._assertConnectionEditable({ nearDapSelection: true });
         const discoverFn = this._discoverWifiProbes || ((opts) => this.control.discoverNearDapWifiProbes(opts));
         const probes = await this._withProgress(this._t("neardap.wifiDiscovering"), () =>
             discoverFn({ timeoutMs: 700 })
@@ -812,7 +788,7 @@ class NearDapActions {
     }
 
     async identifyBoard(options = {}) {
-        this.host._assertConnectionEditable({ "nearDap.mode": true });
+        this.host._assertConnectionEditable({ nearDapSelection: true });
         const pickedBoard = await this._pickSerialBoard(this._t("neardap.identifyPickBoard"), options);
         if (!pickedBoard) return null;
         const { port, boards } = pickedBoard;
@@ -832,7 +808,7 @@ class NearDapActions {
     }
 
     async rebootBoard(options = {}) {
-        this.host._assertConnectionEditable({ "nearDap.mode": true });
+        this.host._assertConnectionEditable({ nearDapSelection: true });
         const pickedBoard = await this._pickSerialBoard(this._t("neardap.rebootPickBoard"), options);
         if (!pickedBoard) return null;
         const { port, boards } = pickedBoard;
@@ -856,8 +832,7 @@ class NearDapActions {
                 canonicalPortKey(item.port) !== canonicalPortKey(port) &&
                 boardMac(item.localMac) === boardMac(peerMac)
         );
-        this.assertSelection("sle", port, "", board.localMac);
-        this.assertPeerSelection(peerMac);
+        this.assertSelection();
         await this._withProbe(async () => {
             const highBaudrate = this._highBaudrate();
             const primaryInfo = await this.control.configureNearDapPeer(port, peerMac, {
@@ -901,7 +876,7 @@ class NearDapActions {
      * Symmetric NearLink peer binding workflow (no Host/Target distinction, auto-persisted).
      */
     async managePairing(options = {}) {
-        this.host._assertConnectionEditable({ "nearDap.peer": true });
+        this.host._assertConnectionEditable({ nearDapSelection: true });
         const pickedBoard = await this._pickSerialBoard(this._t("neardap.pairPickBoard"), options);
         if (!pickedBoard) return null;
 
@@ -1016,7 +991,6 @@ class NearDapActions {
             return this._applySymmetricBind(port, board, boards, targetMac);
         }
 
-        if (action.value === "clear" || action.value === "unpair") this.assertPeerSelection("ANY");
         if (action.value === "clear") {
             await this._withProbe(async () => {
                 const info = await this.control.configureNearDapPeer(port, "ANY", {
@@ -1101,7 +1075,7 @@ class NearDapActions {
      * Streamlined 2-step Wi-Fi provisioning (Open AP or WPA2/WPA3, auto-persisted on board).
      */
     async configureWifi(options = {}) {
-        this.host._assertConnectionEditable({ "nearDap.wifiHost": true });
+        this.host._assertConnectionEditable({ nearDapSelection: true });
         const pickedBoard = await this._pickSerialBoard(this._t("neardap.wifiPickBoard"), options);
         if (!pickedBoard) return null;
         const { port, boards } = pickedBoard;
@@ -1148,7 +1122,7 @@ class NearDapActions {
                                 }
                             }
                         );
-                        this.assertSelection("wifi", "", result.host, result.localMac);
+                        this.assertSelection();
                         await this._ensureNearDapBackendSelected(this._config());
                         await this._updateSelection({
                             wifiHost: result.host,

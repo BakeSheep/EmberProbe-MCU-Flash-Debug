@@ -9,7 +9,7 @@ const { RtosViewService } = require("../src/services/rtosViewService");
 const { diagnosticForError } = require("../src/agent/client");
 
 (async () => {
-    for (const method of ["debug.inspect", "rtos.status", "rtos.snapshot"]) {
+    for (const method of ["debug.inspect", "debug.status", "rtos.snapshot"]) {
         const diagnostic = diagnosticForError(
             Object.assign(new Error("timeout"), { code: "BRIDGE_TIMEOUT", details: { method } }),
             { operation: method }
@@ -32,7 +32,15 @@ const { diagnosticForError } = require("../src/agent/client");
                 case "stackTrace":
                     return { stackFrames: [{ id: 0, name: "app::Worker::run", line: 42 }], totalFrames: 1 };
                 case "scopes":
-                    return { scopes: [{ name: "Locals", variablesReference: 10, expensive: false }] };
+                    return require("../src/debug/session").EmberDebugSession.prototype.handle.call(
+                        {
+                            reference: () => ({ file: "main.c" }),
+                            handleFor: ({ scopeKind }) =>
+                                ({ locals: 10, globals: 11, statics: 12, registers: 13 })[scopeKind]
+                        },
+                        command,
+                        params
+                    );
                 case "variables":
                     return {
                         variables: [
@@ -57,6 +65,15 @@ const { diagnosticForError } = require("../src/agent/client");
     bridge.paused = true;
     bridge.stopEpoch = 1;
     const inspection = new AgentDebugInspection(bridge);
+    await scenario("Collect a stack and its locals with one thread lookup", async () => {
+        const snapshot = await inspection.snapshot();
+        assert.strictEqual(snapshot.locals[1].value, "18446744073709551615");
+        assert.deepStrictEqual(
+            calls.map((c) => c.command),
+            ["threads", "stackTrace", "scopes", "variables"]
+        );
+        calls.length = 0;
+    });
     const threads = await inspection.inspect({ action: "threads" });
     assert.strictEqual(threads.threads[0].id, 7);
     assert.strictEqual(threads.sessionId, session.id);
@@ -103,6 +120,12 @@ const { diagnosticForError } = require("../src/agent/client");
     threadId = 8;
     await rejectsCode(inspection.inspect({ action: "stack", threadId: 7 }), "DEBUG_TASK_EXITED");
     threadId = 7;
+    await scenario("An unmatched task address directs the caller to current DAP thread IDs", async () => {
+        await assert.rejects(inspection.inspect({ action: "stack", threadId: 0x20000100 }), {
+            code: "DEBUG_TASK_EXITED",
+            message: /threadId.*debug_inspect.*threads/
+        });
+    });
     bridge.handleRequest(session, { type: "request", command: "writeMemory" });
     await rejectsCode(inspection.inspect({ action: "variables", reference }), "DEBUG_INSPECTION_STALE");
     bridge.handleMessage(session, { type: "event", event: "invalidated", body: { areas: ["variables"] } });
@@ -185,6 +208,33 @@ const { diagnosticForError } = require("../src/agent/client");
         evaluationBridge.paused = true;
         evaluationBridge.stopEpoch = 4;
         const evaluation = new AgentDebugInspection(evaluationBridge);
+        await scenario("Merge adjacent safe ranges and retain per-item results", async () => {
+            const batch = await evaluation.readMemory({
+                ranges: [
+                    { address: 2, length: 2 },
+                    { address: 0, length: 2 },
+                    { address: 1, length: 1 }
+                ]
+            });
+            assert.deepStrictEqual(
+                batch.results.map((r) => r.hex),
+                ["beef", "dead", "ad"]
+            );
+            assert.strictEqual(requests.length, 1);
+            await assert.rejects(evaluation.readMemory({ ranges: [{ address: 0 }, { address: 0x40000000 }] }), {
+                code: "MEMORY_REGION_NOT_ALLOWED"
+            });
+            await assert.rejects(evaluation.readMemory({ ranges: [{ address: 0, length: 4096 }, { address: 1 }] }), {
+                code: "DEBUG_INSPECTION_INVALID"
+            });
+            assert.strictEqual(requests.length, 1);
+            const r = await evaluation.evaluate({ expressions: ["sensor.pos", "reset()"] });
+            assert.deepEqual(r.failedIndices, [1]);
+            assert.equal(r.status, "partial");
+            assert.equal((await evaluation.evaluate({ expressions: ["reset()"] })).status, "error");
+            assert.strictEqual(r.results[1].error.code, "DEBUG_EXPRESSION_REJECTED");
+            assert.strictEqual(requests.length, 2);
+        });
         const value = await evaluation.evaluate({ expression: " sensor.pos " });
         assert.deepStrictEqual(requests.at(-1), {
             command: "evaluate",
@@ -242,6 +292,98 @@ const { diagnosticForError } = require("../src/agent/client");
         await rejectsCode(evaluation.evaluate({ expression: "x" }), "TARGET_NOT_PAUSED");
         evaluationBridge.dispose();
     }
+
+    await scenario(
+        "Multi-thread snapshot uses bridge.threadId, variables include pagination, and readRanges isolates errors",
+        async () => {
+            const multiBridge = new DebugSessionBridge({ trackSessions: false });
+            const multiSession = {
+                id: "multi-1",
+                type: "emberprobe",
+                async customRequest(command, params) {
+                    if (command === "threads")
+                        return {
+                            threads: [
+                                { id: 1, name: "IDLE" },
+                                { id: 2, name: "Worker" }
+                            ]
+                        };
+                    if (command === "stackTrace")
+                        return { stackFrames: [{ id: 0, name: "worker_loop", line: 10 }], totalFrames: 3 };
+                    if (command === "scopes")
+                        return { scopes: [{ name: "Locals", presentationHint: "locals", variablesReference: 5 }] };
+                    if (command === "variables")
+                        return {
+                            variables: [{ name: "x", value: "1", variablesReference: 0 }],
+                            start: params.start,
+                            total: 4,
+                            hasMore: true,
+                            nextStart: params.start + 1
+                        };
+                    if (command === "readMemory") {
+                        const addr = parseInt(params.memoryReference, 16);
+                        if (addr === 0x20000000 && params.count > 4) throw new Error("Unmapped page at 0x20000004");
+                        if (addr === 0x20000004) throw new Error("Unmapped page at 0x20000004");
+                        return { data: Buffer.from([1, 2, 3, 4]).subarray(0, params.count).toString("base64") };
+                    }
+                    throw new Error(`Unexpected ${command}`);
+                }
+            };
+            multiBridge.sessions.set(multiSession.id, multiSession);
+            multiBridge.paused = true;
+            multiBridge.stopEpoch = 1;
+            multiBridge.threadId = 2;
+            const multi = new AgentDebugInspection(multiBridge);
+            try {
+                const snap = await multi.snapshot({ count: 1 });
+                assert.strictEqual(snap.needsThread, undefined);
+                assert.strictEqual(snap.threadId, 2);
+                assert.strictEqual(snap.hasMore, true);
+                assert.strictEqual(snap.nextStart, 1);
+                assert.strictEqual(snap.localsTotal, 4);
+                assert.strictEqual(snap.localsHasMore, true);
+                assert.strictEqual(snap.localsNextStart, 1);
+
+                const batch = await multi.readMemory({
+                    ranges: [
+                        { address: "0x20000000", length: 4 },
+                        { address: "0x20000004", length: 4 }
+                    ]
+                });
+                assert.strictEqual(batch.status, "partial");
+                assert.strictEqual(batch.results[0].hex, "01020304");
+                assert.strictEqual(batch.results[1].error.code, "MEMORY_READ_FAILED");
+
+                await rejectsCode(multi.readMemory({ address: "0x60000000", length: 4 }), "MEMORY_REGION_NOT_ALLOWED");
+                const { buildElf32 } = require("./helpers/elf-fixture");
+                const memory = require("../src/elfSymbols").parseElfSections(
+                    buildElf32({
+                        sections: [{ name: ".ext", addr: 0x60000000, type: 1, flags: 2, data: Buffer.alloc(64) }]
+                    })
+                );
+                const routes = require("../src/services/agentRoutes").createAgentRoutes({
+                    _debugBridge: multiBridge,
+                    readElfSymbols: () => ({ memory })
+                });
+                await rejectsCode(
+                    routes["memory.read"]({ ranges: [{ address: "0x60000000", length: 4 }] }),
+                    "MEMORY_REGION_NOT_ALLOWED"
+                );
+                await rejectsCode(multi.readMemory({ address: "0x60002000", length: 4 }), "MEMORY_REGION_NOT_ALLOWED");
+                for (const expr of [
+                    "(*fn)()",
+                    "(foo)()",
+                    "((void(*)(void))0x08001234)()",
+                    "foo<int>()",
+                    "fn_table[0]()"
+                ]) {
+                    await rejectsCode(multi.evaluate({ expression: expr }), "DEBUG_EXPRESSION_REJECTED", expr);
+                }
+            } finally {
+                multiBridge.dispose();
+            }
+        }
+    );
     console.log("Agent C++/RTOS inspection, pagination and stale context tests passed");
 })().catch((error) => {
     console.error(error);

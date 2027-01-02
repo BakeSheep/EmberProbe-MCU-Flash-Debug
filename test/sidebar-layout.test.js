@@ -33,10 +33,13 @@ scenario("Show installed CubeMX versions inline and mismatched requirements in t
                 assert.strictEqual(row.parentElement, page.document.querySelector("#otherConfig > .tree"));
                 assert.strictEqual(row.previousElementSibling.dataset.command, "mcu-vscode.selectIoc");
                 assert.strictEqual(row.querySelector(".cubemx-firmware-label").textContent, "CubeMX / 固件包");
-                assert.strictEqual(row.querySelector(".cubemx-package-name").textContent, "STM32Cube H7");
                 assert.strictEqual(
-                    row.querySelector(".cubemx-current-version").textContent,
-                    versions.join(", ") || "—"
+                    row.querySelector(".cubemx-summary").textContent,
+                    `STM32Cube H7 · ${versions.join(", ") || "—"}`
+                );
+                assert.strictEqual(
+                    row.querySelector(".cubemx-summary").title,
+                    `STM32Cube H7: ${versions.join(", ") || "—"}`
                 );
                 assert.ok(!row.textContent.includes("需求") && !row.textContent.includes("已就绪"));
                 assert.strictEqual(row.querySelector("details, select"), null);
@@ -107,23 +110,39 @@ scenario("List all installed CubeMX2 pack versions and warn only for incompatibl
         const row = page.document.querySelector(".cubemx-config-row");
         assert.strictEqual(row.querySelector(".cubemx-firmware-label").textContent, "CubeMX2 / Packs");
         assert.strictEqual(row.querySelector("details, select"), null);
-        assert.deepStrictEqual(
-            Array.from(row.querySelectorAll(".cubemx-package-name"), (name) => name.textContent),
-            packs.map(({ name }) => name)
+        const summary = row.querySelector(".cubemx-summary");
+        assert.strictEqual(summary.textContent, "4 packs installed");
+        assert.strictEqual(
+            summary.title,
+            packs.map(({ name, versions }) => `${name}: ${versions.join(", ")}`).join("\n")
         );
-        assert.deepStrictEqual(
-            Array.from(row.querySelectorAll(".cubemx-current-version"), (version) => version.textContent),
-            packs.map(({ versions }) => versions.join(", "))
-        );
+        page.send({ type: "setLang", lang: "zh" });
+        assert.strictEqual(summary.textContent, "4 个包已安装");
         assert.deepStrictEqual(
             Array.from(page.document.querySelectorAll("#noticeFirmware li"), (item) => item.textContent),
-            [
-                "stm32c5xx_dfp requires ^2.1.0. Installed versions 2.0.0.",
-                "hal requires 1.0.0. Installed versions 1.1.0."
-            ]
+            ["stm32c5xx_dfp 需要 ^2.1.0，已安装 2.0.0。", "hal 需要 1.0.0，已安装 1.1.0。"]
         );
         page.assertHealthy();
     });
+    // Pack requirements remain visible even when the CubeMX2 executable itself is not installed yet.
+    withView(
+        getModernWebviewContent(
+            {
+                cubemxStatus: "未找到 CubeMX2",
+                cubemxFirmware: {
+                    generator: "cubemx2",
+                    packs: [{ name: "stm32c5xx_dfp", requiredVersion: "2.1.0", versions: [], state: "missing" }]
+                }
+            },
+            "zh"
+        ),
+        (page) => {
+            const row = page.document.querySelector(".cubemx-config-row");
+            assert.strictEqual(row.querySelector(".cubemx-status").textContent, "未找到 CubeMX2");
+            assert.strictEqual(row.querySelector(".cubemx-summary").textContent, "stm32c5xx_dfp · —");
+            page.assertHealthy();
+        }
+    );
 });
 
 scenario("A backend settings notification updates the chip row and summary in place", () => {

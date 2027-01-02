@@ -6,6 +6,20 @@ const { execFile } = require("child_process");
 const { promisify } = require("util");
 const exec = promisify(execFile);
 
+/**
+ * @param {string} code
+ * @param {string} message
+ * @param {Record<string, any>} [details]
+ * @returns {Error & {
+ *   code: string,
+ *   category: string,
+ *   retryable: boolean,
+ *   details: Record<string, any>,
+ *   hint?: string,
+ *   likelyCause: string,
+ *   suggestedActions: string[]
+ * }}
+ */
 function failure(code, message, details = {}) {
     return Object.assign(new Error(message), {
         code,
@@ -29,9 +43,10 @@ function executableName(platform) {
     return platform === "win32" ? "STM32CubeMX.exe" : "STM32CubeMX";
 }
 function cubeMxCommand(tool, mode, script) {
+    const args = mode === "-q" ? ["-w", mode, script] : [mode, script];
     return tool.platform === "linux"
-        ? { command: tool.executable, args: [mode, script] }
-        : { command: tool.java, args: ["-jar", tool.executable, mode, script] };
+        ? { command: tool.executable, args }
+        : { command: tool.java, args: ["-jar", tool.executable, ...args] };
 }
 async function readUpdater(home, platform = process.platform) {
     if (!home) return null;
@@ -168,7 +183,12 @@ async function workspaceIoc(vscode, value) {
     if (!value) return "";
     const roots = vscode.workspace.workspaceFolders || [];
     const resolved = path.resolve(roots[0]?.uri.fsPath || ".", value);
-    const file = await fs.realpath(resolved);
+    const file = await fs.realpath(resolved).catch((error) => {
+        if (error?.code === "ENOENT") {
+            throw failure("FILE_NOT_FOUND", `File does not exist: ${resolved}`, { path: resolved });
+        }
+        throw error;
+    });
     const realRoots = await Promise.all(roots.map((root) => fs.realpath(root.uri.fsPath)));
     if (!realRoots.some((root) => inside(root, file)))
         throw failure("PATH_OUTSIDE_WORKSPACE", ".ioc must be inside a workspace");

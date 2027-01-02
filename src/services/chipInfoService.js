@@ -61,8 +61,21 @@ class ChipInfoService {
         post({ type: "chipInfoStatus", state, key });
     }
 
-    rejectBusy(key, code, forAgent) {
-        const error = Object.assign(new Error(this.t(key)), { i18nKey: key, code });
+    clear() {
+        this.info = null;
+        this.infoConnection = null;
+        this.infoBackend = null;
+        this.infoGeneration = null;
+        this.onPost({ type: "chipInfo", info: null });
+        this.onPost({ type: "chipInfoStatus", state: "idle", key: "chip.notRead" });
+    }
+
+    rejectBusy(key, code, forAgent, activeOperation) {
+        const error = Object.assign(new Error(this.t(key)), {
+            i18nKey: key,
+            code,
+            ...(activeOperation ? { activeOperation, details: { activeOperation } } : {})
+        });
         this.post({ state: "error", key });
         if (forAgent) throw error;
         return null;
@@ -78,10 +91,22 @@ class ChipInfoService {
         try {
             const assertCurrent = () => {
                 if (chipResolved && router) router.assertOperationCurrent(chipResolved, "chipInfo");
+                if (session && router && typeof router.assertSessionCurrent === "function") {
+                    try {
+                        router.assertSessionCurrent(session, { purpose: "chipInfo" });
+                    } catch {
+                        throw Object.assign(new Error(this.t("backend.configurationChanged")), {
+                            code: "PROBE_CONFIGURATION_CHANGED",
+                            i18nKey: "backend.configurationChanged"
+                        });
+                    }
+                }
                 if (
                     settings !== this.nativeSettings() ||
                     session !== this.nativeSession() ||
-                    (session && !this.nativeSessionCurrent(session))
+                    (session &&
+                        (!router || typeof router.assertSessionCurrent !== "function") &&
+                        !this.nativeSessionCurrent(session))
                 )
                     throw Object.assign(new Error(this.t("backend.configurationChanged")), {
                         code: "PROBE_CONFIGURATION_CHANGED",
@@ -89,13 +114,16 @@ class ChipInfoService {
                     });
             };
             assertCurrent();
-            if (!session) lease = this.coordinator.acquire("chipInfo");
+            if (!session) {
+                lease = this.coordinator.acquire("chipInfo");
+                if (this.coordinator.idleClosing) await this.coordinator.waitForIdleRelease();
+            }
             this.post({ state: "reading", key: "chip.reading" });
             const cwd = this.commandContext().cwd;
-            const observed = await (session
-                ? session.readChip()
-                : chipResolved?.facet?.read
-                  ? chipResolved.facet.read({ cwd })
+            const observed = await (chipResolved?.facet?.read
+                ? chipResolved.facet.read({ cwd, session })
+                : session
+                  ? session.readChip()
                   : this.nativeRead(cwd));
             assertCurrent();
             const decoded = decodeCpuid(observed.cpuid);
@@ -178,11 +206,19 @@ class ChipInfoService {
         }
         const startedAt = Date.now();
         if (this.running) return this.rejectBusy("chip.reading", "CHIP_READ_RUNNING", forAgent);
-        if (this.coordinator.isActive("download")) return this.rejectBusy("chip.busyDownload", "PROBE_BUSY", forAgent);
-        if (this.coordinator.isActive("liveWatch")) return this.rejectBusy("chip.busyLive", "PROBE_BUSY", forAgent);
-        if (this.coordinator.isActive("agentRead")) return this.rejectBusy("chip.busyAgent", "PROBE_BUSY", forAgent);
+        if (this.coordinator.isActive("download"))
+            return this.rejectBusy("chip.busyDownload", "PROBE_BUSY", forAgent, "download");
+        if (this.coordinator.isActive("liveWatch"))
+            return this.rejectBusy("chip.busyLive", "PROBE_BUSY", forAgent, "liveWatch");
+        if (this.coordinator.isActive("agentRead"))
+            return this.rejectBusy("chip.busyAgent", "PROBE_BUSY", forAgent, "agentRead");
         if (this.coordinator.isActive("debugStart") || this.isDebugActive()) {
-            return this.rejectBusy("chip.busyDebug", "PROBE_BUSY", forAgent);
+            return this.rejectBusy(
+                "chip.busyDebug",
+                "PROBE_BUSY",
+                forAgent,
+                this.coordinator.isActive("debugStart") ? "debugStart" : "debug"
+            );
         }
         let lease;
         let target;
@@ -197,16 +233,61 @@ class ChipInfoService {
         });
         let diagnostics = null;
         try {
-            if (chipResolved && chipResolved.facet?.usesOpenOcdFlow !== true) {
+            if (chipResolved) {
+                const prereq = await chipResolved.facet?.validateReadPrerequisites?.();
+                if (prereq?.target) target = prereq.target;
+                this.coordinator.assertAvailable?.("chipInfo", ["rtt"]);
                 await this.yieldRtt?.("chipInfo");
                 lease = this.coordinator.acquire("chipInfo");
-                this.post({ state: "reading", key: "chip.reading" });
-                const options = await this.customOptions(chipResolved.backend, !forAgent);
-                router.assertOperationCurrent(chipResolved, "chipInfo");
-                const identity = backendConnectionIdentity(chipResolved.backend, options, { required: false });
-                const info = await chipResolved.facet.read(options, (event) => {
-                    if (event?.stage === "raw") diagnostics = event;
-                });
+                if (this.coordinator.idleClosing) await this.coordinator.waitForIdleRelease();
+                const assertCurrent = () => {
+                    this.assertLease(lease);
+                    router.assertOperationCurrent(chipResolved, "chipInfo");
+                };
+                assertCurrent();
+                const onStage = (stage, durationMs) => {
+                    if (stage === "config") {
+                        configMs = Date.now() - startedAt;
+                        this.post({ state: "reading", key: "chip.reading" });
+                    } else if (stage === "preflight") preflightMs = durationMs;
+                    else if (stage === "read") openOcdMs = durationMs;
+                    else if (stage === "save") saveMs = durationMs;
+                };
+                if (typeof chipResolved.facet.prepareOptions !== "function") {
+                    this.post({ state: "reading", key: "chip.reading" });
+                }
+                const options =
+                    typeof chipResolved.facet.prepareOptions === "function"
+                        ? await chipResolved.facet.prepareOptions({
+                              interactive: !forAgent,
+                              forAgent,
+                              prereq,
+                              assertCurrent,
+                              onStage
+                          })
+                        : await this.customOptions(chipResolved.backend, !forAgent);
+                if (options?.target && !target) target = options.target;
+                assertCurrent();
+                let resolvedIdentity;
+                const info = await chipResolved.facet.read(
+                    options,
+                    (event) => {
+                        if (event?.stage === "raw") diagnostics = event;
+                    },
+                    {
+                        assertCurrent,
+                        lease,
+                        onStage,
+                        onIdentity: (identity) => {
+                            resolvedIdentity = identity;
+                        }
+                    }
+                );
+                assertCurrent();
+                const identity =
+                    resolvedIdentity !== undefined
+                        ? resolvedIdentity
+                        : backendConnectionIdentity(chipResolved.backend, options, { required: false });
                 info.readAt = new Date().toISOString();
                 this.info = info;
                 this.infoConnection = identity;
@@ -224,8 +305,10 @@ class ChipInfoService {
             if (!target) reject("chip.needConfig", "CONFIG_INCOMPLETE");
             const probe = this.context.workspaceState.get(this.cacheKeys.debugger) || (await this.resolveProbe?.());
             if (!probe) reject("chip.needConfig", "CONFIG_INCOMPLETE");
+            this.coordinator.assertAvailable?.("chipInfo", ["rtt"]);
             await this.yieldRtt?.("chipInfo");
             lease = this.coordinator.acquire("chipInfo");
+            if (this.coordinator.idleClosing) await this.coordinator.waitForIdleRelease();
             router?.assertOperationCurrent(chipResolved, "chipInfo");
             const cfg = frontendConfiguration(this.vscode);
             const configured = cfg.get("openocdPath", "openocd");
@@ -275,7 +358,20 @@ class ChipInfoService {
             assertCurrent();
             openOcdMs = Date.now() - openOcdStartedAt;
             const saveStartedAt = Date.now();
-            if (!lease.released && (info.cpuid || info.core || info.idcode || info.uid))
+            const { allZeroIdentityFields } = require("../chip/targetIdentity");
+            const zeroFields = allZeroIdentityFields(info);
+            if (zeroFields.length) {
+                info.warnings = [
+                    ...(Array.isArray(info.warnings) ? info.warnings : []),
+                    {
+                        code: "TARGET_IDENTITY_ALL_ZERO",
+                        fields: zeroFields,
+                        message:
+                            "Observed all-zero chip identity fields; target may be in low-power/WFI, DBGMCU disabled, unpowered, or SWD disconnected"
+                    }
+                ];
+            }
+            if (!lease.released && (info.cpuid || info.core || info.idcode || info.uid) && !zeroFields.length)
                 await this.recordSuccess(actualConnection);
             saveMs = Date.now() - saveStartedAt;
             info.readAt = new Date().toISOString();
@@ -304,11 +400,15 @@ class ChipInfoService {
     }
 
     assertLease(lease) {
-        if (lease.released || this.isDebugActive())
+        if (lease.released || this.isDebugActive()) {
+            const activeOperation = this.isDebugActive() ? "debug" : this.coordinator.firstActive() || "unknown";
             throw Object.assign(new Error(this.t("chip.busyDebug")), {
                 i18nKey: "chip.busyDebug",
-                code: "PROBE_BUSY"
+                code: "PROBE_BUSY",
+                activeOperation,
+                details: { activeOperation }
             });
+        }
     }
 
     // An Agent caller (forAgent) receives every refusal and failure as an error and never gets the interactive
@@ -333,82 +433,104 @@ class ChipInfoService {
         }
         if (!this.info) return this.rejectBusy("chip.notRead", "CHIP_NOT_READ", forAgent);
         if (this.running) return this.rejectBusy("chip.reading", "CHIP_READ_RUNNING", forAgent);
-        if (this.coordinator.isActive("download")) return this.rejectBusy("chip.busyDownload", "PROBE_BUSY", forAgent);
-        if (this.coordinator.isActive("liveWatch")) return this.rejectBusy("chip.busyLive", "PROBE_BUSY", forAgent);
-        if (this.coordinator.isActive("agentRead")) return this.rejectBusy("chip.busyAgent", "PROBE_BUSY", forAgent);
+        if (this.coordinator.isActive("download"))
+            return this.rejectBusy("chip.busyDownload", "PROBE_BUSY", forAgent, "download");
+        if (this.coordinator.isActive("liveWatch"))
+            return this.rejectBusy("chip.busyLive", "PROBE_BUSY", forAgent, "liveWatch");
+        if (this.coordinator.isActive("agentRead"))
+            return this.rejectBusy("chip.busyAgent", "PROBE_BUSY", forAgent, "agentRead");
         if (this.coordinator.isActive("debugStart") || this.isDebugActive())
-            return this.rejectBusy("chip.busyDebug", "PROBE_BUSY", forAgent);
+            return this.rejectBusy(
+                "chip.busyDebug",
+                "PROBE_BUSY",
+                forAgent,
+                this.coordinator.isActive("debugStart") ? "debugStart" : "debug"
+            );
         if (operation && (this.infoBackend !== operation.backend || this.infoGeneration !== operation.generation))
             return this.rejectBusy("chip.readAgain", "CHIP_INFO_STALE", forAgent);
-        const custom = operation && operation.facet?.usesOpenOcdFlow !== true;
+        if (operation) {
+            const prereqError = operation.facet?.validateControlPrerequisites?.(this.infoConnection);
+            if (prereqError) return this.rejectBusy(prereqError.key, prereqError.code, forAgent);
+        }
         const probe = this.context.workspaceState.get(this.cacheKeys.debugger) || this.infoConnection?.probe;
         const target = this.context.workspaceState.get(this.cacheKeys.mcuCore);
-        if (!custom && (!probe || !target)) return this.rejectBusy("chip.needConfig", "CONFIG_INCOMPLETE", forAgent);
-        if (!custom && (probe !== this.infoConnection?.probe || target !== this.infoConnection?.target))
+        if (!operation && (!probe || !target)) return this.rejectBusy("chip.needConfig", "CONFIG_INCOMPLETE", forAgent);
+        if (!operation && (probe !== this.infoConnection?.probe || target !== this.infoConnection?.target))
             return this.rejectBusy("chip.readAgain", "CHIP_INFO_STALE", forAgent);
         let lease;
         let transitioned = false;
         try {
+            this.coordinator.assertAvailable?.("chipInfo", ["rtt"]);
             await this.yieldRtt?.("chipInfo");
             lease = this.coordinator.acquire("chipInfo");
+            if (this.coordinator.idleClosing) await this.coordinator.waitForIdleRelease();
             this.post({ state: "reading", key: "chip.controlling" });
             const cfg = frontendConfiguration(this.vscode);
-            const options = custom
-                ? await this.customOptions(operation.backend, !forAgent)
+            const options = operation
+                ? typeof operation.facet.prepareControlOptions === "function"
+                    ? await operation.facet.prepareControlOptions({
+                          interactive: !forAgent,
+                          expectedIdentity: this.infoConnection
+                      })
+                    : await this.customOptions(operation.backend, !forAgent)
                 : await this.openOcdControlOptions(probe, target, !forAgent);
-            const assertCurrent = () => {
+            const assertCurrent = (feature = "targetControl") => {
                 this.assertLease(lease);
-                router?.assertOperationCurrent(operation, "targetControl");
+                router?.assertOperationCurrent(operation, feature);
             };
             assertCurrent();
-            const apply = async (session = null) => {
-                assertCurrent();
-                const physical = session?.options || options;
-                const identity = custom
-                    ? backendConnectionIdentity(operation.backend, options)
-                    : chipConnectionIdentity(physical, session);
-                assertWriteIdentity(custom ? identity : physical);
-                this.assertControlIdentity(identity);
-                const postTransition = (result) => {
-                    transitioned = true;
-                    // Show the verified transition even if the subsequent full information read fails.
-                    this.info = {
-                        ...this.info,
-                        targetState: result.state,
-                        haltReason: "",
-                        pc: "",
-                        sp: "",
-                        lr: "",
-                        stateError: "",
-                        readAt: new Date().toISOString()
-                    };
-                    this.post(null, this.info);
+            const postTransition = (result) => {
+                transitioned = true;
+                // Show the verified transition even if the subsequent full information read fails.
+                this.info = {
+                    ...this.info,
+                    targetState: result.state,
+                    haltReason: "",
+                    pc: "",
+                    sp: "",
+                    lr: "",
+                    stateError: "",
+                    readAt: new Date().toISOString()
                 };
-                if (custom && typeof operation.facet.controlAndRead === "function") {
-                    return operation.facet.controlAndRead(options, action, {
-                        onTransition: postTransition,
-                        assertCurrent: () => router?.assertOperationCurrent(operation, "chipInfo")
-                    });
-                }
-                const result = custom
-                    ? await operation.facet.control(options, action)
-                    : session
-                      ? await session.controlTarget(action)
-                      : await this.chipInfo.controlTarget(options, action);
-                postTransition(result);
-                router?.assertOperationCurrent(operation, "chipInfo");
-                return custom
-                    ? operation.facet.read(options)
-                    : session
-                      ? session.readChipInfo()
-                      : this.chipInfo.readChipInfo(this.vscode, options);
+                this.post(null, this.info);
             };
-            const info = custom
-                ? await apply()
-                : await this.withTarget(options, cfg, apply, () => apply(), {
-                      requireWrite: true,
-                      assertLease: assertCurrent
-                  });
+            let info;
+            if (operation) {
+                if (operation.facet.validatesIdentityInternally !== true) {
+                    const identity = backendConnectionIdentity(operation.backend, options);
+                    assertWriteIdentity(identity);
+                    this.assertControlIdentity(identity);
+                }
+                if (typeof operation.facet.controlAndRead === "function") {
+                    info = await operation.facet.controlAndRead(options, action, {
+                        onTransition: postTransition,
+                        assertCurrent,
+                        assertControlIdentity: (identity) => this.assertControlIdentity(identity)
+                    });
+                } else {
+                    const result = await operation.facet.control(options, action);
+                    postTransition(result);
+                    assertCurrent("chipInfo");
+                    info = await operation.facet.read(options);
+                }
+            } else {
+                const apply = async (session = null) => {
+                    assertCurrent();
+                    const physical = session?.options || options;
+                    const identity = chipConnectionIdentity(physical, session);
+                    assertWriteIdentity(physical);
+                    this.assertControlIdentity(identity);
+                    const result = session
+                        ? await session.controlTarget(action)
+                        : await this.chipInfo.controlTarget(options, action);
+                    postTransition(result);
+                    return session ? session.readChipInfo() : this.chipInfo.readChipInfo(this.vscode, options);
+                };
+                info = await this.withTarget(options, cfg, apply, () => apply(), {
+                    requireWrite: true,
+                    assertLease: assertCurrent
+                });
+            }
             info.readAt = new Date().toISOString();
             this.info = info;
             this.post({ state: "ready", key: "chip.done" }, info);

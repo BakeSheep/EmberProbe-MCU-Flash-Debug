@@ -198,6 +198,7 @@ class MainViewProvider {
         this._writeAuthorization = services.writeAuthorization;
         this._rttInputAuthorization = services.rttInputAuthorization;
         this._agentPermissions = services.agentPermissions;
+        this._agentAuthorizationPolicy = services.agentAuthorizationPolicy;
         this._peripheralWriteAuthorization = services.peripheralWriteAuthorization;
         this._flashAuthorization = services.flashAuthorization;
         this._firmwareRecord = services.firmwareRecord;
@@ -349,8 +350,8 @@ class MainViewProvider {
         if (!this._backendRouter) return;
         const status = this._samplingConfiguration.status();
         post(status);
-        if (!this._usesOpenOcdEnvironment(status)) {
-            const health = this._backendRouter.healthStatus(status.backend);
+        const health = this._backendRouter.healthStatus(status.backend);
+        if (!status.usesLegacyHealthChannel) {
             post({ type: "backendHealthStatus", ...(health || { backendId: status.backend, state: "ready" }) });
         }
     }
@@ -446,7 +447,10 @@ class MainViewProvider {
         // Select MCU target
         this.commandHandlers["mcu-vscode.selectBackend"] = () => this._samplingConfiguration.selectBackend();
         this.commandHandlers["mcu-vscode.switchToOpenOcd"] = () => this._samplingConfiguration.selectBackend("openocd");
-        this.commandHandlers["mcu-vscode.selectProbeRsChip"] = () => this._samplingConfiguration.selectChip();
+        this.commandHandlers["mcu-vscode.selectProbeRsChip"] = () =>
+            this._backendRouter?.hasConfigCommand?.("mcu-vscode.selectProbeRsChip")
+                ? this._backendRouter.handleConfigCommand("mcu-vscode.selectProbeRsChip")
+                : this._samplingConfiguration.selectChip();
         this.commandHandlers["mcu-vscode.configureTransport"] = async () => {
             await vscode.commands.executeCommand("workbench.action.openSettings", "emberprobe.transport");
             return true;
@@ -489,6 +493,11 @@ class MainViewProvider {
         this.commandHandlers["mcu-vscode.downloadOfficialSvd"] = () => this._svdManager.downloadOfficial();
         this.commandHandlers["mcu-vscode.selectExistingSvd"] = () => this._svdManager.selectExisting();
         this.commandHandlers["mcu-vscode.switchWorkspaceSvd"] = () => this._svdManager.switchBinding();
+        this.commandHandlers["mcu-vscode.resetWorkspaceConfig"] = async () => {
+            await this._configurationStore.resetWorkspace();
+            vscode.window.showInformationMessage(this._t("config.resetDone"));
+            return true;
+        };
         this.commandHandlers["mcu-vscode.debug"] = (...args) => this.debugLaunch.start(...args);
         this.commandHandlers["mcu-vscode.download"] = (resource) => runDownload(this, vscode, resource);
         this.commandHandlers["mcu-vscode.previewDeployment"] = () => this._deploymentController.previewActivePlan();
@@ -523,7 +532,7 @@ class MainViewProvider {
                 availableBackends: status.availableBackends,
                 samplingLimits: status.samplingLimits,
                 capabilities: status.capabilities,
-                health: !this._usesOpenOcdEnvironment(status) ? this._backendRouter.healthStatus(status.backend) : null
+                health: this._backendRouter.healthStatus(status.backend)
             };
         }
         return snapshot;
@@ -539,6 +548,7 @@ class MainViewProvider {
             "cmsisDapQuirk",
             "samplingAdapterSpeedKhz",
             "xrdap.spec",
+            "nearDapSelection",
             ...(this._backendRegistry?.allSettingKeys?.() || [])
         ]);
         const changed = Object.keys(values || {});
@@ -1397,8 +1407,10 @@ class MainViewProvider {
                   this._context.workspaceState.get(CACHE_KEYS.debugger) &&
                   this._context.workspaceState.get(CACHE_KEYS.mcuCore)
               );
+        const autoDetectState = this._samplingConfiguration?.status?.()?.capabilities?.autoDetect?.state;
+        const canAutoDetect = !autoDetectState || autoDetectState === "available";
         const quietAutoDetect = Boolean(this._backendRouter?.activeBackend?.()?.facets?.discovery?.autoDetectWorkspace);
-        if (!configured)
+        if (!configured && canAutoDetect)
             setTimeout(
                 () =>
                     this.runAutoDetect(false).catch((error) => {

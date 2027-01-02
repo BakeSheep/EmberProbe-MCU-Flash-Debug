@@ -15,6 +15,7 @@ const MAX_EXTRA_IMAGES = 16;
 function deploymentError(i18nKey, item = "", details = undefined) {
     const suffix = item ? ` ${item}` : "";
     return Object.assign(new Error(`${i18nKey}${suffix}`), {
+        code: i18nKey,
         i18nKey,
         i18nParams: { item: String(item || "") },
         ...(details ? { details } : {})

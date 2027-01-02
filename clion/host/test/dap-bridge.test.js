@@ -130,11 +130,17 @@ async function testCmakeBuildProxy() {
         const { promise, resolve } = Promise.withResolvers();
         const calls = [];
         let response = promise;
-        let saved = true;
+        let saved = { savedDocuments: 2, skippedUntitled: 1 };
+        let skipUntitled;
         const rpc = {
             notify() {},
             async request(method, params) {
-                if (method === "ui.saveAll") return saved;
+                if (method === "ui.saveWorkspaceDocuments") {
+                    assert.strictEqual(params.root, root);
+                    skipUntitled = params.skipUntitled;
+                    return saved;
+                }
+                if (method === "ui.saveAll") assert.fail("must not save other projects");
                 assert.strictEqual(method, "cmake.build");
                 calls.push(params);
                 return response;
@@ -147,9 +153,19 @@ async function testCmakeBuildProxy() {
         const untrusted = createVscodeShim(options);
         await assert.rejects(preFlashBuild.runPreFlashBuild({ host, vscode: untrusted, elfPath }), /not trusted/);
         untrusted.__clion.dispose();
+        const request = rpc.request;
+        rpc.request = async (method) => {
+            assert.equal(method, "ui.saveWorkspaceDocuments");
+            throw Object.assign(new Error("Unknown method"), { code: -32601 });
+        };
+        await assert.rejects(run(), { code: -32601 });
+        rpc.request = request;
+        assert.deepStrictEqual(await preFlashBuild.saveWorkspaceDocuments(vscode, root, { skipUntitled: true }), saved);
+        assert.strictEqual(skipUntitled, true);
         saved = false;
         await assert.rejects(run(), /save all files/);
-        saved = true;
+        assert.strictEqual(skipUntitled, false);
+        saved = { savedDocuments: 1, skippedUntitled: 0 };
         await assert.rejects(run(""), /Select an ELF/);
         await assert.rejects(run(__filename), /inside the project/);
         assert.strictEqual(calls.length, 0);
@@ -158,10 +174,15 @@ async function testCmakeBuildProxy() {
         assert.deepStrictEqual(calls[0], { buildDir: fs.realpathSync(dir), target: "bin/app.elf" });
         assert.ok(preFlashBuild.isBuildRunning(host));
         await assert.rejects(run(), /already running/);
-        resolve({ exitCode: 0 });
-        assert.strictEqual((await pending).code, 0);
+        resolve({ exitCode: 0, stage: "build", diagnosticTail: "linked app.elf" });
+        const built = await pending;
+        assert.strictEqual(built.code, 0);
+        assert.strictEqual(built.exitCode, 0);
+        assert.strictEqual(built.stage, "build");
+        assert.strictEqual(built.buildDir, fs.realpathSync(dir));
+        assert.strictEqual(built.diagnosticTail, "linked app.elf");
         for (const [result, error] of [
-            [{ exitCode: 2 }, /exit code 2/],
+            [{ exitCode: 2, diagnosticTail: "undefined reference" }, /exit code 2/],
             [{ exitCode: null }, /cancelled/],
             [{}, /Missing CMake/]
         ]) {
@@ -290,6 +311,60 @@ async function run() {
     await testDapBridgeLifecycleAndIsolation();
     await testDefaultExecutableFromPackageJson();
     await scenario("Bind pre-flash builds to the selected output and wait for success", testCmakeBuildProxy);
+
+    await scenario(
+        "Breakpoints dispatch DAP requests, populate getDebugProtocolBreakpoint, and attach disconnect preserves target",
+        async () => {
+            const sent = [];
+            const bridge = new DebugBridge({ disconnectTimeoutMs: 1500 });
+            bridge.registerDebugAdapterDescriptorFactory("emberprobe", {
+                createDebugAdapterDescriptor: () => new DebugAdapterExecutable(process.execPath, [MOCK_DAP])
+            });
+            bridge.registerDebugAdapterTrackerFactory("emberprobe", {
+                createDebugAdapterTracker: () => ({
+                    onWillReceiveMessage: (msg) => sent.push(msg)
+                })
+            });
+            const folder = { uri: Uri.file(REPO_ROOT), name: "repo", index: 0 };
+            await bridge.startDebugging(folder, { type: "emberprobe", request: "attach", name: "AttachTest" });
+            const session = bridge.activeDebugSession;
+            assert.ok(session);
+
+            // Programmatic addBreakpoints dispatches real setBreakpoints & setFunctionBreakpoints.
+            const srcBp = {
+                id: "bp-1",
+                enabled: true,
+                location: { uri: Uri.file(path.join(REPO_ROOT, "main.c")), range: { start: { line: 9, character: 0 } } }
+            };
+            const fnBp = { id: "fn-1", enabled: true, functionName: "app_tick" };
+            bridge.addBreakpoints([srcBp, fnBp]);
+            const resolvedSrc = await session.getDebugProtocolBreakpoint(srcBp);
+            const resolvedFn = await session.getDebugProtocolBreakpoint(fnBp);
+            assert.strictEqual(resolvedSrc?.verified, true);
+            assert.strictEqual(resolvedSrc?.line, 10);
+            assert.strictEqual(resolvedFn?.verified, true);
+            assert.ok(sent.some((m) => m.command === "setBreakpoints"));
+            assert.ok(sent.some((m) => m.command === "setFunctionBreakpoints"));
+
+            // Removing clears cached protocol breakpoint and sends empty setBreakpoints.
+            bridge.removeBreakpoints([srcBp]);
+            assert.strictEqual(await session.getDebugProtocolBreakpoint(srcBp), undefined);
+
+            // Attach disconnect sends terminateDebuggee: false.
+            await bridge.stopDebugging(session);
+            const disc = sent.find((m) => m.command === "disconnect");
+            assert.strictEqual(disc?.arguments?.terminateDebuggee, false);
+            await bridge.dispose();
+
+            // cmake-build buildPlan returns coded errors (never uncoded UNKNOWN_ERROR).
+            const { buildPlan } = require("../cmake-build");
+            assert.throws(() => buildPlan(REPO_ROOT, ""), { code: "flash.buildDirNotFound" });
+            assert.throws(
+                () => buildPlan(REPO_ROOT, "/nonexistent/outside.elf"),
+                (err) => Boolean(err.code)
+            );
+        }
+    );
 }
 
 module.exports = { run };

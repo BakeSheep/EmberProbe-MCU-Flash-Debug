@@ -45,9 +45,13 @@ function assertConstraint(constraint, value, previous, enumerations, target) {
 }
 
 function assertRegisterConstraints(register, value, previous) {
-    // Register constraints default to fields; explicit field constraints replace
-    // that default. Registers without fields use the whole scalar value.
-    if (!register.fields.length) assertConstraint(register.writeConstraint, value, previous, [], register.path);
+    // Register constraints default to fields; explicit field constraints replace that default.
+    // A register-level range that exceeds at least one field's bit width applies to the whole register.
+    const wholeRegisterRange =
+        register.writeConstraint?.kind === "range" &&
+        register.fields.some((field) => register.writeConstraint.maximum > (1n << BigInt(field.bitWidth)) - 1n);
+    if (!register.fields.length || wholeRegisterRange)
+        assertConstraint(register.writeConstraint, value, previous, [], register.path);
     for (const field of register.fields) {
         const mask = (1n << BigInt(field.bitWidth)) - 1n;
         const shift = BigInt(field.bitOffset);

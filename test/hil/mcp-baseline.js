@@ -159,14 +159,23 @@ class Baseline {
         this.log(`skip ${name}: ${reason}`);
     }
 
-    async poll(tool, predicate, label) {
+    async poll(tool, argsOrPredicate, predicateOrLabel, maybeLabel) {
+        const hasArgs = typeof argsOrPredicate !== "function";
+        const args = hasArgs ? argsOrPredicate : {};
+        const predicate = hasArgs ? predicateOrLabel : argsOrPredicate;
+        const label = hasArgs ? maybeLabel : predicateOrLabel;
         const deadline = Date.now() + this.pollTimeoutMs;
         for (;;) {
-            const value = await this.ok(tool);
+            const value = await this.ok(tool, args);
             if (predicate(value)) return value;
             if (Date.now() >= deadline) throw new Error(`${label}; last status ${JSON.stringify(clipped(value))}`);
             await this.sleep(POLL_MS);
         }
+    }
+
+    async statusSection(section) {
+        const result = await this.ok("workspace_status", { sections: [section] });
+        return result[section];
     }
 
     async readValue(name) {
@@ -219,9 +228,11 @@ class Baseline {
                 inputSchema,
                 annotations
             });
+            const hasCubeMx = listed.some((tool) => tool.name.startsWith("cubemx_"));
+            const expected = hasCubeMx ? TOOLS : TOOLS.filter((tool) => tool.toolset !== "cubemx");
             assert.deepStrictEqual(
                 listed.map(pick),
-                TOOLS.map((tool) => pick(listing(tool)))
+                expected.map((tool) => pick(listing(tool)))
             );
         });
         await this.step("prompts load", async () => {
@@ -240,7 +251,7 @@ class Baseline {
         await this.step(
             "workspace matches the profile",
             async () => {
-                this.config = await this.ok("config_get");
+                this.config = await this.statusSection("config");
                 const expected = { mcu: profile.target, debugger: profile.probe, elf: profile.elf };
                 for (const [key, value] of Object.entries(expected))
                     assert.strictEqual(baseName(this.config[key]), baseName(value), `config ${key} differs`);
@@ -250,8 +261,9 @@ class Baseline {
         await this.step(
             "no remembered permission is active",
             async () => {
+                const permissions = await this.statusSection("permissions");
                 for (const kind of ["flash", "variables", "cubemx"]) {
-                    const status = await this.ok("permission_get", { kind });
+                    const status = permissions[kind] || {};
                     const active = status.trusted === true || (status.saved === true && status.expired !== true);
                     assert(!active, `${kind} has a remembered permission; clear it so confirmations are reachable`);
                 }
@@ -261,31 +273,34 @@ class Baseline {
         await this.step(
             "probe is idle",
             async () => {
-                assert.strictEqual((await this.ok("debug_status")).state, "none", "stop the debug session first");
-                assert((await this.ok("sampling_status")).running !== true, "stop live sampling first");
-                assert.strictEqual((await this.ok("rtt_status")).state, "stopped", "stop RTT first");
+                const status = await this.ok("workspace_status", { sections: ["debug", "sampling", "rtt"] });
+                assert.strictEqual(status.debug.state, "none", "stop the debug session first");
+                assert(status.sampling.running !== true, "stop live sampling first");
+                assert.strictEqual(status.rtt.state, "stopped", "stop RTT first");
             },
             { fatal: true }
         );
-        await this.step("config_set keeps the value and rejects changes to Agent access", async () => {
-            await this.fails("config_set", { values: { agentFullAccess: true } }, /INVALID_PARAMS/u);
-            await this.ok("config_set", { values: { elf: this.config.elf } });
-            assert.strictEqual((await this.ok("config_get")).elf, this.config.elf);
+        await this.step("workspace_config keeps the value and rejects changes to Agent access", async () => {
+            await this.fails("workspace_config", { agentFullAccess: true }, /INVALID_PARAMS/u);
+            await this.ok("workspace_config", { elf: this.config.elf });
+            assert.strictEqual((await this.statusSection("config")).elf, this.config.elf);
         });
         await this.step("probe_list finds the configured probe", async () => {
             const probes = await this.ok("probe_list");
             if (profile.probeSerial) assert(JSON.stringify(probes).includes(profile.probeSerial), "probe not found");
         });
         await this.step("tools without target access respond", async () => {
-            await this.ok("rtos_status");
             await this.fails("rtt_read", {}, /RTT_NOT_RUNNING/u);
             await this.ok("rtt_control", { action: "stop" });
             await this.ok("elf_analyze", { top: 5 });
-            await this.ok("debug_breakpoints_list");
+            await this.ok("debug_inspect", { action: "breakpoints" });
             if (profile.svd) await this.ok("peripherals_list", { query: "RCC" });
             // CubeMX may be absent; these two only have to return a well-formed result or diagnostic.
-            for (const tool of ["cubemx_detect", "cubemx_status"]) {
-                const result = await this.call(tool);
+            for (const [tool, args] of [
+                ["workspace_status", { sections: ["cubemx"] }],
+                ["cubemx_inspect", { mode: "status" }]
+            ]) {
+                const result = await this.call(tool, args);
                 assert(!result.isError || result.code, `${tool} failed without a diagnostic`);
             }
         });
@@ -294,14 +309,28 @@ class Baseline {
     // Without a debug session, peripheral registers are reached through the sampling session.
     async startSampling() {
         this.cleanups.push(() => this.ok("sampling_control", { action: "stop" }));
-        await this.ok("watch_add", { variables: [this.profile.variables.read[0]], destination: "sidebar" });
+        await this.ok("watch_update", {
+            action: "add",
+            variables: [this.profile.variables.read[0]],
+            destination: "sidebar"
+        });
         await this.ok("sampling_control", { action: "start", intervalMs: 50 });
-        await this.poll("sampling_status", (status) => status.running === true, "sampling did not start");
+        await this.poll(
+            "workspace_status",
+            { sections: ["sampling"] },
+            (status) => status.sampling?.running === true,
+            "sampling did not start"
+        );
     }
 
     async stopSampling() {
         await this.ok("sampling_control", { action: "stop" });
-        await this.poll("sampling_status", (status) => status.running !== true, "sampling did not stop");
+        await this.poll(
+            "workspace_status",
+            { sections: ["sampling"] },
+            (status) => status.sampling?.running !== true,
+            "sampling did not stop"
+        );
     }
 
     async read() {
@@ -320,10 +349,10 @@ class Baseline {
             const result = await this.call("variables_read", { variables: [name] });
             assert(result.isError || result.value.variableErrors?.[name], "a missing symbol was not reported");
         });
-        await this.step("variables_sample", async () => {
+        await this.step("variables_read sampling", async () => {
             const check = profile.checks.sampling || { variable: names[0], count: 5, intervalMs: 50 };
             const { variable, count, intervalMs } = check;
-            const { samples = [] } = await this.ok("variables_sample", { variables: [variable], count, intervalMs });
+            const { samples = [] } = await this.ok("variables_read", { variables: [variable], count, intervalMs });
             assert.strictEqual(samples.length, count);
             if (check.increasing) {
                 const values = samples.map((sample) => Number(sample.values?.[variable]?.value));
@@ -339,8 +368,8 @@ class Baseline {
             });
         } else this.skip("peripherals_read", "the profile has no checks.peripherals");
         await this.step("live sampling stops", () => this.stopSampling());
-        await this.step("variables_export_csv answers", async () => {
-            const result = await this.call("variables_export_csv", { lastSeconds: 5 });
+        await this.step("chart_export_csv answers", async () => {
+            const result = await this.call("chart_export_csv", { lastSeconds: 5 });
             if (result.isError) assert.strictEqual(result.code, "LIVE_PANEL_NOT_OPEN");
         });
     }
@@ -388,7 +417,7 @@ class Baseline {
     async rememberedWrite(name, value, original) {
         const write = (next) => ({ values: [{ name, value: next }] });
         let offered = false;
-        await this.step("variables_write: 24-hour permission and permission_reset", async () => {
+        await this.step("variables_write: 24-hour permission and workspace_config resetPermissions", async () => {
             const choose = (options) => {
                 offered = options.includes("workspace");
                 return offered ? "workspace" : "deny";
@@ -399,12 +428,12 @@ class Baseline {
                 return;
             }
             assert(!first.isError, `the remembered write failed: ${JSON.stringify(clipped(first.value))}`);
-            const status = await this.ok("permission_get", { kind: "variables" });
+            const status = (await this.statusSection("permissions")).variables || {};
             assert(status.saved === true && status.expired !== true, "the permission was not remembered");
             await this.answering(null, () => this.ok("variables_write", write(String(original))));
             this.prompted(0);
             await this.expectValue(name, original);
-            await this.ok("permission_reset", { kind: "variables" });
+            await this.ok("workspace_config", { resetPermissions: ["variables"] });
             await this.answering("deny", () => this.fails("variables_write", write(value), /CONFIRMATION_DENIED/u));
             this.prompted(1, name);
             await this.expectValue(name, original);
@@ -460,38 +489,56 @@ class Baseline {
             // Register restores need the sampling session, so they run here, before its own stop cleanup.
             await this.runCleanups();
             await this.step("live sampling stops after peripheral access", () =>
-                this.poll("sampling_status", (status) => status.running !== true, "sampling did not stop")
+                this.poll(
+                    "workspace_status",
+                    { sections: ["sampling"] },
+                    (status) => status.sampling?.running !== true,
+                    "sampling did not stop"
+                )
             );
         } else this.skip("peripherals_write", "the profile has no checks.peripherals");
     }
 
-    paused(label = "the target did not pause") {
-        return this.poll("debug_status", (status) => status.paused === true, label);
+    async paused(label = "the target did not pause") {
+        const result = await this.poll(
+            "workspace_status",
+            { sections: ["debug"] },
+            (status) => status.debug?.paused === true,
+            label
+        );
+        return result.debug;
     }
 
     async control(action, predicate, label) {
         await this.ok("debug_control", { action });
-        return this.poll("debug_status", predicate, label);
+        const result = await this.poll(
+            "workspace_status",
+            { sections: ["debug"] },
+            (status) => predicate(status.debug || {}),
+            label
+        );
+        return result.debug;
     }
 
     async debug() {
         const { checks } = this.profile;
         if (this.profile.debug === false) return this.skip("debug phase", "the profile disables debugging");
         this.cleanups.push(async () => {
-            if ((await this.ok("debug_status")).state !== "none") await this.ok("debug_control", { action: "stop" });
+            if ((await this.statusSection("debug")).state !== "none")
+                await this.ok("debug_control", { action: "stop" });
         });
         let status;
         await this.step(
-            "debug_start attaches without reset or download",
+            "debug_control attaches without reset or download",
             async () => {
-                await this.ok("debug_start", { attach: true });
+                await this.ok("debug_control", { action: "attach" });
                 status = await this.paused();
             },
             { fatal: true }
         );
         let frame;
         await this.step("debug_inspect walks threads, stack, scopes and variables", async () => {
-            await this.ok("debug_select", { sessionId: status.session.id });
+            await this.ok("workspace_config", { debugSession: { sessionId: status.session.id } });
             await this.ok("debug_inspect", { action: "threads" });
             const stack = await this.ok("debug_inspect", { action: "stack", threadId: status.threadId, count: 5 });
             frame = stack.stackFrames?.[0]?.frame;
@@ -510,19 +557,19 @@ class Baseline {
             await this.control("stepOver", (next) => next.paused === true, "stepOver did not stop");
         });
         if (checks.breakpoint)
-            await this.step("debug_breakpoints_update stops on a function", async () => {
+            await this.step("debug_breakpoints stops on a function", async () => {
                 const change = { type: "function", function: checks.breakpoint };
-                await this.ok("debug_breakpoints_update", { action: "add", ...change });
+                await this.ok("debug_breakpoints", { action: "add", ...change });
                 try {
-                    const listed = await this.ok("debug_breakpoints_list");
+                    const listed = await this.ok("debug_inspect", { action: "breakpoints" });
                     assert(JSON.stringify(listed).includes(checks.breakpoint), "the breakpoint is not listed");
                     await this.ok("debug_control", { action: "continue" });
                     await this.paused("the breakpoint was not hit");
                 } finally {
-                    await this.ok("debug_breakpoints_update", { action: "remove", ...change });
+                    await this.ok("debug_breakpoints", { action: "remove", ...change });
                 }
             });
-        else this.skip("debug_breakpoints_update", "the profile has no checks.breakpoint");
+        else this.skip("debug_breakpoints", "the profile has no checks.breakpoint");
         if (checks.rtosTasks)
             await this.step("rtos_snapshot lists the configured tasks", async () => {
                 const { tasks = [] } = await this.ok("rtos_snapshot", { includeStackUsage: false });

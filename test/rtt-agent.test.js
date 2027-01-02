@@ -4,6 +4,7 @@ const assert = require("assert");
 const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const crypto = require("crypto");
 const { scenario } = require("./helpers/scenario");
+const { FakeClock } = require("./helpers/fake-clock");
 const { RttInputAuthorization } = require("../src/rttInputAuthorization");
 const { createAgentRoutes } = require("../src/services/agentRoutes");
 const { RttController } = require("../src/services/rttController");
@@ -78,9 +79,10 @@ function writeFixture() {
 }
 
 (async () => {
-    await scenario("Status works before RTT starts and omits local servers and private error fields", () => {
+    await scenario("Status works before RTT starts and omits local servers and private error fields", async () => {
         const { controller, routes } = fixture();
-        assert.deepStrictEqual(routes["rtt.status"](), {
+        const rttStatus = async () => (await routes["workspace.status"]({ sections: ["rtt"] })).rtt;
+        assert.deepStrictEqual(await rttStatus(), {
             state: "stopped",
             source: null,
             reason: null,
@@ -105,48 +107,51 @@ function writeFixture() {
                 outputDirectory: null,
                 files: [],
                 failedChannels: []
-            },
-            error: null
+            }
         });
+        assert.strictEqual("error" in (await rttStatus()), false);
         controller._servers = [{ channel: 0, port: 12345 }];
         controller.error = Object.assign(new Error("failure"), { code: "RTT_START_TIMEOUT", details: { port: 12345 } });
-        const status = routes["rtt.status"]({});
+        const status = await rttStatus();
         assert.deepStrictEqual(status.error, { code: "RTT_START_TIMEOUT", message: "failure" });
         assert.strictEqual("servers" in status, false);
         assert.deepStrictEqual(JSON.parse(JSON.stringify(status)), status);
     });
 
-    await scenario("Agent status keeps uncertain and partial mode outcomes while filtering private details", () => {
-        const { controller, routes } = fixture();
-        controller.error = Object.assign(new Error("mode could not be verified"), {
-            code: "RTT_READBACK_MISMATCH",
-            details: {
-                resultUnknown: true,
-                writeAcknowledged: true,
-                attempted: 0x20000030,
-                expectedFlags: 2,
-                actualFlags: 1,
-                completedChannels: [0, 2, -1, "3", 256],
-                completed: [{ index: 0, flags: 2, mode: "block", port: 12345, private: true }, null],
-                port: 12345,
-                socket: { secret: true },
-                commandCount: 10
-            }
-        });
-        assert.deepStrictEqual(routes["rtt.status"]().error, {
-            code: "RTT_READBACK_MISMATCH",
-            message: "mode could not be verified",
-            details: {
-                resultUnknown: true,
-                writeAcknowledged: true,
-                attempted: 0x20000030,
-                expectedFlags: 2,
-                actualFlags: 1,
-                completedChannels: [0, 2],
-                completed: [{ index: 0, flags: 2, mode: "block" }]
-            }
-        });
-    });
+    await scenario(
+        "Agent status keeps uncertain and partial mode outcomes while filtering private details",
+        async () => {
+            const { controller, routes } = fixture();
+            controller.error = Object.assign(new Error("mode could not be verified"), {
+                code: "RTT_READBACK_MISMATCH",
+                details: {
+                    resultUnknown: true,
+                    writeAcknowledged: true,
+                    attempted: 0x20000030,
+                    expectedFlags: 2,
+                    actualFlags: 1,
+                    completedChannels: [0, 2, -1, "3", 256],
+                    completed: [{ index: 0, flags: 2, mode: "block", port: 12345, private: true }, null],
+                    port: 12345,
+                    socket: { secret: true },
+                    commandCount: 10
+                }
+            });
+            assert.deepStrictEqual((await routes["workspace.status"]({ sections: ["rtt"] })).rtt.error, {
+                code: "RTT_READBACK_MISMATCH",
+                message: "mode could not be verified",
+                details: {
+                    resultUnknown: true,
+                    writeAcknowledged: true,
+                    attempted: 0x20000030,
+                    expectedFlags: 2,
+                    actualFlags: 1,
+                    completedChannels: [0, 2],
+                    completed: [{ index: 0, flags: 2, mode: "block" }]
+                }
+            });
+        }
+    );
 
     await scenario("a GBK channel reads as text without cutting a character across reads", () => {
         const { controller, routes } = fixture();
@@ -164,7 +169,7 @@ function writeFixture() {
 
     await scenario("All RTT routes reject non-objects and unknown keys before accessing the host", async () => {
         const routes = createAgentRoutes({});
-        for (const method of ["status", "read", "start", "stop"]) {
+        for (const method of ["read", "start", "stop"]) {
             for (const params of [null, [], 1, "x", false, { unknown: true }, { write: "command" }]) {
                 await rejectsCode(async () => routes[`rtt.${method}`](params), "INVALID_PARAMS");
             }
@@ -178,7 +183,7 @@ function writeFixture() {
         })) {
             for (const value of values) throwsCode(() => routes["rtt.read"]({ [key]: value }), "INVALID_PARAMS");
         }
-        for (const method of ["status", "start", "stop"])
+        for (const method of ["start", "stop"])
             await rejectsCode(async () => routes[`rtt.${method}`]({ channel: 0 }), "INVALID_PARAMS");
     });
 
@@ -193,6 +198,12 @@ function writeFixture() {
         const read = routes["rtt.read"]();
         assert.strictEqual(read.channel, 0);
         assert.strictEqual(read.text.length, 16384);
+        const batch = routes["rtt.read"]({
+            channels: [{ channel: 0, generation: read.generation, cursor: 5 }, { channel: 1 }]
+        });
+        assert.strictEqual(batch.channels[0].nextCursor, 4405);
+        assert.strictEqual(batch.channels[1].error.code, "RTT_UNKNOWN_CHANNEL");
+        assert.throws(() => routes["rtt.read"]({ channels: [{ channel: 0 }], cursor: 0 }), { code: "INVALID_PARAMS" });
         assertFields(read, { nextCursor: 16384, more: true });
         assert.strictEqual("data" in read, false);
         assert.strictEqual("dataBase64" in read, false);
@@ -298,19 +309,17 @@ function writeFixture() {
     await scenario("RTT input is exposed through one confirmed Bridge route and MCP tool", () => {
         const routes = Object.keys(createAgentRoutes({})).filter((method) => method.startsWith("rtt."));
         assert.deepStrictEqual(routes, [
-            "rtt.status",
             "rtt.configure",
             "rtt.record",
             "rtt.read",
             "rtt.start",
             "rtt.stop",
-            "rtt.write",
-            "rtt.input.permission"
+            "rtt.write"
         ]);
         assertColumn(
             TOOLS.filter((tool) => tool.name.startsWith("rtt_")),
             "name",
-            ["rtt_status", "rtt_read", "rtt_control", "rtt_configure", "rtt_record", "rtt_write"]
+            ["rtt_read", "rtt_control", "rtt_write"]
         );
         const tool = TOOLS.find((entry) => entry.name === "rtt_write");
         assertFields(tool, { confirm: true, destructive: true });
@@ -320,10 +329,9 @@ function writeFixture() {
         });
         for (const set of [client.READ_ONLY_METHODS, client.OBSERVATION_METHODS, client.DRIVER_SETUP_METHODS])
             assert.strictEqual(set.has("rtt.write"), false, "RTT input is state-changing and never retried");
-        assert.strictEqual(client.OBSERVATION_METHODS.has("rtt.input.permission"), true);
+        assert.strictEqual(client.OBSERVATION_METHODS.has("rtt.read"), true);
         assert.strictEqual(client.DRIVER_SETUP_METHODS.has("rtt.start"), true);
         assert.strictEqual(client.DRIVER_SETUP_METHODS.has("rtt.read"), false);
-        assert.strictEqual(client.DRIVER_SETUP_METHODS.has("rtt.status"), false);
         for (const method of ["rtt.start", "rtt.stop"]) {
             const diagnostic = client.diagnosticForError(
                 Object.assign(new Error("timeout"), {
@@ -332,7 +340,7 @@ function writeFixture() {
                 }),
                 { operation: method }
             );
-            assert.ok(diagnostic.error.actions.some((action) => action.method === "rtt.status"));
+            assert.ok(diagnostic.error.hint.includes("workspace.status"));
         }
     });
     await scenario("RTT input asks for a plan-bound confirmation and writes only the approved bytes", async () => {
@@ -410,9 +418,9 @@ function writeFixture() {
         host.elfSha256 = "rebuilt";
         assert.strictEqual((await routes["rtt.write"]({ text: "b" })).confirmationRequired, true);
         host.elfSha256 = "abc";
-        const summary = await routes["rtt.input.permission"]({});
+        const summary = (await routes["workspace.status"]({ sections: ["permissions"] })).permissions.rtt;
         assertColumn(summary.grants, "channel", [0]);
-        await routes["rtt.input.permission"]({ action: "reset" });
+        await routes["workspace.config"]({ resetPermissions: ["rtt"] });
         assert.strictEqual((await routes["rtt.write"]({ text: "b" })).confirmationRequired, true);
         // Without a known ELF digest only a one-time approval is offered.
         host.elfSha256 = "";
@@ -437,6 +445,11 @@ function writeFixture() {
             };
             host._rtt.inputConnectionIdentity = () => activeIdentity;
             host.fullAccess = true;
+            for (const idcode of ["00000000", "0", 0, "invalid"]) {
+                activeIdentity.targetIdentity = { cpuid: "410FC241", idcode };
+                assert.equal((await routes["rtt.write"]({ text: "help" })).confirmationRequired, true);
+            }
+            delete activeIdentity.targetIdentity;
             // Anonymous serial endpoints cannot bypass confirmation via fullAccess or remember 24h trust.
             const anonPlan = await routes["rtt.write"]({ text: "help" });
             assert.strictEqual(anonPlan.confirmationRequired, true);
@@ -582,6 +595,289 @@ function writeFixture() {
             const rawReply = routes["rtt.read"]({ channel: 0, encoding: "base64" });
             assert.strictEqual(rawReply.format, undefined);
             assert.deepStrictEqual(Buffer.from(rawReply.dataBase64, "base64"), Buffer.from([0x05, 0x2a, 0x3b, 0x00]));
+        }
+    );
+
+    await scenario(
+        "rtt_read waitMs/minBytes wakes on data, handles timeout/abort/stop cleanly, enforces waiter cap, and leaks zero listeners",
+        async () => {
+            const clock = new FakeClock();
+            const controller = new RttController({}, { clock });
+            controller.state = "running";
+            controller.channels = { up: [{ index: 0, downChannel: 0 }], down: [{ index: 0, size: 64 }] };
+            const buf = new RttBuffer({ generation: 7 });
+            controller._buffers.set(0, buf);
+            const host = { _rtt: controller };
+            const routes = createAgentRoutes(host);
+
+            // Immediate hit: buffer already has >= minBytes, returns synchronously without subscribing.
+            buf.append(Buffer.from("ready\n", "utf8"));
+            const immediate = routes["rtt.read"]({ channel: 0, waitMs: 2000, minBytes: 5 });
+            assert.strictEqual(immediate.text, "ready\n");
+            assert.strictEqual(controller._dataListeners.size, 0);
+            assert.strictEqual(controller._statusListeners.size, 0);
+
+            // Delayed wake: wait for >= 4 bytes from nextCursor; partial chunk (2 bytes) keeps waiting, second chunk wakes immediately.
+            const cursor = immediate.nextCursor;
+            const pending = routes["rtt.read"]({
+                channel: 0,
+                generation: 7,
+                cursor,
+                waitMs: 5000,
+                minBytes: 4
+            });
+            assert.strictEqual(controller._dataListeners.size, 1);
+            assert.strictEqual(controller._statusListeners.size, 1);
+            buf.append(Buffer.from("OK", "utf8"));
+            controller._notifyData(0);
+            await Promise.resolve();
+            assert.strictEqual(controller._dataListeners.size, 1, "still waiting until minBytes=4 is met");
+            buf.append(Buffer.from("!\n", "utf8"));
+            controller._notifyData(0);
+            const woken = await pending;
+            assert.strictEqual(woken.text, "OK!\n");
+            assert.strictEqual(woken.nextCursor, cursor + 4);
+            assert.strictEqual(controller._dataListeners.size, 0);
+            assert.strictEqual(controller._statusListeners.size, 0);
+
+            // Timeout: returns accumulated bytes (< minBytes) after waitMs via FakeClock without real sleep.
+            const c2 = woken.nextCursor;
+            const timed = routes["rtt.read"]({
+                channel: 0,
+                generation: 7,
+                cursor: c2,
+                waitMs: 1000,
+                minBytes: 10
+            });
+            buf.append(Buffer.from("hi", "utf8"));
+            controller._notifyData(0);
+            await clock.advance(999);
+            await Promise.resolve();
+            assert.strictEqual(controller._dataListeners.size, 1);
+            await clock.advance(1);
+            const afterTimeout = await timed;
+            assert.strictEqual(afterTimeout.text, "hi");
+            assert.strictEqual(controller._dataListeners.size, 0);
+
+            // Abort: context.onAbort wakes and unsubscribes immediately.
+            let abortFn = null;
+            const abortCtx = {
+                aborted: false,
+                onAbort: (fn) => {
+                    abortFn = fn;
+                    return () => {
+                        abortFn = null;
+                    };
+                }
+            };
+            const abortedRead = routes["rtt.read"](
+                { channel: 0, generation: 7, cursor: afterTimeout.nextCursor, waitMs: 5000, minBytes: 8 },
+                abortCtx
+            );
+            assert.strictEqual(controller._dataListeners.size, 1);
+            abortCtx.aborted = true;
+            abortFn();
+            const afterAbort = await abortedRead;
+            assert.strictEqual(afterAbort.text, "");
+            assert.strictEqual(controller._dataListeners.size, 0);
+
+            const failedSubscription = {
+                onAbort: () => {
+                    throw new Error("subscription failed");
+                }
+            };
+            await assert.rejects(
+                routes["rtt.read"](
+                    { channel: 0, generation: 7, cursor: afterAbort.nextCursor, waitMs: 500 },
+                    failedSubscription
+                ),
+                /subscription failed/
+            );
+            assert.strictEqual(controller._dataListeners.size, 0);
+            assert.strictEqual(controller._statusListeners.size, 0);
+
+            // Concurrent waiter cap (max 8): 9th concurrent waiter rejects with RTT_WAIT_LIMIT_EXCEEDED.
+            const waiters = [];
+            for (let i = 0; i < 8; i++) {
+                waiters.push(
+                    routes["rtt.read"]({
+                        channel: 0,
+                        generation: 7,
+                        cursor: afterAbort.nextCursor,
+                        waitMs: 2000,
+                        minBytes: 1
+                    })
+                );
+            }
+            await assert.rejects(
+                routes["rtt.read"]({
+                    channel: 0,
+                    generation: 7,
+                    cursor: afterAbort.nextCursor,
+                    waitMs: 2000,
+                    minBytes: 1
+                }),
+                { code: "RTT_WAIT_LIMIT_EXCEEDED" }
+            );
+            controller.channels.up.push({ index: 1 });
+            controller._buffers.set(1, new RttBuffer({ generation: 7 }));
+            waiters.push(routes["rtt.read"]({ channel: 1, generation: 7, cursor: 0, waitMs: 2000, minBytes: 1 }));
+            // Each channel has its own quota. Stop wakes both channels.
+            controller.state = "stopped";
+            controller._postStatus();
+            const stoppedResults = await Promise.all(waiters);
+            assert.ok(stoppedResults.every((item) => item.stopped === true));
+            assert.strictEqual(controller._dataListeners.size, 0);
+            assert.strictEqual(controller._statusListeners.size, 0);
+        }
+    );
+
+    await scenario("rtt_write returns generation, beforeCursor, and afterCursor for immediate read-back", async () => {
+        const clock = new FakeClock();
+        const controller = new RttController({}, { clock });
+        controller.state = "running";
+        controller.channels = { up: [{ index: 0, downChannel: 0 }], down: [{ index: 0, size: 64 }] };
+        const buf = new RttBuffer({ generation: 11 });
+        buf.append(Buffer.from("boot\n", "utf8"));
+        controller._buffers.set(0, buf);
+        const host = {
+            _rtt: controller,
+            _rttTerminals: {
+                configuredLineEnding: () => "\n",
+                writeAgentInput: async (_ch, bytes) => {
+                    // Simulate firmware immediately echoing a response while write completes.
+                    buf.append(Buffer.from("pong\n", "utf8"));
+                    controller._notifyData(0);
+                    return { bytes: bytes.length };
+                }
+            },
+            _rttInputAuthorization: new RttInputAuthorization({ get: () => undefined, update: async () => {} })
+        };
+        const routes = createAgentRoutes(host);
+        const plan = await routes["rtt.write"]({ text: "ping" });
+        const written = await routes["rtt.write"]({ text: "ping", confirmationId: plan.confirmationId });
+        assert.strictEqual(written.written, true);
+        assert.strictEqual(written.generation, 11);
+        assert.strictEqual(written.beforeCursor, 5);
+        assert.strictEqual(written.afterCursor, 10);
+        const reply = routes["rtt.read"]({
+            channel: 0,
+            generation: written.generation,
+            cursor: written.beforeCursor,
+            waitMs: 1000,
+            minBytes: 4
+        });
+        assert.strictEqual(reply.text, "pong\n");
+    });
+
+    await scenario("rtt_read from='latest' jumps to tail immediately and waits only for new bytes", async () => {
+        const clock = new FakeClock();
+        const controller = new RttController({}, { clock });
+        controller.state = "running";
+        controller.channels = { up: [{ index: 0, downChannel: 0 }], down: [{ index: 0, size: 64 }] };
+        const buf = new RttBuffer({ generation: 15 });
+        buf.append(Buffer.from("old-telemetry-line-1\nold-telemetry-line-2\n", "utf8"));
+        controller._buffers.set(0, buf);
+        const routes = createAgentRoutes({ _rtt: controller });
+
+        // Immediate jump to tail skips all buffered history in O(1).
+        const jumped = routes["rtt.read"]({ channel: 0, from: "latest" });
+        assert.strictEqual(jumped.generation, 15);
+        assert.strictEqual(jumped.cursor, buf.end);
+        assert.strictEqual(jumped.nextCursor, buf.end);
+        assert.strictEqual(jumped.text, "");
+        assert.strictEqual(jumped.more, false);
+
+        // Waiting with from='latest' pins the tail once and returns only bytes arriving afterwards.
+        const waiting = routes["rtt.read"]({ channel: 0, from: "latest", waitMs: 500, minBytes: 5 });
+        buf.append(Buffer.from("OK,ack\n", "utf8"));
+        controller._notifyData(0);
+        const fresh = await waiting;
+        assert.strictEqual(fresh.text, "OK,ack\n");
+        assert.strictEqual(fresh.cursor, jumped.nextCursor);
+        assert.strictEqual(fresh.nextCursor, buf.end);
+
+        // Batch mode with from='latest' isolates unknown channels cleanly.
+        const batch = routes["rtt.read"]({ channels: [{ channel: 0 }, { channel: 99 }], from: "latest" });
+        assert.strictEqual(batch.channels[0].nextCursor, buf.end);
+        assert.strictEqual(batch.channels[0].text, "");
+        assert.strictEqual(batch.channels[1].error.code, "RTT_UNKNOWN_CHANNEL");
+
+        // Combining from='latest' with explicit cursor or generation is rejected.
+        assert.throws(() => routes["rtt.read"]({ channel: 0, from: "latest", cursor: 0 }), { code: "INVALID_PARAMS" });
+        assert.throws(() => routes["rtt.read"]({ channel: 0, from: "latest", generation: 15 }), {
+            code: "INVALID_PARAMS"
+        });
+        assert.throws(() => routes["rtt.read"]({ channel: 0, from: "middle" }), { code: "INVALID_PARAMS" });
+    });
+
+    await scenario(
+        "rtt_read validates cursor/generation pairing, VT 0xFF boundary, non-UTF-8 tails, small maxBytes, fast-fail wait, and write pre-validation",
+        async () => {
+            const clock = new FakeClock();
+            const controller = new RttController({}, { clock });
+            controller.state = "running";
+            controller.channels = {
+                up: [
+                    { index: 0, downChannel: 0, encoding: "utf-8" },
+                    { index: 1, downChannel: 1, encoding: "gbk" }
+                ],
+                down: [{ index: 0, size: 16 }]
+            };
+            const buf0 = new RttBuffer({ generation: 21 });
+            buf0.append(Buffer.from([0x61, 0xff])); // 'a' + SEGGER VT marker 0xFF
+            controller._buffers.set(0, buf0);
+            const buf1 = new RttBuffer({ generation: 21 });
+            // Invalid byte 0xff followed by complete GBK char (0xd6, 0xd0 = '中') and split trailing lead byte 0xd6.
+            buf1.append(Buffer.from([0xff, 0xd6, 0xd0, 0xd6]));
+            controller._buffers.set(1, buf1);
+            const routes = createAgentRoutes({ _rtt: controller });
+
+            // Unpaired cursor / generation and from='start' + cursor are rejected.
+            throwsCode(() => routes["rtt.read"]({ channel: 0, cursor: 0 }), "INVALID_PARAMS");
+            throwsCode(() => routes["rtt.read"]({ channel: 0, generation: 21 }), "INVALID_PARAMS");
+            throwsCode(() => routes["rtt.read"]({ channel: 0, from: "start", cursor: 0 }), "INVALID_PARAMS");
+            throwsCode(() => routes["rtt.read"]({ channel: 0, from: "start", generation: 21 }), "INVALID_PARAMS");
+
+            // 0xFF is NOT a UTF-8 lead byte so it must not be held back indefinitely.
+            const vtRead = routes["rtt.read"]({ channel: 0, maxBytes: 16 });
+            assert.strictEqual(vtRead.nextCursor, 2);
+
+            // Non-UTF-8 encoding holds back trailing split multibyte byte even after an earlier invalid byte.
+            const gbkRead = routes["rtt.read"]({ channel: 1, maxBytes: 16 });
+            assert.strictEqual(gbkRead.nextCursor, 3, "trailing split GBK lead byte must be held for next read");
+            assert.ok(gbkRead.text.includes("中"));
+
+            // Small maxBytes (< 4) caps ASCII output strictly and reports more: true.
+            buf0.append(Buffer.from("abcdef", "utf8"));
+            const tiny = routes["rtt.read"]({ channel: 0, generation: 21, cursor: 2, maxBytes: 2 });
+            assert.strictEqual(tiny.text, "ab");
+            assert.strictEqual(tiny.more, true);
+            assert.strictEqual(tiny.nextCursor, 4);
+
+            // Batch wait fails fast (0 ms) when every requested channel already errored.
+            const startNow = clock.now();
+            const failedBatch = await routes["rtt.read"]({
+                channels: [{ channel: 99 }],
+                waitMs: 5000
+            });
+            assert.strictEqual(clock.now(), startNow, "all-error batch must not wait for waitMs");
+            assert.strictEqual(failedBatch.channels[0].error.code, "RTT_UNKNOWN_CHANNEL");
+
+            // rtt_write rejects malformed base64, missing down buffer, and oversize payload BEFORE issuing confirmationId.
+            const wf = writeFixture();
+            wf.host._rtt.status = () => ({
+                state: "running",
+                block: { address: 0x20000000 },
+                channels: { up: [{ index: 0 }, { index: 1 }], down: [{ index: 0, size: 16 }] },
+                buffers: []
+            });
+            await rejectsCode(wf.routes["rtt.write"]({ channel: 0, dataBase64: "abc" }), "INVALID_PARAMS");
+            await rejectsCode(wf.routes["rtt.write"]({ channel: 1, text: "hi" }), "RTT_INPUT_UNAVAILABLE");
+            await rejectsCode(
+                wf.routes["rtt.write"]({ channel: 0, text: "0123456789abcdef" }), // 16 bytes + "\n" > 15 usable bytes
+                "RTT_WRITE_TOO_LARGE"
+            );
         }
     );
 

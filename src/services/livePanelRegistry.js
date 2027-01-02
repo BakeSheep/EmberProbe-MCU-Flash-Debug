@@ -81,7 +81,8 @@ class LivePanelRegistry {
         return { panelId, watchKey, initialized: this._persist(usedIds, copyFrom, watchKey) };
     }
     release(panelId) {
-        // The number is reusable immediately. Its last storage key lets a new tab reopen that slot.
+        // The number is reusable immediately; drop its explicit binding so closed tabs do not accumulate.
+        this.bindings.delete(panelId);
         const ids = new Set([...this._tabIds(), ...this.entries.keys()]);
         ids.delete(panelId);
         return this._persist(ids);

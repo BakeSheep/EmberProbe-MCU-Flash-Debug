@@ -20,7 +20,10 @@ function utf8Boundary(bytes, end) {
     }
     if (lead < 0) return end;
     const byte = bytes[lead];
-    const width = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+    // Only valid UTF-8 lead bytes (0xC2..0xF4) start multi-byte sequences; 0xC0..0xC1 and 0xF5..0xFF
+    // (including SEGGER virtual terminal marker 0xFF) are never valid lead bytes and must not be held back.
+    const width =
+        byte >= 0xf0 && byte <= 0xf4 ? 4 : byte >= 0xe0 && byte <= 0xef ? 3 : byte >= 0xc2 && byte <= 0xdf ? 2 : 1;
     return width > continuation + 1 ? lead : end;
 }
 
@@ -60,11 +63,22 @@ class RttBuffer {
         return this.end;
     }
 
-    // { generation, cursor } from a previous read, or nothing to start at the oldest retained byte. Returns
-    // { generation, cursor (where data starts), nextCursor, data: Buffer, droppedBytes, reset, more }.
-    /** @param {{ generation?: number, cursor?: number, maxBytes?: number, encoding?: string }} [request] */
-    read({ generation, cursor, maxBytes, encoding = "utf8" } = {}) {
+    // { generation, cursor } from a previous read, from="latest" to jump to the current tail, or nothing to
+    // start at the oldest retained byte. Returns { generation, cursor, nextCursor, data, droppedBytes, reset, more }.
+    /** @param {{ generation?: number, cursor?: number, from?: "start" | "latest", maxBytes?: number, encoding?: string }} [request] */
+    read({ generation, cursor, from: startMode, maxBytes, encoding = "utf8" } = {}) {
         const limit = clampBytes(maxBytes, DEFAULT_READ_BYTES, MAX_READ_BYTES);
+        if (startMode === "latest") {
+            return {
+                generation: this.generation,
+                cursor: this.end,
+                nextCursor: this.end,
+                data: Buffer.alloc(0),
+                droppedBytes: 0,
+                reset: false,
+                more: false
+            };
+        }
         const valid =
             generation === this.generation && Number.isSafeInteger(cursor) && cursor >= 0 && cursor <= this.end;
         const requested = valid ? cursor : this.start;

@@ -197,10 +197,16 @@ async function removeWithRetries(target) {
         let child;
         const spawn = (mode) => (command, args, opts) => {
             assert.strictEqual(command, executable, "Linux invokes the native launcher, not java -jar");
-            assert.strictEqual(args[0], mode);
-            assert.strictEqual(args.length, 2);
+            if (mode === "-q") {
+                assert.deepStrictEqual(args.slice(0, 2), ["-w", "-q"]);
+                assert.strictEqual(args.length, 3);
+                script = args[2];
+            } else {
+                assert.strictEqual(args[0], mode);
+                assert.strictEqual(args.length, 2);
+                script = args[1];
+            }
             assertFields(opts, { shell: false, cwd: directory });
-            script = args[1];
             child = new EventEmitter();
             child.stdout = new EventEmitter();
             child.stderr = new EventEmitter();

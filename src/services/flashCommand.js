@@ -41,20 +41,34 @@ function checkDownloadBusy(host, notify, warn) {
 function buildSelection(host, vscode) {
     const state = host._context.workspaceState;
     const config = frontendConfiguration(vscode);
-    const fallback = host._backendRouter ? null : host._samplingConfiguration;
+    const router = host._backendRouter;
+    const fallback = router ? null : host._samplingConfiguration;
+    const active = router?.activeBackend?.();
+    const settingKeys = router?.registry?.allSettingKeys?.() || [];
+    const registeredSettings = settingKeys.length
+        ? settingKeys.map((key) => [key, config.get(key, "")])
+        : [
+              ["probeRsChip", config.get("probeRsChip", "")],
+              ["probeRsTargetDescription", config.get("probeRsTargetDescription", "")]
+          ];
+    const backendSelection = router?.registry?.list
+        ? router.registry
+              .list()
+              .filter((backend) => typeof backend.selectionFingerprint === "function")
+              .map((backend) => [backend.id, backend.selectionFingerprint()])
+        : state.get(CACHE_KEYS.nearDapSelection);
     return JSON.stringify([
         state.get(CACHE_KEYS.elfPath),
         makeBuildSettings(vscode, cleanWindowsPath(state.get(CACHE_KEYS.elfPath) || "")),
         state.get(CACHE_KEYS.mcuCore),
         state.get(CACHE_KEYS.debugger),
-        state.get(CACHE_KEYS.nearDapSelection),
+        backendSelection,
         state.get(ACTIVE_PROFILE_KEY),
         host._probeConnectionService?.getSuccessfulConnection?.(),
         config.get("probeSerial", ""),
-        config.get("probeRsChip", ""),
-        config.get("probeRsTargetDescription", ""),
-        fallback?.currentGeneration?.(),
-        fallback?.status?.()?.backend
+        registeredSettings,
+        router ? router.currentGeneration?.() : fallback?.currentGeneration?.(),
+        active?.id || fallback?.status?.()?.backend
     ]);
 }
 

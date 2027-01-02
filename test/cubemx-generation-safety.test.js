@@ -172,6 +172,7 @@ const parseLog = (stdout, stderr = "") => {
     await scenario("Stream classified CubeMX logs and close failed spawn log handles", async () => {
         const { EventEmitter } = require("events");
         const { runCubeMx } = require("../src/services/cubemxRunner");
+        const { assertFreshOutput } = require("../src/services/cubemxProject");
         {
             const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cubemx-log-stream-"));
             try {
@@ -190,6 +191,75 @@ const parseLog = (stdout, stderr = "") => {
                     Buffer.from("Firmware package STM32Cube_FW_F4_V1.28.0 not installed, please download\n")
                 );
                 assert(monitor2.finish().failureLine.includes("not installed"));
+
+                // Wrapped missing-firmware dialog must still block generation even when CubeMX prints OK
+                const monitorWrappedMissing = createLogMonitor();
+                monitorWrappedMissing.stdout(
+                    Buffer.from(
+                        [
+                            "project generate",
+                            "2027-01-01 23:27:18,856 [INFO] MxPopupWrapper:64 - Popup dialog Project Manager Settings: The Firmware Package (STM32Cube FW_F7 V1.17.4) or one of its dependencies required by the Project is not available in your STM32CubeMX Repository.",
+                            "OK"
+                        ].join("\n") + "\n"
+                    )
+                );
+                assert(monitorWrappedMissing.finish().failureLine.includes("not available"));
+
+                // Wrapped warning/recommendation popups, ImportTextPane optional messages, and ProjectBuilder
+                // IP-not-ready records are captured as priority warnings without blocking generation,
+                // keep multi-line popup bodies, and stay ahead of 50+ startup PackLoader warnings.
+                const monitorWrappedWarn = createLogMonitor();
+                const noise = Array.from({ length: 55 }, (_, i) => `[WARN] PackLoader:240 - Cannot read pack ${i}`);
+                monitorWrappedWarn.stdout(
+                    Buffer.from(
+                        [
+                            ...noise,
+                            "2027-01-01 23:25:20,100 [INFO] ImportTextPane:234 - (OptionalMessage_ERROR) IP (I2C2) : Invalid parameter (I2C_Speed)",
+                            "2027-01-01 23:25:20,101 [INFO] ImportTextPane:234 - (OptionalMessage_WARN) Unknown mode (GPIO_Output) for pin (PE5)",
+                            "project generate",
+                            "2027-01-01 23:25:23,320 [INFO] ProjectBuilder:2453 - IP not ready for code generation: I2C2",
+                            "2027-01-01 23:25:23,330 [INFO] MxPopupWrapper:72 - Popup dialog Warning: Code Generation: WARNINGS:",
+                            "\r  - Main Config: These peripherals still have some not configured or wrong parameter values:",
+                            "\r[I2C2]",
+                            "\r    Do you still want to generate code ? has been wrapped, default Answer was returned",
+                            "OK"
+                        ].join("\n") + "\n"
+                    )
+                );
+                const resWrappedWarn = monitorWrappedWarn.finish();
+                assert.strictEqual(resWrappedWarn.failureLine, "");
+                assert.strictEqual(resWrappedWarn.confirmed, true);
+                assert.strictEqual(resWrappedWarn.warnings.length, 50);
+                assert(resWrappedWarn.warnings[0].includes("Invalid parameter (I2C_Speed)"));
+                assert(resWrappedWarn.warnings[1].includes("Unknown mode (GPIO_Output)"));
+                assert(resWrappedWarn.warnings[2].includes("IP not ready for code generation: I2C2"));
+                assert(resWrappedWarn.warnings[3].includes("Warning: Code Generation"));
+                assert(resWrappedWarn.warnings[3].includes("[I2C2]"));
+
+                // assertFreshOutput surfaces IP-not-ready clues and marks cleaned stage directory
+                const staleOut = path.join(tmp, "stale-out");
+                await fs.mkdir(path.join(staleOut, "Src"), { recursive: true });
+                const staleMain = path.join(staleOut, "Src", "main.c");
+                await fs.writeFile(staleMain, "int main(void){}\n");
+                await fs.utimes(staleMain, 1, 1);
+                await assert.rejects(
+                    assertFreshOutput(staleOut, [path.join("Src", "main.c")], [], {
+                        log: [
+                            "2027-01-01 23:08:30,374 [INFO] ProjectBuilder:2436 - IP not ready for code generation: Clock",
+                            "2027-01-01 23:08:30,375 [INFO] ProjectBuilder:2453 - IP not ready for code generation: RCC"
+                        ].join("\n"),
+                        warningSummary: "Popup dialog Warning: Code Generation"
+                    }),
+                    (err) => {
+                        assert.strictEqual(err.code, "CUBEMX_OUTPUT_MISSING");
+                        assert.match(err.message, /Clock, RCC/);
+                        assert.deepStrictEqual(err.details.notReadyIps, ["Clock", "RCC"]);
+                        assert.strictEqual(err.details.stageCleaned, true);
+                        assert.ok(err.details.diagnosticTail.includes("IP not ready for code generation: Clock"));
+                        assert.strictEqual(err.details.warningSummary, "Popup dialog Warning: Code Generation");
+                        return true;
+                    }
+                );
 
                 // ERROR followed later by OK: failureLine is still set
                 const monitor3 = createLogMonitor();
@@ -331,6 +401,79 @@ const parseLog = (stdout, stderr = "") => {
             ),
             ["0"]
         );
+    });
+
+    await scenario("Prioritize candidate-only warnings ahead of baseline-repeated warnings", async () => {
+        const { CubeMxService } = require("../src/services/cubemxService");
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), "cubemx-warn-diff-"));
+        try {
+            const proj = path.join(root, "demo");
+            await fs.mkdir(path.join(proj, "Core", "Src"), { recursive: true });
+            const ioc = path.join(proj, "demo.ioc");
+            const baseIoc = [
+                "Mcu.Name=STM32F407VGTx",
+                "MxCube.Version=6.18.1",
+                "ProjectManager.ProjectName=demo",
+                "ProjectManager.TargetToolchain=CMake",
+                "ProjectManager.KeepUserCode=true",
+                "ProjectManager.UnderRoot=true",
+                "ProjectManager.MainLocation=Core/Src",
+                "USART1.BaudRate=115200",
+                ""
+            ].join("\n");
+            await fs.writeFile(ioc, baseIoc);
+            const mainC = "/* USER CODE BEGIN 0 */\n/* USER CODE END 0 */\nint main(void) { return 0; }\n";
+            await fs.writeFile(path.join(proj, "Core", "Src", "main.c"), mainC);
+
+            const service = new CubeMxService({
+                platform: "win32",
+                storage: { get: () => undefined, update: async () => {} },
+                storageDir: path.join(root, "storage"),
+                stagingDir: path.join(root, "staging"),
+                fullAccess: () => true,
+                installation: async () => ({
+                    executable: path.join(root, "STM32CubeMX.exe"),
+                    java: "java.exe",
+                    platform: "win32",
+                    version: "6.18.1"
+                }),
+                config: () => ({ cubemxPath: path.join(root, "STM32CubeMX.exe"), iocPath: ioc }),
+                roots: () => [root],
+                run: async (_tool, dir, _name, opts) => {
+                    const outMain = path.join(dir, "Core", "Src", "main.c");
+                    await fs.writeFile(outMain, mainC);
+                    if (opts.stage === "baseline") {
+                        return {
+                            log: "project generate\nOK\n",
+                            logPath: opts.logPath,
+                            generatedFiles: [outMain],
+                            warnings: [
+                                "2027-01-02 00:00:01,000 [INFO] ImportTextPane:234 - (OptionalMessage_ERROR) IP (RCC) : Invalid parameter (FamilyName)",
+                                "2027-01-02 00:00:01,001 [WARN] ApiDb:259 - Baseline-only noise"
+                            ]
+                        };
+                    }
+                    return {
+                        log: "project generate\nOK\n",
+                        logPath: opts.logPath,
+                        generatedFiles: [outMain],
+                        warnings: [
+                            "2027-01-02 00:00:09,000 [INFO] ImportTextPane:234 - (OptionalMessage_ERROR) IP (RCC) : Invalid parameter (FamilyName)",
+                            "2027-01-02 00:00:09,001 [INFO] ImportTextPane:234 - (OptionalMessage_ERROR) IP (I2C2) : Invalid parameter (I2C_Speed)"
+                        ]
+                    };
+                }
+            });
+
+            const prep = await service.prepare({ changes: { "USART1.BaudRate": "9600" } });
+            const gen = await service.execute({ candidateHash: prep.candidateHash });
+            assert.strictEqual(gen.warnings.length, 2);
+            assert.ok(gen.warnings[0].includes("Invalid parameter (I2C_Speed)"));
+            assert.ok(gen.warnings[1].includes("Invalid parameter (FamilyName)"));
+            assert.ok(!gen.warnings.some((w) => w.includes("Baseline-only noise")));
+        } finally {
+            await fs.rm(root, { recursive: true, force: true });
+        }
     });
 })().catch((error) => {
     console.error(error);

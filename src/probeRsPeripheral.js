@@ -28,7 +28,8 @@ async function peripheralTransaction(session, request, timeoutMs) {
             "probe-rs supports little-endian registers in the Cortex-M peripheral address range",
             "backend.nativePeripheralRange"
         );
-    const epoch = session.targetEpoch;
+    const epoch = request?.expectedTargetEpoch ?? session.targetEpoch;
+    session.assertReadCurrent(epoch);
     const deadline = session.clock.now() + Math.min(5000, Math.max(1, Number(timeoutMs) || 5000));
     const schema = reads.map(({ address, size }) => ({ address, count: size }));
     const run = (method, params) => {

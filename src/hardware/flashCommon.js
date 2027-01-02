@@ -53,8 +53,19 @@ function flashRequest(result) {
     };
 }
 
+function isSafeNonScriptIdentifier(value) {
+    return typeof value === "string" && value.trim().length > 0 && !/[\x00-\x1f\x7f\r\n;`$]/.test(value);
+}
+
 function safeFlashPlan(result) {
-    return result.backend === "probe-rs" || (isSafeCfgPath(result.target) && isSafeCfgPath(result.probe));
+    if (!result || typeof result !== "object") return false;
+    if (result.usesOpenOcdScripts === false) {
+        return (
+            isSafeNonScriptIdentifier(result.target) &&
+            (!result.probe || isSafeNonScriptIdentifier(String(result.probe)))
+        );
+    }
+    return isSafeCfgPath(result.target) && isSafeCfgPath(result.probe);
 }
 
 async function nativePreflight(root, config, options) {
@@ -99,7 +110,7 @@ async function nativePreflight(root, config, options) {
     let inspected;
     const file = options.elf || config.elf;
     try {
-        if (!file) throw new Error("Select an ELF in EmberProbe or pass --elf.");
+        if (!file) throw new Error("Select an ELF in EmberProbe or pass elf.");
         inspected = await inspectElf(path.resolve(root, file));
     } catch (error) {
         diagnostics.push(diagnosticForError(error, { operation: "elf.read" }));
@@ -108,6 +119,7 @@ async function nativePreflight(root, config, options) {
     return {
         workspace: root,
         backend: "probe-rs",
+        usesOpenOcdScripts: false,
         target,
         probe,
         elf: inspected?.path,
@@ -271,27 +283,27 @@ function probeOpenOcdCompatibility(executable, timeoutMs = 5000, spawnProcess = 
     });
 }
 
-async function preflight(options, deps = {}) {
+async function openOcdPreflight(root, config, diagnostic, options, deps = {}) {
     const bridgeCall = deps.call || call;
-    const root = fs.realpathSync(path.resolve(options.workspace));
-    const { config, diagnostic } = await getEmberProbeConfig(root, bridgeCall);
-    if (config?.backend === "probe-rs") return nativePreflight(root, config, options);
+    const checkCompatibilityFn = deps.checkOpenOcd || probeOpenOcdCompatibility;
+    const probeInventoryFn = deps.listProbes || null;
     // diagnostics keeps the original config.get failure (code and details) even when degrading; sources records where
     // each field came from, so agents can tell explicit arguments, EmberProbe configuration and detection apart.
     const diagnostics = diagnostic ? [diagnostic] : [];
     const sources = { elf: "none", target: "none", probe: "none", openocd: "none" };
     const notes = [];
     let transport = normalizeTransport(options.transport ?? config?.transport ?? "auto");
-    let probeSerial = normalizeProbeSerial(options["probe-serial"] ?? config?.probeSerial ?? "");
-    const adapterSpeedKhz = normalizeAdapterSpeed(options["adapter-speed-khz"] ?? config?.adapterSpeedKhz ?? 0);
+    let probeSerial = normalizeProbeSerial(options["probe-serial"] ?? options.probeSerial ?? config?.probeSerial ?? "");
+    const rawSpeed = options["adapter-speed-khz"] ?? options.adapterSpeedKhz;
+    const adapterSpeedKhz = normalizeAdapterSpeed(rawSpeed ?? config?.adapterSpeedKhz ?? 0);
     sources.probeSerial =
-        options["probe-serial"] !== undefined ? "explicit" : config?.probeSerial !== undefined ? "config" : "default";
-    sources.adapterSpeedKhz =
-        options["adapter-speed-khz"] !== undefined
+        (options["probe-serial"] ?? options.probeSerial) !== undefined
             ? "explicit"
-            : config?.adapterSpeedKhz !== undefined
+            : config?.probeSerial !== undefined
               ? "config"
               : "default";
+    sources.adapterSpeedKhz =
+        rawSpeed !== undefined ? "explicit" : config?.adapterSpeedKhz !== undefined ? "config" : "default";
     sources.transport =
         options.transport !== undefined ? "explicit" : config?.transport !== undefined ? "config" : "default";
     let candidates = [];
@@ -326,7 +338,7 @@ async function preflight(options, deps = {}) {
         let error;
         if (!openocd) {
             const configuredPath = String(config.openocdPath || "").trim();
-            if (configuredPath && configuredPath !== "openocd") {
+            if (configuredPath && !/^openocd$/.test(configuredPath)) {
                 try {
                     openocd = resolveExecutablePath(configuredPath);
                 } catch (e) {
@@ -367,9 +379,6 @@ async function preflight(options, deps = {}) {
         sources.openocd = "default";
     }
     if (!openocd && diagnostic) notes.push(diagnostic.error.message);
-    // Configuration values are workspace-relative by convention; canonicalize the
-    // selected ELF before hashing/authorizing so the same bytes are flashed that the
-    // user saw in preflight, regardless of the MCP process' current directory.
     if (elf && !path.isAbsolute(elf)) elf = path.resolve(root, elf);
     const inferred = !target || !elf ? inferTargetDetails(root) : null;
     if (!target) {
@@ -391,7 +400,7 @@ async function preflight(options, deps = {}) {
         sources.probe = probe ? "auto" : "none";
         notes.push(...detected.notes);
     }
-    const openocdCheck = openocd ? await probeOpenOcdCompatibility(openocd) : { compatible: false, version: "" };
+    const openocdCheck = openocd ? await checkCompatibilityFn(openocd) : { compatible: false, version: "" };
     if (openocd && !openocdCheck.compatible) {
         const detected = openocdCheck.version ? ` ${openocdCheck.version}` : " with an unknown version";
         const action =
@@ -434,11 +443,11 @@ async function preflight(options, deps = {}) {
                     cmsisDapQuirk: config?.cmsisDapQuirk,
                     dapPowerDownOnExit: config?.dapPowerDownOnExit,
                     openocdFlashPreset: config?.openocdFlashPreset,
-                    // Bridge snapshots carry the v3 workspace selection; older ones only the v1/v2 record.
                     successfulConnection: config?.selectedProbe || config?.successfulConnection
                 },
                 {
                     listProbes: async (inventoryOptions) => {
+                        if (probeInventoryFn) return probeInventoryFn(inventoryOptions);
                         if (config) {
                             try {
                                 return await bridgeCall(root, "probe.list", inventoryOptions);
@@ -463,6 +472,7 @@ async function preflight(options, deps = {}) {
         }
     }
     return {
+        usesOpenOcdScripts: true,
         transport,
         probeSerial,
         adapterSpeedKhz,
@@ -485,6 +495,63 @@ async function preflight(options, deps = {}) {
     };
 }
 
+async function preflight(options, deps = {}) {
+    const bridgeCall = deps.call || call;
+    const root = fs.realpathSync(path.resolve(options.workspace));
+    let config = null;
+    let diagnostic = null;
+    try {
+        config = await bridgeCall(root, "config.get", {});
+    } catch (error) {
+        diagnostic = diagnosticForError(error, { operation: "config.get" });
+    }
+    if (config?.supportsFlashPlan === true) {
+        const planParams = {
+            workspace: root,
+            ...(options.program !== undefined ? { program: options.program } : {}),
+            ...(options.elf !== undefined ? { elf: options.elf } : {}),
+            ...(options.target !== undefined ? { target: options.target } : {}),
+            ...(options.probe !== undefined ? { probe: options.probe } : {}),
+            ...(options.openocd !== undefined ? { openocd: options.openocd } : {}),
+            ...(options.transport !== undefined ? { transport: options.transport } : {}),
+            ...((options["probe-serial"] ?? options.probeSerial) !== undefined
+                ? { probeSerial: options["probe-serial"] ?? options.probeSerial }
+                : {}),
+            ...((options["adapter-speed-khz"] ?? options.adapterSpeedKhz) !== undefined
+                ? { adapterSpeedKhz: options["adapter-speed-khz"] ?? options.adapterSpeedKhz }
+                : {})
+        };
+        return bridgeCall(root, "flash.plan", planParams);
+    }
+    if (config && !config.resolvedOpenOcdPath && !config.flashUnavailable) {
+        ({ config, diagnostic } = await getEmberProbeConfig(root, bridgeCall));
+    }
+    if (config?.backend === "probe-rs") return nativePreflight(root, config, options);
+    if (
+        config &&
+        (config.backendStatus?.usesOpenOcdEnvironment === false ||
+            config.backendStatus?.hideDebuggerRow === true ||
+            config.flashUnavailable)
+    ) {
+        const unavailable = config.flashUnavailable || {
+            code: "BACKEND_UNSUPPORTED",
+            message: `Flash preflight for backend ${config.backend || "unknown"} requires Bridge flash.plan support`
+        };
+        return {
+            workspace: root,
+            backend: config.backend || "",
+            ready: false,
+            notes: [unavailable.message],
+            diagnostics: [
+                diagnosticForError(Object.assign(new Error(unavailable.message), unavailable), {
+                    operation: "flash.plan"
+                })
+            ]
+        };
+    }
+    return openOcdPreflight(root, config, diagnostic, options, { call: bridgeCall });
+}
+
 module.exports = {
     getEmberProbeConfig,
     probeSerialOverride,
@@ -501,6 +568,8 @@ module.exports = {
     checkOpenOcdVersion,
     probeOpenOcdCompatibility,
     resolveOpenOcdLaunch,
+    nativePreflight,
+    openOcdPreflight,
     preflight,
     MIN_OPENOCD_VERSION
 };

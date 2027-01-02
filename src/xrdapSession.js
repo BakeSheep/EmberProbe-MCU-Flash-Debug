@@ -6,7 +6,7 @@ const { alignedReadChunks, compileXrDapPlan, isXrDapMemoryAp, MAX_XRDAP_ITEMS } 
 const { decodeSubscriptionValues, hasMissingTick } = require("./xrdapFrames");
 const { MAX_COMPOSITE_BYTES } = require("./dwarf/layoutLimits");
 const { MAX_DEBUG_CYCLE_MS } = require("./liveWatchReadPlan");
-const { RuntimeObjectReader } = require("./services/runtimeObjectReader");
+const { runtimeDiagnostic, RuntimeObjectReader } = require("./services/runtimeObjectReader");
 const { SIDEBAR_INTERVAL_MS } = require("./services/multiRatePlan");
 const { validatePeripheralRequest } = require("./memoryWrite");
 const { sameTarget, targetMismatchError } = require("./chip/targetIdentity");
@@ -506,7 +506,7 @@ class XrDapSamplingSession {
                     bytes: null,
                     graph,
                     sidebar,
-                    diagnostic: { code: error.code, message: error.message }
+                    diagnostic: runtimeDiagnostic(error)
                 });
             }
         }

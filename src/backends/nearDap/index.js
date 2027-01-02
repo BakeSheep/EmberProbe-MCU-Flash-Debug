@@ -15,14 +15,9 @@ const { SYSTEM_CLOCK } = require("../../samplingClock");
 const { clampSamplingIntervalMs } = require("../../samplingFrequency");
 const { normalizeAdapterSpeed } = require("../../hardware/probeConnection");
 const { CACHE_KEYS } = require("../../cacheKeys");
-const { readExplicitSetting } = require("../../services/hardwareBackend");
 const { detectWorkspace } = require("../../autoDetect");
 const openocdScripts = require("../../openocdScripts");
-const {
-    isSerialTransportAvailable,
-    normalizeSerialPortName,
-    validateSerialPort
-} = require("../../hardware/serialTransport");
+const { isSerialTransportAvailable, normalizeSerialPortName } = require("../../hardware/serialTransport");
 const {
     canonicalPortKey,
     createPassiveWifiAnnounceListener,
@@ -49,7 +44,6 @@ const {
     DEFAULT_HIGH_BAUD,
     DEFAULT_SLE_INTERVAL,
     DEFAULT_WIFI_PORT,
-    STREAM_MAX_RATE_HZ,
     classifyRssiLevel,
     normalizeNearDapPeer,
     parseNearDapWifiHost
@@ -59,20 +53,8 @@ const { buildPassiveCards } = require("./cards");
 const { NearDapActions } = require("./actions");
 const { createFlashKeepAlive, createDirectKeepAlive, createSamplingKeepAlive } = require("./flashKeepAlive");
 
-const NEAR_DAP_SETTING_KEYS = Object.freeze([
-    "nearDap.port",
-    "nearDap.mode",
-    "nearDap.peer",
-    "nearDap.peerSave",
-    "nearDap.wifiHost",
-    "nearDap.baudrate",
-    "nearDap.sleInterval",
-    "nearDap.flashKeepAliveMs",
-    "nearDap.unlimitedFrequencyHz",
-    "nearDap.memoryAp"
-]);
-
-const ALLOWED_BAUDRATES = new Set([115200, 460800, 921600, 1500000, 2000000]);
+const NEAR_DAP_SETTING_KEYS = Object.freeze([]);
+const DEFAULT_FLASH_KEEP_ALIVE_MS = 30000;
 
 const SUPPORTED_NEAR_DAP_FEATURES = new Set([
     "sampling",
@@ -97,23 +79,14 @@ function isAutoPort(port) {
     return String(port || "").toLowerCase() === "auto";
 }
 
-function readNearDapSetting(cfg, saved, key, field, fallback) {
-    const explicit = readExplicitSetting(cfg, key);
-    if (explicit !== undefined) return explicit;
-    if (saved && Object.prototype.hasOwnProperty.call(saved, field) && saved[field] !== undefined) {
-        return saved[field];
-    }
-    return cfg?.get?.(key, fallback) ?? fallback;
-}
-
 function readNearDapSettings(cfg, workspaceState = null) {
     const saved = workspaceState?.get?.(CACHE_KEYS.nearDapSelection) || null;
-    const port = normalizeSerialPortName(readNearDapSetting(cfg, saved, "nearDap.port", "port", ""));
-    const rawMode = String(readNearDapSetting(cfg, saved, "nearDap.mode", "mode", "sle") || "sle")
+    const port = normalizeSerialPortName(saved?.port || "");
+    const rawMode = String(saved?.mode || "sle")
         .trim()
         .toLowerCase();
     const mode = rawMode === "wired" ? "wired" : rawMode === "wifi" ? "wifi" : "sle";
-    const rawPeer = String(readNearDapSetting(cfg, saved, "nearDap.peer", "peer", "") || "").trim();
+    const rawPeer = String(saved?.peer || "").trim();
     let peer = "";
     let peerError = null;
     if (rawPeer) {
@@ -123,8 +96,8 @@ function readNearDapSettings(cfg, workspaceState = null) {
             peerError = error;
         }
     }
-    const peerSave = readNearDapSetting(cfg, saved, "nearDap.peerSave", "peerSave", false) === true;
-    const rawWifiHost = String(readNearDapSetting(cfg, saved, "nearDap.wifiHost", "wifiHost", "") || "").trim();
+    const peerSave = saved?.peerSave === true;
+    const rawWifiHost = String(saved?.wifiHost || "").trim();
     let wifiTarget = null;
     let wifiHostError = null;
     if (rawWifiHost) {
@@ -134,22 +107,10 @@ function readNearDapSettings(cfg, workspaceState = null) {
             wifiHostError = error;
         }
     }
-    const baudrate = Number(cfg?.get?.("nearDap.baudrate", DEFAULT_HIGH_BAUD)) || DEFAULT_HIGH_BAUD;
-    const keepAlive = cfg?.get?.("nearDap.flashKeepAliveMs", 30000) ?? 30000;
-    const rawIntv = Number(cfg?.get?.("nearDap.sleInterval", DEFAULT_SLE_INTERVAL));
-    const sleInterval = Number.isInteger(rawIntv) && rawIntv >= 2 && rawIntv <= 0x0c80 ? rawIntv : DEFAULT_SLE_INTERVAL;
-    const unlimitedFrequencyHz = Math.max(
-        1,
-        Math.min(
-            STREAM_MAX_RATE_HZ,
-            Math.round(
-                Number(cfg?.get?.("nearDap.unlimitedFrequencyHz", DEFAULT_UNLIMITED_FREQUENCY_HZ)) ||
-                    DEFAULT_UNLIMITED_FREQUENCY_HZ
-            )
-        )
-    );
-    const rawAp = Number(cfg?.get?.("nearDap.memoryAp", 0));
-    const memoryAp = Number.isInteger(rawAp) && rawAp >= 0 && rawAp <= 255 ? rawAp : 0;
+    const baudrate = DEFAULT_HIGH_BAUD;
+    const sleInterval = DEFAULT_SLE_INTERVAL;
+    const unlimitedFrequencyHz = DEFAULT_UNLIMITED_FREQUENCY_HZ;
+    const memoryAp = 0;
 
     let clockKhz = 8000;
     try {
@@ -184,74 +145,13 @@ function readNearDapSettings(cfg, workspaceState = null) {
         wifiAddress: wifiTarget?.address || "",
         wifiHostError,
         baudrate,
-        flashKeepAliveMs: Number.isInteger(keepAlive) && keepAlive >= 0 && keepAlive <= 120000 ? keepAlive : 0,
+        flashKeepAliveMs: DEFAULT_FLASH_KEEP_ALIVE_MS,
         sleInterval,
         unlimitedFrequencyHz,
         memoryAp,
         clockKhz,
         clockHz: clockKhz * 1000
     };
-}
-
-function normalizeNearDapSetting(key, value) {
-    if (typeof value !== "string") return value;
-    if (key === "nearDap.mode") return value.trim().toLowerCase();
-    if (key === "nearDap.port" || key === "nearDap.peer" || key === "nearDap.wifiHost") return value.trim();
-    return value;
-}
-
-function validateNearDapSettings(settings = {}) {
-    if (settings["nearDap.mode"] !== undefined) {
-        const mode = String(settings["nearDap.mode"] || "").trim();
-        if (!["sle", "wired", "wifi"].includes(mode)) {
-            throw Object.assign(new Error("Invalid nearDap.mode; use sle, wired, or wifi"), {
-                code: "INVALID_CONFIG_VALUE"
-            });
-        }
-    }
-    if (settings["nearDap.port"] !== undefined) {
-        validateSerialPort(settings["nearDap.port"], "Near-DAP serial");
-    }
-    if (settings["nearDap.peer"] !== undefined && String(settings["nearDap.peer"]).trim()) {
-        normalizeNearDapPeer(settings["nearDap.peer"]);
-    }
-    if (settings["nearDap.wifiHost"] !== undefined && String(settings["nearDap.wifiHost"]).trim()) {
-        parseNearDapWifiHost(settings["nearDap.wifiHost"]);
-    }
-    if (settings["nearDap.baudrate"] !== undefined && !ALLOWED_BAUDRATES.has(Number(settings["nearDap.baudrate"]))) {
-        throw Object.assign(new Error("Unsupported nearDap.baudrate value"), { code: "INVALID_CONFIG_VALUE" });
-    }
-    const keepAlive = settings["nearDap.flashKeepAliveMs"];
-    if (keepAlive !== undefined && (!Number.isInteger(keepAlive) || keepAlive < 0 || keepAlive > 120000)) {
-        throw Object.assign(new Error("nearDap.flashKeepAliveMs must be an integer between 0 and 120000"), {
-            code: "INVALID_CONFIG_VALUE"
-        });
-    }
-    if (settings["nearDap.sleInterval"] !== undefined) {
-        const n = Number(settings["nearDap.sleInterval"]);
-        if (!Number.isInteger(n) || n < 2 || n > 0x0c80) {
-            throw Object.assign(new Error("nearDap.sleInterval must be an integer between 2 and 3200"), {
-                code: "INVALID_CONFIG_VALUE"
-            });
-        }
-    }
-    if (settings["nearDap.unlimitedFrequencyHz"] !== undefined) {
-        const n = Number(settings["nearDap.unlimitedFrequencyHz"]);
-        if (!Number.isInteger(n) || n < 1 || n > STREAM_MAX_RATE_HZ) {
-            throw Object.assign(
-                new Error(`nearDap.unlimitedFrequencyHz must be an integer between 1 and ${STREAM_MAX_RATE_HZ}`),
-                { code: "INVALID_CONFIG_VALUE" }
-            );
-        }
-    }
-    if (settings["nearDap.memoryAp"] !== undefined) {
-        const n = Number(settings["nearDap.memoryAp"]);
-        if (!Number.isInteger(n) || n < 0 || n > 255) {
-            throw Object.assign(new Error("nearDap.memoryAp must be an integer between 0 and 255"), {
-                code: "INVALID_CONFIG_VALUE"
-            });
-        }
-    }
 }
 
 function buildNearDapConnectionOptions(
@@ -530,6 +430,8 @@ function createNearDapDiscoveryFacet({
     scanActiveBoards,
     discoverWifiProbes,
     probeNewAttachments,
+    withDiscoveryLease,
+    ensurePassiveListener,
     registry,
     replaceWifi,
     actions,
@@ -551,30 +453,37 @@ function createNearDapDiscoveryFacet({
         prepareConnection,
         async detectConnectedHardware(context = {}) {
             if (host._sampling?.session?.options?.backendId === "near-dap") return true;
-            if (host._probeCoordinator?.anyActive?.()) {
-                return registry.resolve(currentSettings()).length > 0;
-            }
-            const s = currentSettings();
-            const timeoutMs =
-                Number.isFinite(context.timeoutMs) && context.timeoutMs > 0 ? Number(context.timeoutMs) : 450;
-            const serialTask = scanActiveBoards({ force: false, includeWifi: false, probeGeneric: false })
-                .then((boards) => Array.isArray(boards) && boards.length > 0)
-                .catch(() => false);
-            const generation = cache.scanGeneration;
-            const wifiTask = discoverWifiProbes({
-                timeoutMs: Math.min(400, timeoutMs),
-                hintHosts: registry.getWifiHintHosts(s.wifiTarget?.canonical),
-                clock
-            })
-                .then((found) => {
-                    if (generation !== cache.scanGeneration) return false;
-                    const list = Array.isArray(found) ? found : [];
-                    replaceWifi(list);
-                    return list.length > 0;
+            ensurePassiveListener();
+            const probed = await withDiscoveryLease(async () => {
+                const s = currentSettings();
+                const timeoutMs =
+                    Number.isFinite(context.timeoutMs) && context.timeoutMs > 0 ? Number(context.timeoutMs) : 450;
+                const serialTask = scanActiveBoards({
+                    force: false,
+                    includeWifi: false,
+                    probeGeneric: false,
+                    holdingLease: true
                 })
-                .catch(() => false);
-            const [hasSerial, hasWifi] = await Promise.all([serialTask, wifiTask]);
-            return hasSerial || hasWifi;
+                    .then((boards) => Array.isArray(boards) && boards.length > 0)
+                    .catch(() => false);
+                const generation = cache.scanGeneration;
+                const wifiTask = discoverWifiProbes({
+                    timeoutMs: Math.min(400, timeoutMs),
+                    hintHosts: registry.getWifiHintHosts(s.wifiTarget?.canonical),
+                    clock
+                })
+                    .then((found) => {
+                        if (generation !== cache.scanGeneration) return false;
+                        const list = Array.isArray(found) ? found : [];
+                        replaceWifi(list);
+                        return list.length > 0;
+                    })
+                    .catch(() => false);
+                const [hasSerial, hasWifi] = await Promise.all([serialTask, wifiTask]);
+                return hasSerial || hasWifi;
+            });
+            if (probed === null) return registry.resolve(currentSettings()).length > 0;
+            return probed;
         },
         onSerialAttachments(attachments) {
             const currentKeys = new Set();
@@ -605,6 +514,7 @@ function createNearDapDiscoveryFacet({
         /** @param {{ activeBackendId?: string, systemInventory?: any, systemInventoryPromise?: Promise<any> }} [context] */
         async listPassiveProbes(context = {}) {
             const { activeBackendId } = context;
+            if (activeBackendId === "near-dap") ensurePassiveListener();
             const previous = registry.serialBoards();
             const scan = context.systemInventory || (await context.systemInventoryPromise?.catch(() => null));
             const attachments = scan && scan.current !== false ? (scan.inventory ?? scan).serialAttachments : null;
@@ -652,13 +562,14 @@ function createNearDapDiscoveryFacet({
             throw backendError("PROBE_ACTION_UNSUPPORTED", `Unsupported Near-DAP card action: ${actionId}`);
         },
         async refreshDiscovery() {
-            if (host._probeCoordinator?.anyActive?.()) return false;
-            await scanActiveBoards({ force: true, includeWifi: true });
-            return true;
+            ensurePassiveListener();
+            const scanned = await scanActiveBoards({ force: true, includeWifi: true });
+            return scanned !== null;
         },
         async scanTargets({ withLease }) {
+            ensurePassiveListener();
             return withLease(async () => {
-                await scanActiveBoards({ force: true, includeWifi: true });
+                await scanActiveBoards({ force: true, includeWifi: true, holdingLease: true });
                 return {
                     state: "complete",
                     target: host._context?.workspaceState?.get(CACHE_KEYS.mcuCore) || "",
@@ -726,13 +637,14 @@ function createNearDapDiscoveryFacet({
             const executable = await host._resolveOpenOcdPath(configured);
             return executable ? openocdScripts.discoverTargetConfigs(executable) : [];
         },
-        async discoverProject() {
+        async discoverProject(projectRoot = undefined) {
             const [projects, scripts] = await Promise.all([
                 host._cubemxConfiguration.projectChoices(),
                 host._availableOpenOcdScripts(false)
             ]);
             const result = await detectWorkspace(vscode, {
-                ioc: projects.iocPath,
+                projectRoot,
+                ioc: projectRoot ? undefined : projects.iocPath,
                 mcu: host._context.workspaceState.get(CACHE_KEYS.mcuCore) || "",
                 targets: scripts.targets,
                 interfaces: scripts.interfaces,
@@ -766,13 +678,13 @@ function createNearDapSamplingFacet({
             ctx.assertActive?.();
             const opts = buildConnectionOptions(ctx, port, { includeSessionId: true });
             if (s.wifi && !opts.wifiHost) {
-                throw Object.assign(new Error("Configure emberprobe.nearDap.wifiHost first"), {
+                throw Object.assign(new Error("Configure a Near-DAP Wi-Fi address first"), {
                     code: "NEARDAP_WIFI_HOST_REQUIRED",
                     i18nKey: "backend.nearDapWifiHostRequired"
                 });
             }
             if (!s.wifi && !opts.port) {
-                throw Object.assign(new Error("Configure emberprobe.nearDap.port first"), {
+                throw Object.assign(new Error("Configure a Near-DAP serial port first"), {
                     code: "NEARDAP_PORT_REQUIRED",
                     i18nKey: "backend.nearDapPortRequired"
                 });
@@ -816,7 +728,14 @@ function createNearDapSamplingFacet({
     };
 }
 
-function createNearDapBridgedFacets(host, modules, prepareBridgedConnection, currentSettings, onEndpointStatus) {
+function createNearDapBridgedFacets(
+    host,
+    modules,
+    prepareBridgedConnection,
+    currentSettings,
+    onEndpointStatus,
+    isAvailable
+) {
     const keepAlive = createFlashKeepAlive(host, currentSettings, modules.clock);
     const observe = (endpoint, opts) => {
         if (endpoint?.status && typeof onEndpointStatus === "function") {
@@ -852,6 +771,10 @@ function createNearDapBridgedFacets(host, modules, prepareBridgedConnection, cur
         },
         buildAuthorizationIdentity: nearDapFlashAuthorizationIdentity,
         verifyEndpointIdentity: verifyNearDapEndpointIdentity,
+        checkPlanReady: () =>
+            isAvailable()
+                ? { ready: true }
+                : { ready: false, message: "Configure a Near-DAP device or Wi-Fi address before flashing." },
         flashPolicy: {
             allowFlashSpeedBoost: true,
             flashSpeedKhz: NEAR_DAP_FLASH_SPEED_KHZ,
@@ -954,7 +877,15 @@ function createNearDapDirectRunner(DirectSession, onSessionStatus, keepAlive = n
     };
 }
 
-function createAttachmentProber({ host, probePort, listCandidates, checkSerialAvailable, currentSettings, registry }) {
+function createAttachmentProber({
+    host,
+    probePort,
+    listCandidates,
+    checkSerialAvailable,
+    currentSettings,
+    registry,
+    withDiscoveryLease
+}) {
     const activeAttachmentProbes = new Set();
     return async function probeNewAttachments(attachments, seenAttachments) {
         if (!probePort || !checkSerialAvailable()) return;
@@ -965,7 +896,7 @@ function createAttachmentProber({ host, probePort, listCandidates, checkSerialAv
             candidateByPort = new Map(list.map((c) => [canonicalPortKey(c.port), c]));
         }
         const s = currentSettings();
-        const tasks = [];
+        const eligible = [];
         for (const att of attachments) {
             const portKey = canonicalPortKey(att.port);
             if (!portKey || !seenAttachments.has(att.attachmentKey) || activeAttachmentProbes.has(att.attachmentKey))
@@ -973,35 +904,140 @@ function createAttachmentProber({ host, probePort, listCandidates, checkSerialAv
             const meta = att.vid || att.pid || att.name ? att : candidateByPort?.get(portKey);
             const selected = !isAutoPort(s.port) && canonicalPortKey(s.port) === portKey;
             if (!selected && !isDedicatedNearDapCandidate(meta || {})) continue;
-            if (
-                host._probeCoordinator?.anyActive?.() ||
-                (host._backendRouter && host._backendRouter.activeBackend?.()?.id !== "near-dap")
-            )
-                return;
-            activeAttachmentProbes.add(att.attachmentKey);
-            tasks.push(
-                Promise.resolve(
-                    probePort(att.port, {
-                        highBaudrate: s.baudrate,
-                        waitForWifi: false,
-                        waitForSle: att.port.startsWith("/")
-                    })
-                )
-                    .then((probed) => {
-                        if (!probed?.ok || !seenAttachments.has(att.attachmentKey)) return false;
-                        const device = formatNearDapDevice(probed, { ...meta, ...att });
-                        recordNearDapPortCache(att.port, device, att.attachmentKey || "");
-                        registry.recordBoard(device);
-                        return true;
-                    })
-                    .catch(() => false)
-                    .finally(() => activeAttachmentProbes.delete(att.attachmentKey))
-            );
+            eligible.push({ att, meta });
         }
-        if (tasks.length) {
-            const hits = await Promise.all(tasks);
-            if (hits.some(Boolean)) host._connectedProbes?.refresh?.().catch?.(() => {});
+        if (!eligible.length) return;
+        const hits = await withDiscoveryLease(async () => {
+            if (host._backendRouter && host._backendRouter.activeBackend?.()?.id !== "near-dap") return [];
+            const tasks = [];
+            for (const { att, meta } of eligible) {
+                if (!seenAttachments.has(att.attachmentKey) || activeAttachmentProbes.has(att.attachmentKey)) continue;
+                activeAttachmentProbes.add(att.attachmentKey);
+                tasks.push(
+                    Promise.resolve(
+                        probePort(att.port, {
+                            highBaudrate: s.baudrate,
+                            waitForWifi: false,
+                            waitForSle: att.port.startsWith("/")
+                        })
+                    )
+                        .then((probed) => {
+                            if (!probed?.ok || !seenAttachments.has(att.attachmentKey)) return false;
+                            const device = formatNearDapDevice(probed, { ...meta, ...att });
+                            recordNearDapPortCache(att.port, device, att.attachmentKey || "");
+                            registry.recordBoard(device);
+                            return true;
+                        })
+                        .catch(() => false)
+                        .finally(() => activeAttachmentProbes.delete(att.attachmentKey))
+                );
+            }
+            return tasks.length ? Promise.all(tasks) : [];
+        });
+        if (Array.isArray(hits) && hits.some(Boolean)) host._connectedProbes?.refresh?.().catch?.(() => {});
+    };
+}
+
+function createPassiveListenerController(host, modules, recordWifiTelemetry) {
+    const passiveListenerFactory =
+        modules.passiveWifiListenerFactory || (!modules.discoverWifiProbes ? createPassiveWifiAnnounceListener : null);
+    let passiveListener = null;
+    return function ensurePassiveListener() {
+        if (passiveListener || !passiveListenerFactory) return passiveListener;
+        passiveListener = passiveListenerFactory({
+            onProbe(probe) {
+                recordWifiTelemetry(probe);
+                host._connectedProbes?.refresh?.().catch?.(() => {});
+            }
+        });
+        if (passiveListener && Array.isArray(host?._context?.subscriptions)) {
+            host._context.subscriptions.push({ dispose: () => passiveListener?.close?.() });
         }
+        return passiveListener;
+    };
+}
+
+function createDiscoveryLeaseRunner(host) {
+    return async function withDiscoveryLease(task, { holdingLease = false } = {}) {
+        const coordinator = host?._probeCoordinator;
+        if (holdingLease || !coordinator) {
+            if (coordinator?.idleClosing) await coordinator.waitForIdleRelease?.();
+            return task();
+        }
+        let lease = null;
+        if (typeof coordinator.tryAcquire === "function") {
+            lease = coordinator.tryAcquire("targetScan");
+            if (!lease) return null;
+        } else {
+            if (coordinator.anyActive?.()) return null;
+            lease = typeof coordinator.acquire === "function" ? coordinator.acquire("targetScan") : null;
+        }
+        try {
+            if (coordinator.idleClosing) await coordinator.waitForIdleRelease?.();
+            return await task();
+        } finally {
+            lease?.release?.();
+        }
+    };
+}
+
+function createBoardScanner({
+    host,
+    cache,
+    registry,
+    currentSettings,
+    checkSerialAvailable,
+    discoverProbes,
+    discoverWifiProbes,
+    updateSerial,
+    replaceWifi,
+    withDiscoveryLease,
+    setResolvedAutoPort,
+    clock
+}) {
+    return function scanActiveBoards({
+        force = false,
+        includeWifi = false,
+        probeGeneric = true,
+        holdingLease = false
+    } = {}) {
+        return withDiscoveryLease(
+            async () => {
+                const s = currentSettings();
+                if (force) {
+                    host._probeCoordinator?.releaseIdle?.();
+                    await host._probeCoordinator?.waitForIdleRelease?.();
+                }
+                const generation = ++cache.scanGeneration;
+                let serial = [];
+                if (checkSerialAvailable()) {
+                    const extraPorts = s.port && !isAutoPort(s.port) ? [s.port] : [];
+                    serial =
+                        (await discoverProbes({
+                            force,
+                            highBaudrate: s.baudrate,
+                            extraPorts,
+                            probeGeneric
+                        }).catch(() => [])) || [];
+                    if (generation !== cache.scanGeneration) return registry.serialBoards();
+                    updateSerial(serial);
+                    serial = registry.serialBoards();
+                    if (isAutoPort(s.port)) setResolvedAutoPort(serial.length === 1 ? serial[0].port : "");
+                }
+                if (includeWifi) {
+                    const wifi =
+                        (await discoverWifiProbes({
+                            timeoutMs: 700,
+                            hintHosts: registry.getWifiHintHosts(s.wifiTarget?.canonical),
+                            clock
+                        }).catch(() => [])) || [];
+                    if (generation !== cache.scanGeneration) return registry.serialBoards();
+                    replaceWifi(wifi);
+                }
+                return serial;
+            },
+            { holdingLease }
+        );
     };
 }
 
@@ -1077,65 +1113,43 @@ function createNearDapBackend(host, modules) {
         return s.wifi ? Boolean(s.wifiTarget) : Boolean(s.port) && checkSerialAvailable();
     };
 
-    const passiveListenerFactory =
-        modules.passiveWifiListenerFactory || (!modules.discoverWifiProbes ? createPassiveWifiAnnounceListener : null);
-    const passiveListener = passiveListenerFactory
-        ? passiveListenerFactory({
-              onProbe(probe) {
-                  recordWifiTelemetry(probe);
-                  host._connectedProbes?.refresh?.().catch?.(() => {});
-              }
-          })
-        : null;
-    if (passiveListener && Array.isArray(host?._context?.subscriptions)) {
-        host._context.subscriptions.push({ dispose: () => passiveListener.close() });
-    }
-
+    const ensurePassiveListener = createPassiveListenerController(host, modules, recordWifiTelemetry);
+    const withDiscoveryLease = createDiscoveryLeaseRunner(host);
     const probeNewAttachments = createAttachmentProber({
         host,
         probePort,
         listCandidates,
         checkSerialAvailable,
         currentSettings,
-        registry
+        registry,
+        withDiscoveryLease
     });
-
-    async function scanActiveBoards({ force = false, includeWifi = false, probeGeneric = true } = {}) {
-        const s = currentSettings();
-        if (force) {
-            host._probeCoordinator?.releaseIdle?.();
-            await host._probeCoordinator?.waitForIdleRelease?.();
-        }
-        const generation = ++cache.scanGeneration;
-        let serial = [];
-        if (checkSerialAvailable()) {
-            const extraPorts = s.port && !isAutoPort(s.port) ? [s.port] : [];
-            serial =
-                (await discoverProbes({ force, highBaudrate: s.baudrate, extraPorts, probeGeneric }).catch(() => [])) ||
-                [];
-            if (generation !== cache.scanGeneration) return registry.serialBoards();
-            updateSerial(serial);
-            serial = registry.serialBoards();
-            if (isAutoPort(s.port)) resolvedAutoPort = serial.length === 1 ? serial[0].port : "";
-        }
-        if (includeWifi) {
-            const wifi =
-                (await discoverWifiProbes({
-                    timeoutMs: 700,
-                    hintHosts: registry.getWifiHintHosts(s.wifiTarget?.canonical),
-                    clock
-                }).catch(() => [])) || [];
-            if (generation !== cache.scanGeneration) return registry.serialBoards();
-            replaceWifi(wifi);
-        }
-        return serial;
-    }
+    const scanActiveBoards = createBoardScanner({
+        host,
+        cache,
+        registry,
+        currentSettings,
+        checkSerialAvailable,
+        discoverProbes,
+        discoverWifiProbes,
+        updateSerial,
+        replaceWifi,
+        withDiscoveryLease,
+        setResolvedAutoPort: (value) => {
+            resolvedAutoPort = value;
+        },
+        clock
+    });
 
     const actions = new NearDapActions(host, {
         vscode,
         control: modules.control,
         recordBoard: registry.recordBoard,
-        scanSerialBoards: (opts) => scanActiveBoards({ force: opts?.force === true }),
+        scanSerialBoards: (opts) =>
+            scanActiveBoards({
+                force: opts?.force === true,
+                holdingLease: Boolean(host?._probeCoordinator?.isActive?.("backendSetup"))
+            }),
         discoverWifiProbes: (opts) =>
             discoverWifiProbes({
                 timeoutMs: opts?.timeoutMs || 700,
@@ -1196,7 +1210,7 @@ function createNearDapBackend(host, modules) {
         if (s.wifi) {
             const opts = buildConnectionOptions(request, "", { includeSessionId: false });
             if (!opts.wifiHost) {
-                throw Object.assign(new Error("Configure emberprobe.nearDap.wifiHost first"), {
+                throw Object.assign(new Error("Configure a Near-DAP Wi-Fi address first"), {
                     code: "NEARDAP_WIFI_HOST_REQUIRED",
                     i18nKey: "backend.nearDapWifiHostRequired"
                 });
@@ -1206,7 +1220,7 @@ function createNearDapBackend(host, modules) {
         const port = await resolvePort(request);
         const opts = buildConnectionOptions(request, port, { includeSessionId: false });
         if (!opts.port) {
-            throw Object.assign(new Error("Configure emberprobe.nearDap.port first"), {
+            throw Object.assign(new Error("Configure a Near-DAP serial port first"), {
                 code: "NEARDAP_PORT_REQUIRED",
                 i18nKey: "backend.nearDapPortRequired"
             });
@@ -1235,7 +1249,8 @@ function createNearDapBackend(host, modules) {
         modules,
         prepareBridgedConnection,
         currentSettings,
-        observeLiveStatus
+        observeLiveStatus,
+        isAvailable
     );
     const discoveryFacet = createNearDapDiscoveryFacet({
         host,
@@ -1245,6 +1260,8 @@ function createNearDapBackend(host, modules) {
         scanActiveBoards,
         discoverWifiProbes,
         probeNewAttachments,
+        withDiscoveryLease,
+        ensurePassiveListener,
         registry,
         replaceWifi,
         actions,
@@ -1275,6 +1292,7 @@ function createNearDapBackend(host, modules) {
         usesLegacyHealthChannel: true,
         hideDebuggerRow: true,
         settingKeys: NEAR_DAP_SETTING_KEYS,
+        selectionFingerprint: () => host._context?.workspaceState?.get?.(CACHE_KEYS.nearDapSelection) || null,
         exclusivity: { holdsPhysicalProbe: true, persistentHold: false, incompatibleWithActive: [] },
         commands: createNearDapCommands(actions),
         configFields() {
@@ -1304,9 +1322,10 @@ function createNearDapBackend(host, modules) {
                           ]
             };
         },
-        handleHealthAction: (action) => host._handleOpenOcdAction(action),
-        normalizeSetting: normalizeNearDapSetting,
-        validateSettings: validateNearDapSettings,
+        handleHealthAction: (action) =>
+            action === "checkEnvironment"
+                ? host._openOcdStatusService.checkEnvironment(false)
+                : host._handleOpenOcdAction(action),
         resolveCapabilities: () => resolveNearDapCapabilities(currentSettings(), isAvailable()),
         connectionIdentity: (options = {}) => resolveNearDapConnectionIdentity(currentSettings(), options),
         isConnectionCurrent: (session) => isNearDapSessionCurrent(currentSettings(), session),
@@ -1367,7 +1386,5 @@ function createNearDapDirectFacets({ host, ensureDirectOptions, withDirectSessio
 module.exports = {
     createNearDapBackend,
     readNearDapSettings,
-    normalizeNearDapSetting,
-    validateNearDapSettings,
     NEAR_DAP_SETTING_KEYS
 };

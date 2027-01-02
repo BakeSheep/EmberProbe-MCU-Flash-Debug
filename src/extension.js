@@ -57,6 +57,7 @@ function activate(context) {
         vscode.commands.registerCommand("mcu-vscode.downloadOfficialSvd", () => provider.commandHandlers["mcu-vscode.downloadOfficialSvd"]()),
         vscode.commands.registerCommand("mcu-vscode.selectExistingSvd", () => provider.commandHandlers["mcu-vscode.selectExistingSvd"]()),
         vscode.commands.registerCommand("mcu-vscode.switchWorkspaceSvd", () => provider.commandHandlers["mcu-vscode.switchWorkspaceSvd"]()),
+        vscode.commands.registerCommand("mcu-vscode.resetWorkspaceConfig", () => provider.commandHandlers["mcu-vscode.resetWorkspaceConfig"]()),
         ...(provider._backendRegistry?.allCommands?.() || []).map((entry) =>
             vscode.commands.registerCommand(entry.id, (...args) =>
                 provider._backendRouter ? provider._backendRouter.handleCommand(entry.id, ...args) : entry.handler(...args)
@@ -76,6 +77,11 @@ function activate(context) {
                         params: { backend: status.displayName || status.backend }
                     });
                 }
+                return;
+            }
+            if (provider._backendRouter?.handleHealthAction) {
+                const backendId = status?.backend || provider._backendRouter.activeBackend().id;
+                await provider._backendRouter.handleHealthAction(backendId, "check");
                 return;
             }
             await provider.refreshOpenOcdStatus(true);
@@ -152,8 +158,11 @@ function activate(context) {
                 if (!vscode.workspace.isTrusted) throw new Error("Debugging requires a trusted workspace");
                 let resolved = config;
                 if (!provider.debugLaunch.matchesManagedSession({ configuration: config })) {
-                    const validated = validateDebugConfiguration(config, folder);
-                    resolved = validated.servertype === "external"
+                    const validated = validateDebugConfiguration(config, folder, provider._backendRouter);
+                    const isExternal = provider._backendRouter?.findExternalBackendForConfiguration
+                        ? Boolean(provider._backendRouter.findExternalBackendForConfiguration(validated))
+                        : validated.servertype === "external";
+                    resolved = isExternal
                         ? await provider.debugLaunch.prepareExternal(folder, validated)
                         : await provider.commandHandlers["mcu-vscode.debug"](folder.uri, validated);
                 }

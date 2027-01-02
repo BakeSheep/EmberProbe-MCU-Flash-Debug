@@ -12,16 +12,19 @@ async function runCubeMx(tool, directory, iocName, options = {}) {
         if (/[\r\n"]/.test(value)) throw failure("CUBEMX_PATH_INVALID", "Invalid CLI path");
         return `"${value}"`;
     };
+    const file = quote(path.join(directory, iocName));
     const script = path.join(directory, ".emberprobe-cubemx-script.txt");
+    // Suppress modal Swing dialogs in quiet mode (-w + popupwrapper), closing missing-firmware/migration prompts.
+    const popupGuard = [
+        "popupwrapper set",
+        'popupwrapper record_answer "Project Manager Settings" CLOSE',
+        'popupwrapper record_answer "New STM32Cube firmware version available" CLOSE'
+    ];
     await fs.writeFile(
         script,
-        [
-            `config load ${quote(path.join(directory, iocName))}`,
-            `project path ${quote(directory)}`,
-            "project generate",
-            "exit",
-            ""
-        ].join("\n"),
+        [...popupGuard, "config load " + file, "project path " + quote(directory), "project generate", "exit", ""].join(
+            "\n"
+        ),
         { flag: "wx", mode: 0o600 }
     );
     if (options.signal?.aborted) {

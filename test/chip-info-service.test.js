@@ -219,7 +219,10 @@ const { scenario } = require("./helpers/scenario");
         assert.deepStrictEqual(actions, ["pause", "continue", "reset"]);
         assert.ok(chipPosts.some((message) => message.key === "chip.busyDownload"));
         // An Agent gets the refusal as an error it can diagnose instead of a sidebar-only notice.
-        await rejectsCode(chipService.control("pause", true), "PROBE_BUSY");
+        await assert.rejects(
+            chipService.control("pause", true),
+            (error) => error.code === "PROBE_BUSY" && error.details?.activeOperation === "download"
+        );
         active.delete("download");
         let attachmentId = "arrival-A";
         chipService.prepareConnection = async () => ({
@@ -405,6 +408,128 @@ const { scenario } = require("./helpers/scenario");
                 assert.strictEqual(partial.refreshError.code, "NEARDAP_IO");
                 assert.ok(posts.some((m) => m.type === "chipInfo" && m.info.targetState === "halted"));
                 assert.strictEqual(coordinator.isActive("chipInfo"), false);
+            }
+        );
+
+        await scenario(
+            "OpenOCD chipInfo facet routes read and control through BackendRouter target overlay with fallback",
+            async () => {
+                const { BackendRegistry } = require("../src/backends/registry");
+                const { BackendRouter } = require("../src/backends/router");
+                const { createOpenOcdBackend } = require("../src/backends/openocd");
+                const coordinator = new ProbeCoordinator();
+                const events = [];
+                let useOverlay = true;
+                let recorded = null;
+                const { CACHE_KEYS } = require("../src/cacheKeys");
+                const openocdState = new Map([
+                    [CACHE_KEYS.debugger, "cmsis-dap.cfg"],
+                    [CACHE_KEYS.mcuCore, "stm32f4x.cfg"]
+                ]);
+                const stubVscode = {
+                    workspace: { getConfiguration: () => ({ get: (_k, f) => f }) }
+                };
+                const registry = new BackendRegistry();
+                const host = {
+                    _context: { workspaceState: { get: (k) => openocdState.get(k) } },
+                    _t: (k) => k,
+                    _resolveOpenOcdPath: async (v) => v,
+                    _commandContext: () => ({ cwd: temp }),
+                    _probeDriverService: {
+                        platform: "win32",
+                        reconcileInventory: (inv) => ({ ...inv, reconciled: true })
+                    },
+                    _probeConnectionService: {
+                        resolveProbe: async () => "cmsis-dap.cfg",
+                        prepare: async (req) => ({
+                            probeSerial: "SER-1",
+                            selectionIdentity: { kind: "usb", serial: "SER-1", anonymous: false },
+                            ...req
+                        }),
+                        recordSuccess: async (conn) => {
+                            recorded = conn;
+                        }
+                    },
+                    _chipInfoService: {
+                        chipInfo: {
+                            readChipInfo: async (_v, _opts, onEvent) => {
+                                events.push("openocd:read");
+                                onEvent?.({ stage: "raw", lines: ["ok"] });
+                                return { core: "Cortex-M4", uid: "01020304", targetState: "running" };
+                            },
+                            controlTarget: async (_opts, action) => {
+                                events.push(`openocd:${action}`);
+                                return { state: "halted" };
+                            }
+                        }
+                    }
+                };
+                registry.register(createOpenOcdBackend(host, { vscode: stubVscode }));
+                registry.register({
+                    id: "test-overlay",
+                    displayName: "Test Overlay",
+                    activationMode: "auto-overlay",
+                    overlayTargets: ["openocd"],
+                    transportKinds: ["usb"],
+                    facets: {
+                        chipInfo: {
+                            canHandle: () => false,
+                            tryWithPreparedTarget: async (prepared, { task, fallback }) => {
+                                if (!useOverlay) return fallback();
+                                events.push("overlay:enter");
+                                return task({
+                                    options: prepared,
+                                    memoryAp: 0,
+                                    identity: { uid: "AABBCCDD" },
+                                    readChipInfo: async () => ({
+                                        core: "Cortex-M4",
+                                        uid: "AABBCCDD",
+                                        targetState: "running"
+                                    }),
+                                    controlTarget: async (action) => {
+                                        events.push(`overlay:${action}`);
+                                        return { state: "halted" };
+                                    }
+                                });
+                            }
+                        }
+                    }
+                });
+                const router = new BackendRouter({ registry, getConfig: () => ({ get: (_k, f) => f }) });
+                host._backendRouter = router;
+                const openocdBackend = registry.get("openocd");
+                assert.strictEqual(openocdBackend.facets.driver.isSupported(), true);
+                assert.strictEqual(openocdBackend.facets.driver.reconcileInventory({ devices: [] }).reconciled, true);
+
+                const service = new ChipInfoService({
+                    vscode: stubVscode,
+                    context: host._context,
+                    cacheKeys,
+                    chipInfo: host._chipInfoService.chipInfo,
+                    coordinator,
+                    t: (k) => k,
+                    resolveExecutable: async (v) => v,
+                    commandContext: () => ({ cwd: temp }),
+                    getBackendRouter: () => router,
+                    onPost() {},
+                    onDiagnostics() {},
+                    isDebugActive: () => false
+                });
+
+                const viaOverlay = await service.read(true);
+                assert.strictEqual(viaOverlay.uid, "AABBCCDD");
+                assert.ok(recorded);
+                const controlledOverlay = await service.control("pause", true);
+                assert.strictEqual(controlledOverlay.uid, "AABBCCDD");
+                assert.deepStrictEqual(events, ["overlay:enter", "overlay:enter", "overlay:pause"]);
+
+                useOverlay = false;
+                events.length = 0;
+                const viaOpenOcd = await service.read(true);
+                assert.strictEqual(viaOpenOcd.uid, "01020304");
+                const controlledOpenOcd = await service.control("reset", true);
+                assert.strictEqual(controlledOpenOcd.uid, "01020304");
+                assert.deepStrictEqual(events, ["openocd:read", "openocd:reset", "openocd:read"]);
             }
         );
     } finally {

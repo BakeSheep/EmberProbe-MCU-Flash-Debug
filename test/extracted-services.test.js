@@ -85,8 +85,28 @@ const { CACHE_KEYS } = require("../src/cacheKeys");
         parser.handleLine(line);
     const info = parser.finish(0);
     assert.strictEqual(info.core, "Cortex-M4");
-    assertFields(info, { deviceId: "0x413", transport: "SWD", targetState: "halted", flashSize: "512 KiB" });
+    assertFields(info, {
+        deviceId: "0x413",
+        transport: "SWD",
+        targetState: "halted",
+        flashSize: "512 KiB",
+        flashSizeSource: "register_family",
+        flashSizeAddress: "0x1FFF7A22",
+        flashSizeRawKb: 512
+    });
     assert.ok(info.uid);
+    {
+        const logOnly = createChipParser("stm32h7x.cfg");
+        logOnly.handleLine("Info : [cpu] Cortex-M7 r1p1 processor detected");
+        logOnly.handleLine("Info : flash size probed value 2048");
+        const logInfo = logOnly.finish(0);
+        assertFields(logInfo, {
+            flashSize: "2048 KiB",
+            flashSizeSource: "openocd_log",
+            flashSizeAddress: undefined,
+            flashSizeRawKb: undefined
+        });
+    }
     for (const [line, name] of [
         ["STLINK V2J37S7", "ST-Link"],
         ["J-Link", "J-Link"],

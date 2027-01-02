@@ -25,6 +25,43 @@ const buffer = zlib.inflateSync(Buffer.from(fixture.elf, "base64"));
 }
 
 (async () => {
+    const { scenario } = require("./helpers/scenario");
+    await scenario("Runtime and planning failures retain their original indices", async () => {
+        const { AgentOperations } = require("../src/services/agentOperations");
+        const { batchFailures } = require("../src/mcp/results");
+        const ops = new AgentOperations(
+            {
+                _elfView: { prepareLayouts: async () => {} },
+                readElfSymbols: () => ({
+                    symbols: ["bad", "good"].map((name, i) => ({
+                        name,
+                        watchType: "u32",
+                        size: 4,
+                        address: 0x20000000 + 4 * i
+                    })),
+                    elf: {}
+                }),
+                _sampling: { runtimeReadRanges: (v) => v },
+                _writes: { firmwareConsistency: () => ({}) }
+            },
+            { vscode: {} }
+        );
+        ops.withProbe = (fn) =>
+            fn({ source: "mock", session: { readOnce: async () => [{ name: "good", bytes: Buffer.alloc(4) }] } });
+        const r = await ops.readVariables({ variables: [{ name: "bad" }, { name: "unknown" }, { name: "good" }] });
+        assert.deepStrictEqual(
+            batchFailures(r).failureReasons.map(({ index, code }) => [index, code]),
+            [
+                [0, "LIVE_MEMORY_UNAVAILABLE"],
+                [1, "VARIABLE_NOT_FOUND"]
+            ]
+        );
+        const diagnostic = { code: "LIVE_ADDRESS_NOT_RAM", message: "Outside RAM", targetAddress: "0x58021000" };
+        ops.withProbe = (fn) =>
+            fn({ source: "mock", session: { readOnce: async () => [{ name: "bad", diagnostic }] } });
+        const blocked = await ops.readVariables({ variables: [{ name: "bad" }] });
+        assert.deepStrictEqual(blocked.variableErrors[0].error.details, { targetAddress: "0x58021000" });
+    });
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "ember-static-variables-"));
     const file = path.join(root, "objects.elf");
     fs.writeFileSync(file, buffer);
@@ -66,6 +103,10 @@ const buffer = zlib.inflateSync(Buffer.from(fixture.elf, "base64"));
                     }
                 }
             });
+        const description = await provider._agentOps.describeVariable({ name: "ep7", start: 1, count: 1 });
+        assert.equal(description.nextStart, 2);
+        assert.equal(description.members[0].name, "port");
+        assert.equal(reads.length, 0);
         const read = (variables) => provider._agentOps.readVariables({ variables });
 
         // Display names resolve to the same symbol in layout prefetch and planning.
@@ -119,6 +160,16 @@ const buffer = zlib.inflateSync(Buffer.from(fixture.elf, "base64"));
         });
         assert.strictEqual(sampled.samples.length, 2);
         assertColumn(sampled.variableErrors, "requestedName", ["nope"]);
+
+        const summary = await provider._agentOps.sampleVariables({
+            variables: ["counter"],
+            count: 2,
+            intervalMs: 5,
+            summaryOnly: true
+        });
+        assert.equal(summary.samples, undefined);
+        assert.equal(summary.summary.counter.count, 2);
+        assert.equal(summary.summary.counter.last, sampled.samples[1].values.counter.value);
 
         // All-failing requests keep the previous error codes.
         await assert.rejects(read(["nope"]), (error) => error.code === "VARIABLE_NOT_FOUND" && !error.details);

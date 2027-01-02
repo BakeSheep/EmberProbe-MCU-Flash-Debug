@@ -471,7 +471,8 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
             };
             host._cubemxConfiguration = new CubeMxConfiguration({ context: host._context, vscode: v });
             host._agentOps = new AgentOperations(host, { vscode: v, ManagedOpenOcdSession: null });
-            const discover = createAgentRoutes(host)["project.discover"];
+            const discover = async () =>
+                (await createAgentRoutes(host)["workspace.status"]({ sections: ["discover"] })).discover;
             const ambiguous = await discover();
             assert.deepStrictEqual(ambiguous.iocCandidates, [conflict, project].sort());
             assertFields(ambiguous, { iocPath: "", mcu: "" });
@@ -499,7 +500,7 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
             fs.rmSync(cubeRoot, { recursive: true });
         });
         await scenario(
-            "project.discover uses probe-rs catalog without probing OpenOCD when probe-rs is active",
+            "workspace.status(discover) uses probe-rs catalog without probing OpenOCD when probe-rs is active",
             async () => {
                 const nativeRoot = path.join(root, "probe-rs-project");
                 const ioc = write(nativeRoot, "app.ioc", "Mcu.CPN=STM32H750VBT6\n");
@@ -512,8 +513,7 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
                     _context: { workspaceState: state },
                     _commandContext: () => ({ cwd: nativeRoot }),
                     _samplingConfiguration: { status: () => ({ backend: "probe-rs" }) },
-                    _availableOpenOcdScripts: async () =>
-                        assert.fail("probe-rs project.discover must not probe OpenOCD"),
+                    _availableOpenOcdScripts: async () => assert.fail("probe-rs discover must not probe OpenOCD"),
                     _nativeSamplingService: {
                         listChips: async () => [
                             {
@@ -533,7 +533,7 @@ const noProbe = async () => ({ probe: "", candidates: [], notes: [] });
                 };
                 host._cubemxConfiguration = new CubeMxConfiguration({ context: host._context, vscode: v });
                 host._agentOps = new AgentOperations(host, { vscode: v, ManagedOpenOcdSession: null });
-                const result = await createAgentRoutes(host)["project.discover"]();
+                const result = (await createAgentRoutes(host)["workspace.status"]({ sections: ["discover"] })).discover;
                 assertFields(result, { backend: "probe-rs", iocPath: ioc, elf: armElf, probeRsChip: "STM32H750VB" });
                 assert.deepStrictEqual(result.probeRsChipCandidates, ["STM32H750VB"]);
                 assertFields(result, { mcu: "", debugger: "stlink.cfg" });

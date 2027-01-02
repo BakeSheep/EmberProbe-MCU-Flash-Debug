@@ -55,47 +55,19 @@ const agentClients = [
 ];
 
 const mcpTools = {
-    config: [
-        "config_get",
-        "config_set",
-        "project_discover",
-        "openocd_check",
-        "probe_list",
-        "probe_select",
-        "probe_scan_targets"
-    ],
+    config: ["workspace_list", "workspace_status", "workspace_config", "workspace_sync", "probe_list", "probe_select"],
     target: ["chip_read", "target_control", "fault_read"],
-    flash: ["deployment_plan", "flash_program", "flash_verify"],
+    flash: ["flash_plan", "flash_program", "flash_verify"],
     variables: ["variables_list", "variables_read", "variables_write"],
-    watch: ["chart_panels_list", "watch_add", "watch_list", "watch_remove"],
-    sampling: [
-        "variables_sample",
-        "sampling_status",
-        "sampling_control",
-        "sampling_configure",
-        "chart_history_status",
-        "chart_history_clear",
-        "variables_export_csv"
-    ],
-    debug: ["debug_status", "debug_select", "debug_start", "debug_control"],
-    inspect: ["debug_inspect", "debug_evaluate", "memory_read", "debug_breakpoints_list", "debug_breakpoints_update"],
-    rtos: ["rtos_status", "rtos_snapshot"],
-    peripherals: ["svd_list", "svd_bind", "svd_download", "peripherals_list", "peripherals_read", "peripherals_write"],
-    rtt: ["rtt_status", "rtt_read", "rtt_control", "rtt_configure", "rtt_record", "rtt_write"],
-    elf: ["elf_analyze", "memory_source_get", "memory_source_set"],
-    cubemx: [
-        "cubemx_detect",
-        "cubemx_inspect",
-        "cubemx_query",
-        "cubemx_candidate",
-        "cubemx_check",
-        "cubemx_prepare",
-        "cubemx_start",
-        "cubemx_execute",
-        "cubemx_status",
-        "cubemx_cancel"
-    ],
-    permission: ["permission_get", "permission_reset"]
+    watch: ["watch_update"],
+    sampling: ["sampling_control", "chart_history_query", "chart_export_csv", "chart_history_clear"],
+    debug: ["debug_control"],
+    inspect: ["debug_inspect", "debug_evaluate", "memory_read", "debug_breakpoints"],
+    rtos: ["rtos_snapshot"],
+    peripherals: ["svd_list", "svd_download", "peripherals_list", "peripherals_read", "peripherals_write"],
+    rtt: ["rtt_read", "rtt_control", "rtt_write"],
+    elf: ["elf_analyze"],
+    cubemx: ["cubemx_inspect", "cubemx_query", "cubemx_prepare", "cubemx_generate", "cubemx_operation"]
 };
 
 // Copy says what the visitor gets, not how to operate it or how it works; facts still follow docs/guide/.
@@ -354,31 +326,30 @@ const content = {
             clientsTitle: "支持的 Agent 客户端",
             capabilitiesTitle: "MCP 能力",
             capabilities: [
-                ["config", "工程配置", "读取与更新工程配置，列出并选择已连接的调试器。"],
+                [
+                    "config",
+                    "工程与权限配置",
+                    "读取与更新工作区状态、配置和权限，同步编辑器文档与 ELF 索引，列出并选择已连接的调试器。"
+                ],
                 ["target", "芯片与运行状态", "读取芯片信息与故障现场，独立暂停、继续或复位目标。"],
                 ["flash", "固件烧录与校验", "烧录 ELF 固件、校验 Flash 内容，并复位运行。"],
                 ["variables", "变量读写", "搜索全局与静态变量，通过 C++ 引用或指针读取成员，写入可写标量并回读。"],
-                ["watch", "观测列表", "列出波形窗口，添加、查看或移除侧栏与指定窗口中的观测变量。"],
-                ["sampling", "实时采样与导出", "控制和配置实时采样，查看、清除或导出指定窗口的波形历史。"],
-                ["debug", "调试控制", "查看和选择会话，启动或附加调试，暂停、继续、单步、重启与停止。"],
+                ["watch", "观测列表", "添加或移除侧栏与指定波形窗口中的观测变量。"],
+                ["sampling", "实时采样与导出", "控制和配置实时采样，查看、分析、清除或导出指定窗口的波形历史。"],
+                ["debug", "调试控制", "启动或附加调试，暂停、继续、单步、重启与停止。"],
                 ["inspect", "断点与现场查看", "管理断点与数据断点，暂停时查看线程、调用栈、变量与原始内存。"],
-                ["rtos", "FreeRTOS 任务", "查看 RTOS 支持状态，暂停时读取任务状态、优先级与栈使用。"],
+                ["rtos", "FreeRTOS 任务", "暂停时读取任务状态、优先级与栈使用。"],
                 ["peripherals", "外设寄存器", "按 SVD 搜索外设、寄存器与位域，读取或写入数值。"],
-                ["rtt", "RTT 日志", "启停 RTT，选择采集来源并将固件日志保存到工作区。向固件输入需先确认。"],
+                ["rtt", "RTT 日志", "启停 RTT，等待并读取日志，或将固件输出保存到工作区。向固件输入需先确认。"],
                 ["elf", "内存占用", "分析 ELF 的 Flash、RAM、内存区域、段与大符号占用。"],
-                [
-                    "cubemx",
-                    "CubeMX 代码生成",
-                    "查看与检查工程，准备配置改动并生成代码，跟踪或取消操作；支持 .ioc 与 .ioc2。"
-                ],
-                ["permission", "操作权限", "查看或清除已记住的工程授权与待确认请求。"]
+                ["cubemx", "CubeMX 代码生成", "检查工程、准备配置改动并生成代码，跟踪或取消操作；支持 .ioc 与 .ioc2。"]
             ],
             groups: [
                 [
                     "setup",
                     "连接与配置",
-                    "从识别调试器到检查芯片和内存，为操作做好准备。",
-                    ["config", "target", "elf", "permission"]
+                    "从识别调试器到检查芯片、权限和内存，为操作做好准备。",
+                    ["config", "target", "elf"]
                 ],
                 ["flash", "烧录与校验", "不连接芯片也可查看烧录地址。支持烧录、校验和复位。", ["flash"]],
                 ["watch", "变量与波形", "读写变量、持续采样，回看波形并导出记录。", ["variables", "watch", "sampling"]],
@@ -731,7 +702,7 @@ const content = {
                 [
                     "config",
                     "Workspace setup",
-                    "Read and update workspace settings, and list or select connected debug probes."
+                    "Read and update workspace status, settings, and permissions, sync editor buffers and ELF symbols, and list or select connected debug probes."
                 ],
                 [
                     "target",
@@ -747,28 +718,24 @@ const content = {
                 [
                     "watch",
                     "Watch lists",
-                    "List waveform panels and manage watched variables in the sidebar or a selected panel."
+                    "Add or remove watched variables in the sidebar or a selected waveform panel."
                 ],
                 [
                     "sampling",
                     "Sampling and export",
-                    "Control and configure live sampling, then inspect, clear, or export history for a selected panel."
+                    "Control and configure live sampling, then query, analyze, clear, or export history for a selected panel."
                 ],
                 [
                     "debug",
                     "Debug control",
-                    "Inspect and select sessions, launch or attach, pause, continue, step, restart, and stop."
+                    "Launch or attach a debug session, and pause, continue, step, restart, or stop execution."
                 ],
                 [
                     "inspect",
                     "Breakpoints and inspection",
                     "Manage breakpoints and data breakpoints; inspect threads, stacks, variables, and raw memory while paused."
                 ],
-                [
-                    "rtos",
-                    "FreeRTOS tasks",
-                    "Check RTOS awareness and read task states, priorities, and stack use while paused."
-                ],
+                ["rtos", "FreeRTOS tasks", "Read task states, priorities, and stack use while paused."],
                 [
                     "peripherals",
                     "Peripheral registers",
@@ -777,26 +744,21 @@ const content = {
                 [
                     "rtt",
                     "RTT logs",
-                    "Start or stop RTT, choose channels, and record firmware output to the workspace. Firmware input requires your approval."
+                    "Start or stop RTT, wait for and read logs, and record firmware output to the workspace. Firmware input requires your approval."
                 ],
                 ["elf", "Memory usage", "Analyze ELF Flash, RAM, memory regions, sections, and largest symbols."],
                 [
                     "cubemx",
                     "CubeMX generation",
                     "Inspect and check projects, prepare configuration changes, generate code, and track or cancel operations. Supports .ioc and .ioc2."
-                ],
-                [
-                    "permission",
-                    "Permissions",
-                    "Inspect or clear remembered workspace permissions and pending confirmations."
                 ]
             ],
             groups: [
                 [
                     "setup",
                     "Connect and configure",
-                    "Find probes, inspect the chip, and check memory before you begin.",
-                    ["config", "target", "elf", "permission"]
+                    "Find probes, inspect the chip, permissions, and memory before you begin.",
+                    ["config", "target", "elf"]
                 ],
                 [
                     "flash",

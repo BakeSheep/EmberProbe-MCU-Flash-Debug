@@ -130,12 +130,22 @@ class ConnectedProbes {
         this.lastMessage = "";
     }
     inventory() {
-        // Created on first use; recently switched J-Link drivers are reconciled into every scan.
+        // Created on first use; recently switched J-Link drivers are reconciled when the active backend supports driver management.
         if (!this.inventoryService)
             this.inventoryService = new ProbeInventoryService({
                 listProbes: this._listProbes,
                 listSerialAttachments,
-                reconcile: (inventory) => this.host._probeDriverService.reconcileInventory(inventory)
+                reconcile: (inventory) => {
+                    const router = this.host._backendRouter;
+                    if (router?.resolveFacet) {
+                        const driverFacet = router.resolveFacet("driver", { allowOverlay: false })?.facet;
+                        if (!driverFacet?.isSupported?.()) return inventory;
+                        if (typeof driverFacet.reconcileInventory === "function")
+                            return driverFacet.reconcileInventory(inventory);
+                        return driverFacet.service?.()?.reconcileInventory?.(inventory) ?? inventory;
+                    }
+                    return this.host._probeDriverService.reconcileInventory(inventory);
+                }
             });
         return this.inventoryService;
     }
@@ -193,8 +203,18 @@ class ConnectedProbes {
             this._selection = new ProbeSelectionStore(this.host._context.workspaceState);
         return this._selection;
     }
+    async clearWorkspaceState() {
+        await this.selection().clear();
+        await this.host._context.workspaceState.update(JLINK_DRIVER_WARNING_IGNORED_KEY, undefined);
+        this.host._probeConnectionService?.resetWorkspaceState?.();
+        this.host._resolvedProbeConnection = null;
+        this.lastMessage = "";
+    }
     assertDriverIdle({ releasingExternalHold = false } = {}) {
-        if (!releasingExternalHold) this.host._externalDebug?.assertPhysicalAvailable();
+        const externalService =
+            this.host._backendRouter?.resolveExternalBackend?.()?.facets?.debug?.service?.() ||
+            this.host._externalDebug;
+        if (!releasingExternalHold) externalService?.assertPhysicalAvailable();
         if (this.driverSwitching)
             throw Object.assign(new Error("J-Link USB driver change is still in progress"), {
                 code: "PROBE_DRIVER_BUSY"
@@ -380,6 +400,7 @@ class ConnectedProbes {
                 return unavailable(error.code || "PROBE_BUSY");
             }
             try {
+                if (this.host._probeCoordinator.idleClosing) await this.host._probeCoordinator.waitForIdleRelease();
                 assertCurrent();
                 const result = await read();
                 assertCurrent();
@@ -442,19 +463,11 @@ class ConnectedProbes {
     }
     async refreshContributors() {
         const router = this.host._backendRouter;
-        if (!router?.registry?.listWithFacet || this.driverSwitching || this.host._probeCoordinator?.anyActive?.()) {
-            return;
+        if (this.driverSwitching || this.host._probeCoordinator?.anyActive?.()) return false;
+        if (typeof router?.refreshContributorDiscovery === "function") {
+            return router.refreshContributorDiscovery();
         }
-        const primary = router.activeBackend?.();
-        const contributors = router.registry
-            .listWithFacet("discovery")
-            .filter(
-                (backend) =>
-                    backend.id !== primary?.id && typeof backend.facets?.discovery?.refreshDiscovery === "function"
-            );
-        await Promise.all(
-            contributors.map((backend) => backend.facets.discovery.refreshDiscovery().catch(() => false))
-        );
+        return false;
     }
     // The list's card shows each J-Link's driver and switches it; only an operation the driver blocks notifies.
     async refresh() {
@@ -601,12 +614,72 @@ class ConnectedProbes {
         this.refresh().catch((error) => console.error("Probe list refresh failed:", error.message));
     }
     async selectForAgent(params) {
-        if (!params || !validation.connectedProbeId(params.deviceId) || Object.keys(params).length !== 1)
-            throw Object.assign(new Error("Pass the exact deviceId from probe.list"), {
+        if (!params || typeof params !== "object" || Array.isArray(params)) {
+            throw Object.assign(new Error("Pass deviceId or rebindTarget: true"), {
                 code: "PROBE_SELECTION_INVALID"
             });
-        const view = await this.select(params.deviceId);
-        return { deviceId: view?.deviceId || "", probe: view?.debugger || "", state: view?.state || "unknown" };
+        }
+        const keys = Object.keys(params);
+        if (
+            !keys.length ||
+            keys.some((key) => key !== "deviceId" && key !== "rebindTarget") ||
+            (params.deviceId !== undefined && !validation.connectedProbeId(params.deviceId)) ||
+            (params.rebindTarget !== undefined && typeof params.rebindTarget !== "boolean") ||
+            (!params.deviceId && params.rebindTarget !== true)
+        ) {
+            throw Object.assign(new Error("Pass the exact deviceId from probe.list or rebindTarget: true"), {
+                code: "PROBE_SELECTION_INVALID"
+            });
+        }
+        let view = null;
+        if (params.deviceId) view = await this.select(params.deviceId);
+        if (params.rebindTarget !== true) {
+            return { deviceId: view?.deviceId || "", probe: view?.debugger || "", state: view?.state || "unknown" };
+        }
+        this.assertDriverIdle();
+        this.host._assertConnectionEditable?.({ probeSerial: true });
+        const targetDeviceId = view?.deviceId || params.deviceId || (await this.selectedDeviceId());
+        const scan = await this.scanTargets(targetDeviceId ? { deviceId: targetDeviceId } : {});
+        if (scan.state !== "complete") {
+            throw Object.assign(new Error("Could not verify connected target chip before rebinding"), {
+                code: scan.reason || "TARGET_NOT_CONNECTED"
+            });
+        }
+        const entry = targetDeviceId
+            ? scan.devices.find((item) => item.deviceId === targetDeviceId) ||
+              (scan.devices.length === 1 ? scan.devices[0] : null)
+            : scan.devices.length === 1
+              ? scan.devices[0]
+              : null;
+        if (!entry?.identity) {
+            throw Object.assign(new Error("Could not read target chip identity on the selected probe"), {
+                code: entry?.reason || "TARGET_NOT_CONNECTED"
+            });
+        }
+        const probe = view?.debugger || this.host._context?.workspaceState?.get?.(CACHE_KEYS.debugger) || "";
+        const target = scan.target || this.host._context?.workspaceState?.get?.(CACHE_KEYS.mcuCore) || "";
+        const router = this.host._backendRouter;
+        let identity;
+        if (router) {
+            const discovery = router.activeBackend?.()?.facets?.discovery;
+            if (typeof discovery?.rebindTarget !== "function") {
+                throw Object.assign(new Error("Target rebinding is not supported by the active backend"), {
+                    code: "BACKEND_UNSUPPORTED"
+                });
+            }
+            identity = await discovery.rebindTarget(probe, target, entry.identity);
+        } else {
+            identity = await this.host._probeConnectionService.rebindTarget(probe, target, entry.identity);
+        }
+        const refreshed = (await this.refresh()) || view;
+        return {
+            deviceId: entry.deviceId || targetDeviceId || refreshed?.deviceId || "",
+            probe: refreshed?.debugger || probe,
+            state: refreshed?.state || "selected",
+            reboundTarget: true,
+            targetIdentity: identity,
+            targetLabel: entry.targetLabel || describeTargetIdentity(identity, target)
+        };
     }
     // Makes a connected device the workspace's probe. A device of another family also switches the interface
     // script to that family's default, so the list and the next operation never disagree.
@@ -818,6 +891,31 @@ class ConnectedProbes {
         this.host._notices.clear("config", "probe-driver");
         this.assertDriverIdle();
         this.host._assertConnectionEditable({ probeSerial: true });
+        const router = this.host._backendRouter;
+        let driverService = this.host._probeDriverService;
+        let generation;
+        if (router) {
+            generation = router.currentGeneration();
+            const status = router.status?.();
+            if (status?.pending) {
+                throw Object.assign(new Error(this.host._t?.("backend.switchPending") || "Backend switch pending"), {
+                    code: "PROBE_CONFIGURATION_BUSY",
+                    i18nKey: "backend.switchPending"
+                });
+            }
+            const driverFacet = router.resolveFacet?.("driver", { allowOverlay: false })?.facet;
+            if (!driverFacet || (typeof driverFacet.isSupported === "function" && !driverFacet.isSupported())) {
+                throw Object.assign(new Error("USB driver switching is not supported by the active backend"), {
+                    code: "BACKEND_UNSUPPORTED"
+                });
+            }
+            driverService = driverFacet.service?.();
+            if (!driverService) {
+                throw Object.assign(new Error("USB driver service is unavailable for the active backend"), {
+                    code: "BACKEND_UNSUPPORTED"
+                });
+            }
+        }
         const lease = this.host._probeCoordinator.acquire("driverSwitch");
         this.driverSwitching = true;
         this._revision = (this._revision || 0) + 1;
@@ -834,6 +932,7 @@ class ConnectedProbes {
         try {
             this.host._webviewView?.webview.postMessage({ type: "probeDriverSwitch", busy: true });
             const choice = resolveTarget((await this.inventory().scan()).inventory);
+            if (generation !== undefined) router.assertGeneration(generation);
             if (target?.instanceId && choice.instanceId !== target.instanceId)
                 throw Object.assign(new Error("The selected J-Link changed; select its USB driver in the sidebar"), {
                     code: "PROBE_DRIVER_SELECTION_CHANGED",
@@ -842,8 +941,8 @@ class ConnectedProbes {
             if (choice.driver === driver) return;
             const result =
                 driver === "winusb"
-                    ? await this.host._probeDriverService.ensure(choice.connection)
-                    : await this.host._probeDriverService.restore(choice.connection);
+                    ? await driverService.ensure(choice.connection)
+                    : await driverService.restore(choice.connection);
             let verified;
             try {
                 verified = resolveTarget(driver === "winusb" ? result.inventory : result);

@@ -20,9 +20,16 @@ const { createFixture } = require("./helpers/service-fixture");
             "probeRsChip",
             "probeRsNativePath",
             "probeRsTargetDescription",
-            "trustedExternalFlash"
+            "trustedExternalFlash",
+            "flash.buildBeforeFlash",
+            "flash.make"
         ])
             await rejectsCode(store.update({ [key]: "untrusted" }), "CONFIG_KEY_FORBIDDEN");
+        const { SETTING_SCHEMAS } = require("../src/workspaceSettings");
+        assert.strictEqual(
+            SETTING_SCHEMAS["flash.make"].properties.target.pattern,
+            "^([A-Za-z0-9_./+][A-Za-z0-9_./+-]*)?$"
+        );
         await scenario("Resolve the executable from User settings even when workspace settings also specify it", () => {
             const original = fixture.vscode.workspace.getConfiguration;
             const userPath = path.join(temp, "user-helper");
@@ -159,6 +166,19 @@ const { createFixture } = require("./helpers/service-fixture");
         fs.rmSync(outside, { recursive: true, force: true });
     }
 
+    await scenario("Skip equal normalized workspace state without invalidating the selection", async () => {
+        const f = createFixture();
+        try {
+            const values = { elf: "firmware.elf", mcu: "same.cfg", debugger: "debug.cfg" };
+            await f.store.update(values);
+            f.store.beforeChange = () => assert.fail("unchanged connection");
+            f.context.workspaceState.update = () => assert.fail("unchanged state");
+            await f.store.update({ ...values, elf: f.elf });
+            assert.equal(f.changed, 1);
+        } finally {
+            f.dispose();
+        }
+    });
     await scenario("Roll back failed configuration updates and serialize settings writes", async () => {
         const fixture = createFixture();
         const original = fixture.context.workspaceState.update;
@@ -227,7 +247,6 @@ const { createFixture } = require("./helpers/service-fixture");
             const lease = coordinator.acquire("liveWatch");
             try {
                 await rejectsCode(store.update({ cmsisDapQuirk: "enable" }), "PROBE_CONFIGURATION_BUSY");
-                await rejectsCode(store.update({ "xrdap.spec": "serial:COM7" }), "PROBE_CONFIGURATION_BUSY");
                 assert.strictEqual(store.snapshot().cmsisDapQuirk, "auto");
                 assert.strictEqual((await store.update({ tclPort: 7777 })).tclPort, 7777);
             } finally {
@@ -420,21 +439,51 @@ const { createFixture } = require("./helpers/service-fixture");
                 store.update({ "experimental.externalGdb.target": "bad endpoint" }),
                 "EXTERNAL_GDB_INVALID"
             );
-            for (const validSpec of [
-                "",
-                "usb",
-                "usb:XR-001",
-                "tcp:probe.local:3241",
-                "serial:COM7",
-                "COM5",
-                "/dev/ttyUSB0"
+            assert.strictEqual(registered.includes("xrdap.spec"), true, "xrdap.spec remains a registered setting");
+            allow = false;
+            await rejectsCode(store.update({ "xrdap.spec": "tcp:192.168.1.25:3240" }), "CONFIRMATION_DENIED");
+            allow = true;
+            await rejectsCode(store.update({ "xrdap.spec": "bad-spec" }), "INVALID_CONFIG_VALUE");
+            assert.strictEqual(
+                (await store.update({ "xrdap.spec": " tcp:192.168.1.25:3240 " }))["xrdap.spec"],
+                "tcp:192.168.1.25:3240"
+            );
+            for (const removedKey of [
+                "xrdap.unlimitedPeriodUs",
+                "nearDap.mode",
+                "nearDap.port",
+                "nearDap.wifiHost",
+                "nearDap.peer",
+                "nearDap.peerSave",
+                "nearDap.unlimitedFrequencyHz",
+                "nearDap.baudrate",
+                "nearDap.sleInterval",
+                "nearDap.flashKeepAliveMs",
+                "nearDap.memoryAp"
             ]) {
-                const saved = await store.update({ "xrdap.spec": ` ${validSpec} ` });
-                assert.strictEqual(saved["xrdap.spec"], validSpec);
+                assert.strictEqual(registered.includes(removedKey), false, removedKey);
+                await rejectsCode(store.update({ [removedKey]: "value" }), "UNSUPPORTED_CONFIG");
             }
-            for (const invalidSpec of ["invalid", "usb:", "tcp:bad", "serial:", "serial:COM 7", "usb:a\nb"]) {
-                await rejectsCode(store.update({ "xrdap.spec": invalidSpec }), "INVALID_CONFIG_VALUE");
-            }
+            const manifest = require("../package.json");
+            const hiddenPalette = new Set(
+                (manifest.contributes.menus.commandPalette || [])
+                    .filter((entry) => entry.when === "false")
+                    .map((entry) => entry.command)
+            );
+            const visiblePalette = manifest.contributes.commands
+                .map((entry) => entry.command)
+                .filter((command) => !hiddenPalette.has(command));
+            assert.deepStrictEqual(visiblePalette, [
+                "mcu-vscode.folderDebug",
+                "mcu-vscode.folderAttachDebug",
+                "mcu-vscode.folderDownload",
+                "mcu-vscode.openLiveWatch",
+                "mcu-vscode.startRtt",
+                "mcu-vscode.stopRtt",
+                "mcu-vscode.switchWorkspaceSvd",
+                "mcu-vscode.resetWorkspaceConfig"
+            ]);
+            assert.deepStrictEqual([...hiddenPalette].sort(), ["mcu-vscode.rttClearTerminal", "mcu-vscode.rttFind"]);
             const context = { aborted: false };
             vscode.window.showWarningMessage = async (_title, _options, approve) => {
                 context.aborted = true;
@@ -448,16 +497,364 @@ const { createFixture } = require("./helpers/service-fixture");
             ]) {
                 const config = vscode.workspace.getConfiguration("emberprobe", level === 3 ? workspaceUri : undefined);
                 const previous = config.get(key);
+                const count = writes.length;
+                await store.update({ [key]: previous });
+                assert.strictEqual(writes.length, count, "An unchanged explicit setting needs no approval or write");
                 vscode.window.showWarningMessage = async (_title, _options, approve) => {
                     await config.update(key, concurrent, level);
                     assert.strictEqual(config.get(key), previous, "get retains its original snapshot");
                     assert.strictEqual(config.inspect(key)[field], concurrent, "inspect reads the current target");
                     return approve;
                 };
-                await rejectsCode(store.update({ [key]: values[key], debugger: "jlink.cfg" }), "CONFIG_UPDATE_STALE");
+                await rejectsCode(
+                    store.update({ [key]: level === 3 ? "localhost:5555" : "new.exe", debugger: "jlink.cfg" }),
+                    "CONFIG_UPDATE_STALE"
+                );
                 assert.strictEqual(store.snapshot()[key], concurrent);
                 assert.strictEqual(state.get("debugger"), "stlink.cfg");
             }
+        } finally {
+            dispose();
+        }
+    });
+
+    await scenario("reset only clears configuration and respects probe ownership and access decisions", async () => {
+        const { ConfigurationStore } = require("../src/services/configurationStore");
+        const folderUri = { fsPath: "/ws/fw", toString: () => "file:///ws/fw" };
+        const state = new Map([
+            ["elfPath", "build/app.elf"],
+            ["debugger", "stlink.cfg"],
+            ["mcuCore", "stm32f4x.cfg"],
+            ["svdPath", "chip.svd"],
+            ["mcu.iocPath", "demo.ioc2"],
+            ["mcu.preference.probeRsChip", "STM32F407VG"],
+            ["mcu.preference.flash.buildBeforeFlash", true],
+            ["emberprobeToolchain:file:///ws/fw", "/opt/arm/bin"],
+            ["emberprobe.agentAccess", "disabled"],
+            ["emberprobe.externalGdbPendingRelease", { cleanupConfirmed: false }],
+            ["watchList", [{ name: "important" }]],
+            ["custom.key", { nested: true }]
+        ]);
+        const values = {
+            global: new Map([["openocdPath", "C:/global/openocd.exe"]]),
+            workspace: new Map([["adapterSpeedKhz", 4000]]),
+            folder: new Map([["rtt.channels", [0, 1]]])
+        };
+        const updated = [];
+        let changed = null;
+        const makeCfg = (isFolder) => ({
+            get: (key, fallback) =>
+                isFolder && values.folder.has(key)
+                    ? values.folder.get(key)
+                    : values.workspace.has(key)
+                      ? values.workspace.get(key)
+                      : values.global.has(key)
+                        ? values.global.get(key)
+                        : fallback,
+            inspect: (key) => ({
+                globalValue: values.global.get(key),
+                workspaceValue: isFolder ? undefined : values.workspace.get(key),
+                workspaceFolderValue: isFolder ? values.folder.get(key) : undefined
+            }),
+            update: async (key, value, target) => {
+                updated.push({ key, value, target });
+                const bucket = target === 1 ? values.global : target === 2 ? values.workspace : values.folder;
+                if (value === undefined) bucket.delete(key);
+                else bucket.set(key, value);
+            }
+        });
+        const store = new ConfigurationStore({
+            vscode: {
+                ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
+                workspace: {
+                    workspaceFolders: [{ name: "fw", uri: folderUri }],
+                    getConfiguration: (_section, uri) => makeCfg(Boolean(uri))
+                }
+            },
+            context: {
+                workspaceState: {
+                    keys: () => [...state.keys()],
+                    get: (key) => state.get(key),
+                    update: async (key, value) => {
+                        if (value === undefined) state.delete(key);
+                        else state.set(key, value);
+                    }
+                }
+            },
+            cacheKeys: {
+                elfPath: "elfPath",
+                debugger: "debugger",
+                mcuCore: "mcuCore",
+                svdPath: "svdPath",
+                iocPath: "mcu.iocPath",
+                watchList: "watchList"
+            },
+            onChanged: async (changes) => {
+                changed = changes;
+            }
+        });
+        const previousRevision = store.revision;
+        const { ExternalDebugService } = require("../src/services/externalDebugService");
+        const { ProbeCoordinator } = require("../src/probeCoordinator");
+        const coordinator = new ProbeCoordinator();
+        const active = coordinator.acquire("download");
+        store.beforeChange = () => coordinator.assertAvailable("agentRead");
+        await assert.rejects(store.resetWorkspace(), { code: "PROBE_BUSY" });
+        assert.ok(state.has("elfPath"));
+        active.release();
+        const result = await store.resetWorkspace();
+        assert.strictEqual(state.get("emberprobe.agentAccess"), "disabled");
+        assert.ok(state.has("custom.key"));
+        assert.ok(state.has("watchList"));
+        const reloaded = new ExternalDebugService({ state: store.context.workspaceState, coordinator });
+        assert.ok(reloaded.held);
+        assert.strictEqual(values.workspace.size, 0);
+        assert.strictEqual(values.folder.size, 0);
+        assert.strictEqual(values.global.get("openocdPath"), "C:/global/openocd.exe");
+        assert.ok(result.clearedStateKeys.includes("elfPath"));
+        assert.ok(result.clearedStateKeys.includes("mcu.preference.probeRsChip"));
+        assert.ok(result.clearedStateKeys.includes("mcu.preference.flash.buildBeforeFlash"));
+        assert.ok(result.clearedStateKeys.includes("emberprobeToolchain:file:///ws/fw"));
+        assert.ok(!result.clearedStateKeys.includes("emberprobe.agentAccess"));
+        assert.strictEqual(state.has("mcu.preference.probeRsChip"), false);
+        assert.strictEqual(state.has("mcu.preference.flash.buildBeforeFlash"), false);
+        assert.strictEqual(state.has("emberprobeToolchain:file:///ws/fw"), false);
+        assert.deepStrictEqual(result.clearedSettings, ["adapterSpeedKhz", "fw:rtt.channels"]);
+        assert.strictEqual(store.revision, previousRevision + 1);
+        assert.deepStrictEqual(changed, {
+            reset: true,
+            elf: "",
+            svd: "",
+            mcu: "",
+            debugger: "",
+            iocPath: ""
+        });
+    });
+
+    await scenario(
+        "reset workspace command clears chip info, SVD bindings, probe selection and runtime caches",
+        async () => {
+            const { createProvider } = require("./helpers/load-provider");
+            const { CACHE_KEYS } = require("../src/cacheKeys");
+            const { SELECTED_PROBE_KEY, LEGACY_SUCCESS_KEY } = require("../src/services/probeSelectionStore");
+            const { SOURCE_KEY } = require("../src/services/memoryAnalysisController");
+            const posted = [];
+            const infoMessages = [];
+            const panelMessages = [];
+            const workspaceSettings = new Map([
+                ["adapterSpeedKhz", 4000],
+                ["flash.buildBeforeFlash", true]
+            ]);
+            const globalSettings = new Map([["openocdPath", "C:/global/openocd.exe"]]);
+            const makeCfg = () => ({
+                get: (key, fallback) =>
+                    workspaceSettings.has(key)
+                        ? workspaceSettings.get(key)
+                        : globalSettings.has(key)
+                          ? globalSettings.get(key)
+                          : fallback,
+                inspect: (key) => ({
+                    globalValue: globalSettings.get(key),
+                    workspaceValue: workspaceSettings.get(key),
+                    workspaceFolderValue: undefined
+                }),
+                update: async (key, value, target) => {
+                    if (target === 2) {
+                        if (value === undefined) workspaceSettings.delete(key);
+                        else workspaceSettings.set(key, value);
+                    }
+                }
+            });
+            let folderUri;
+            const env = createProvider({
+                vscode: {
+                    ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
+                    Uri: {
+                        file: (fsPath) => ({ fsPath, scheme: "file", toString: () => `file://${fsPath}` }),
+                        joinPath: (base, ...parts) => {
+                            const joined = path.join(base.fsPath, ...parts);
+                            return { fsPath: joined, scheme: "file", toString: () => `file://${joined}` };
+                        }
+                    },
+                    workspace: {
+                        isTrusted: true,
+                        get workspaceFolders() {
+                            return folderUri ? [{ name: "fw", uri: folderUri }] : [];
+                        },
+                        getWorkspaceFolder: () => (folderUri ? { name: "fw", uri: folderUri } : undefined),
+                        getConfiguration: () => makeCfg(),
+                        findFiles: async () => []
+                    },
+                    window: {
+                        showInformationMessage: (message) => infoMessages.push(message),
+                        showWarningMessage: async () => undefined,
+                        showErrorMessage: async () => undefined
+                    },
+                    debug: {}
+                }
+            });
+            folderUri = env.vscode.Uri.file(env.root);
+            try {
+                const { provider, context } = env;
+                provider._webviewView = {
+                    visible: true,
+                    webview: {
+                        postMessage: (message) => {
+                            posted.push(message);
+                            return Promise.resolve(true);
+                        }
+                    }
+                };
+                provider._sidebarReady = true;
+                provider._livePanels.set(1, {
+                    panelId: 1,
+                    watchKey: CACHE_KEYS.watchList,
+                    ready: true,
+                    latestSamples: new Map([["tick", { name: "tick", value: 1 }]]),
+                    post: (message) => panelMessages.push(message)
+                });
+                provider._connectedProbes.refresh = async () => {};
+                provider.refreshOpenOcdStatus = () => {};
+                provider._renderWebview = () => Promise.resolve();
+
+                await context.workspaceState.update(CACHE_KEYS.elfPath, path.join(env.root, "app.elf"));
+                await context.workspaceState.update(CACHE_KEYS.debugger, "cmsis-dap.cfg");
+                await context.workspaceState.update(CACHE_KEYS.mcuCore, "stm32f4x.cfg");
+                await context.workspaceState.update(CACHE_KEYS.svdPath, "/svd/device.svd");
+                await context.workspaceState.update(CACHE_KEYS.watchList, [{ name: "tick", type: "u32" }]);
+                await context.workspaceState.update("emberprobe.agentAccess", "disabled");
+                await context.workspaceState.update("mcu.preference.probeRsChip", "STM32F407VG");
+                await context.workspaceState.update(SELECTED_PROBE_KEY, {
+                    version: 3,
+                    probe: "cmsis-dap.cfg",
+                    probeSerial: "SER123",
+                    family: "cmsis-dap",
+                    deviceId: "dev-1",
+                    source: "user"
+                });
+                await context.workspaceState.update(LEGACY_SUCCESS_KEY, { version: 1, probe: "cmsis-dap.cfg" });
+                await context.workspaceState.update("mcu.jlinkDriverWarningIgnored", true);
+                await context.workspaceState.update(SOURCE_KEY, { "app.elf": { mapFile: "app.map" } });
+                await context.workspaceState.update("deployment.activeProfileId", "ext-qspi");
+                await context.workspaceState.update("deployment.lastMode", "external");
+                await context.workspaceState.update("liveWatch.unlimitedSampling", true);
+                await context.workspaceState.update("liveWatch.pointerExpandedOnly", false);
+                await context.workspaceState.update("liveWatch.manualSamplingSpeedKhz", 8000);
+                await provider._firmwareRecord.record({
+                    elf: path.join(env.root, "app.elf"),
+                    sha256: "a".repeat(64)
+                });
+                await provider._svdManager.library.bind(folderUri, "b".repeat(64));
+
+                provider._chipInfoService.info = { core: "Cortex-M4", deviceId: "0x413", uid: "11223344" };
+                provider._chipInfoService.infoConnection = { probe: "cmsis-dap.cfg", target: "stm32f4x.cfg" };
+                provider._chipInfoService.infoBackend = { id: "openocd" };
+                provider._chipInfoService.infoGeneration = 3;
+                provider._probeConnectionService.targetReadings.set("dev-1|", { cpuid: "410FC241" });
+                provider._probeConnectionService.issuedChecks.set("chk-1", { probe: "cmsis-dap.cfg" });
+                provider._probeConnectionService.targetMismatch = { target: "stm32f4x.cfg" };
+                provider._resolvedProbeConnection = { probe: "cmsis-dap.cfg" };
+                provider._sampling._unlimitedRequested = true;
+                provider._sampling.pointerExpandedOnly = false;
+                provider._sampling.lastManualSpeedKhz = 8000;
+                provider._notices.notify("chip", "chip", { level: "error", key: "chip.readFailed" });
+                let chipOutputCleared = false;
+                provider._chipOutput = { clear: () => (chipOutputCleared = true) };
+                provider._getMemoryAnalysisController().lastRegions = [{ name: "RAM", used: 10, total: 100 }];
+
+                await provider.commandHandlers["mcu-vscode.resetWorkspaceConfig"]();
+
+                assert.strictEqual(provider._chipInfoService.info, null);
+                assert.strictEqual(provider._chipInfoService.infoConnection, null);
+                assert.strictEqual(provider._chipInfoService.infoBackend, null);
+                assert.strictEqual(provider._chipInfoService.infoGeneration, null);
+                assert.strictEqual(chipOutputCleared, true);
+                assert.ok(
+                    posted.some((m) => m.type === "chipInfo" && m.info === null),
+                    "reset posts chipInfo: null to clear the sidebar chip card"
+                );
+                assert.ok(
+                    posted.some((m) => m.type === "chipInfoStatus" && m.state === "idle" && m.key === "chip.notRead"),
+                    "reset posts idle chipInfoStatus"
+                );
+                assert.deepStrictEqual(provider._svdManager.library.bindings(), {});
+                assert.ok(
+                    posted.some((m) => m.type === "svdStatus" && m.state === "idle" && m.key === "svd.notConfigured"),
+                    "reset clears workspace SVD binding and notifies sidebar"
+                );
+                assert.strictEqual(provider._connectedProbes.selection().get(), null);
+                assert.strictEqual(context.workspaceState.get("mcu.jlinkDriverWarningIgnored"), undefined);
+                assert.strictEqual(provider._probeConnectionService.targetReadings.size, 0);
+                assert.strictEqual(provider._probeConnectionService.issuedChecks.size, 0);
+                assert.strictEqual(provider._probeConnectionService.targetMismatch, null);
+                assert.strictEqual(provider._resolvedProbeConnection, null);
+                assert.strictEqual(provider._firmwareRecord.saved(), null);
+                assert.strictEqual(context.workspaceState.get(SOURCE_KEY), undefined);
+                assert.deepStrictEqual(provider._memoryAnalysisController.lastRegions, []);
+                assert.strictEqual(context.workspaceState.get("deployment.activeProfileId"), undefined);
+                assert.strictEqual(context.workspaceState.get("deployment.lastMode"), undefined);
+                assert.strictEqual(context.workspaceState.get("liveWatch.unlimitedSampling"), undefined);
+                assert.strictEqual(context.workspaceState.get("liveWatch.pointerExpandedOnly"), undefined);
+                assert.strictEqual(context.workspaceState.get("liveWatch.manualSamplingSpeedKhz"), undefined);
+                assert.strictEqual(provider._sampling.unlimitedEnabled(), false);
+                assert.strictEqual(provider._sampling.pointerExpandedOnly, true);
+                assert.strictEqual(provider._sampling.lastManualSpeedKhz, undefined);
+                assert.strictEqual(provider._notices.has("chip", "chip"), false);
+                assert.ok(
+                    posted.some((m) => m.type === "buildBeforeFlashStatus" && m.enabled === false),
+                    "reset syncs buildBeforeFlashStatus back to default"
+                );
+                assert.ok(panelMessages.some((m) => m.type === "liveUnlimited" && m.enabled === false));
+                assert.ok(panelMessages.some((m) => m.type === "pointerSampling" && m.expandedOnly === true));
+                // Preserves access decisions, watch list, and global settings.
+                assert.strictEqual(context.workspaceState.get("emberprobe.agentAccess"), "disabled");
+                assert.deepStrictEqual(context.workspaceState.get(CACHE_KEYS.watchList), [
+                    { name: "tick", type: "u32" }
+                ]);
+                assert.strictEqual(globalSettings.get("openocdPath"), "C:/global/openocd.exe");
+                assert.strictEqual(infoMessages.length, 1);
+            } finally {
+                await env.dispose();
+            }
+        }
+    );
+
+    await scenario("Normalize leading target/ and interface/ prefixes in mcu and debugger config", async () => {
+        const { store, state, dispose } = createFixture();
+        try {
+            const updated = await store.update({
+                mcu: "target/stm32h7x.cfg",
+                debugger: "interface/cmsis-dap.cfg"
+            });
+            assert.strictEqual(updated.mcu, "stm32h7x.cfg");
+            assert.strictEqual(updated.debugger, "cmsis-dap.cfg");
+            assert.strictEqual(state.get("mcu"), "stm32h7x.cfg");
+            assert.strictEqual(state.get("debugger"), "cmsis-dap.cfg");
+
+            const vendor = await store.update({ mcu: "target/geehy/apm32f4x.cfg" });
+            assert.strictEqual(vendor.mcu, "geehy/apm32f4x.cfg");
+
+            await rejectsCode(store.update({ mcu: "target/../evil.cfg" }), "INVALID_MCU");
+            await rejectsCode(store.update({ mcu: "STM32H750VBTx" }), "INVALID_MCU");
+            await rejectsCode(store.update({ debugger: "interface/" }), "INVALID_DEBUGGER");
+        } finally {
+            dispose();
+        }
+    });
+
+    await scenario("Normalize optional emberprobe. prefix and name offending keys in schema errors", async () => {
+        const { store, dispose } = createFixture();
+        try {
+            const updated = await store.update({ "emberprobe.rtos": "FreeRTOS" });
+            assert.strictEqual(updated.rtos, "FreeRTOS");
+            await rejectsCode(store.update({ "emberprobe.backend": "probe-rs" }), "CONFIG_KEY_FORBIDDEN");
+            await rejectsCode(store.update({ rtos: "FreeRTOS", "emberprobe.rtos": "" }), "INVALID_CONFIG_VALUE");
+            await rejectsCode(store.update({ "emberprobe.": "x" }), "UNSUPPORTED_CONFIG");
+            await assert.rejects(
+                () => store.update({ "rtt.channels": [{ index: 0, unknownChannelField: true }] }),
+                (error) =>
+                    error.code === "INVALID_CONFIG_VALUE" && /unknownChannelField/.test(String(error.message || ""))
+            );
         } finally {
             dispose();
         }

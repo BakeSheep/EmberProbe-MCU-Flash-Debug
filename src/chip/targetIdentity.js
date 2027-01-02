@@ -174,31 +174,54 @@ function targetMatchesModel(identity, target) {
     return core ? STM32_SERIES_CORES[series].includes(core) : null;
 }
 
+function isAllZeroHex(text) {
+    if (typeof text !== "string") return false;
+    const stripped = text.trim().replace(/^0x/i, "");
+    return stripped.length > 0 && /^0+$/.test(stripped);
+}
+
+function allZeroIdentityFields(identity) {
+    if (!identity || typeof identity !== "object") return [];
+    return FIELDS.filter((field) => isAllZeroHex(identity[field]));
+}
+
+function classifyTargetMismatch(expected, observed, field = "") {
+    const normalized = normalizeTargetIdentity(observed);
+    const allZeroFields = allZeroIdentityFields(normalized || observed);
+    if (!normalized || allZeroFields.length > 0 || (field && !normalized[field])) {
+        return { kind: "suspected_sleep_or_bus_fault", allZeroFields };
+    }
+    return { kind: "different_chip", allZeroFields: [] };
+}
+
 function targetMismatchError(targetCheck, observed, field) {
     const expected = normalizeTargetIdentity(targetCheck?.expected);
+    const normalizedObserved = normalizeTargetIdentity(observed);
+    const classification = classifyTargetMismatch(expected, observed, field);
     const params = {
         expected: describeTargetIdentity(expected, targetCheck?.target) || "-",
-        actual: describeTargetIdentity(observed, targetCheck?.target) || "-"
+        actual: describeTargetIdentity(normalizedObserved, targetCheck?.target) || "-"
     };
-    return Object.assign(
-        new Error(
-            `The target chip differs from the one automatic mode recorded (${params.expected} → ${params.actual})`
-        ),
-        {
-            code: "PROBE_TARGET_MISMATCH",
-            category: "user_decision",
-            retryable: false,
-            i18nKey: "probe.targetMismatch",
-            i18nParams: params,
-            details: {
-                checkId: targetCheck?.checkId || "",
-                target: targetCheck?.target || "",
-                field,
-                expected,
-                observed: normalizeTargetIdentity(observed)
-            }
+    const message =
+        classification.kind === "suspected_sleep_or_bus_fault"
+            ? `Target identity reading is all-zero or unavailable (${params.expected} → ${params.actual}); target may be in sleep/WFI, unpowered, or SWD fault`
+            : `The target chip differs from the one automatic mode recorded (${params.expected} → ${params.actual})`;
+    return Object.assign(new Error(message), {
+        code: "PROBE_TARGET_MISMATCH",
+        category: classification.kind === "suspected_sleep_or_bus_fault" ? "target_connection" : "user_decision",
+        retryable: classification.kind === "suspected_sleep_or_bus_fault",
+        i18nKey: "probe.targetMismatch",
+        i18nParams: params,
+        details: {
+            checkId: targetCheck?.checkId || "",
+            target: targetCheck?.target || "",
+            field,
+            expected,
+            observed: normalizedObserved,
+            mismatchKind: classification.kind,
+            ...(classification.allZeroFields.length ? { allZeroFields: classification.allZeroFields } : {})
         }
-    );
+    });
 }
 
 // The identity each check observed, by check id, for recording after the operation succeeds. Sessions that
@@ -269,6 +292,9 @@ function targetCheckMonitor(targetCheck) {
 
 module.exports = {
     normalizeTargetIdentity,
+    isAllZeroHex,
+    allZeroIdentityFields,
+    classifyTargetMismatch,
     targetCheckCommand,
     parseTargetIdentityLine,
     withTargetCheck,

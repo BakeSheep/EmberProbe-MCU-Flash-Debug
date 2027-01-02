@@ -398,12 +398,17 @@ function stopStandaloneSampling(controller, options = {}) {
                     controller._lease?.release();
                     controller.closing = false;
                     controller.captureAdaptiveSpeed(session);
+                    if (!controller.intent) {
+                        controller.agentChart = null;
+                        controller.invalidateConsumerTypes();
+                    }
+                    const keepIntent = !!controller.intent;
                     controller.host._rtt?.onSessionsChanged();
                     controller.host._postConsumerStatuses(
-                        preserveIntent && controller.host._debugBridge.hasSession
+                        keepIntent && controller.host._debugBridge.hasSession
                             ? controller.host._debugBridge.status()
                             : {
-                                  key: preserveIntent ? "live.restoring" : "sb.stopped",
+                                  key: keepIntent ? "live.restoring" : "sb.stopped",
                                   source: "none",
                                   connectionState: "disconnected"
                               }

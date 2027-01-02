@@ -26,7 +26,6 @@ function shouldRecordServerSuccess(server) {
         server.options?.recordConnectionSuccess !== false
     );
 }
-const { resolveExternalSettings } = require("./externalDebugService");
 const path = require("path");
 const { assertWriteIdentity } = require("../hardware/probeConnection");
 const { requiresFlashBounds } = require("../hardware/openocdFlash");
@@ -111,21 +110,69 @@ class DebugLaunch {
             }))
         );
     }
+    _externalBackend(config = null) {
+        const router = this._router();
+        return (
+            (config ? router.findExternalBackendForConfiguration?.(config) : null) ||
+            router.resolveExternalBackend?.() ||
+            null
+        );
+    }
+    _externalService(config = null) {
+        return this._externalBackend(config)?.facets?.debug?.service?.() || this.host._externalDebug || null;
+    }
+    _isExternalSession(session) {
+        if (!session) return false;
+        const router = this._router();
+        return Boolean(router.findExternalBackendForSession?.(session) || this._externalService()?.matches?.(session));
+    }
     get starting() {
         return this.host._probeCoordinator?.isActive("debugStart") ?? false;
     }
     // Start debugging. startOptions.attach keeps a managed OpenOCD but sends an attach request that only halts,
     // without reset or download, to preserve the current state.
     adapterDescriptor(session, executable) {
-        const mode =
-            session.configuration.servertype === "external"
-                ? "external"
-                : session.configuration.__emberprobeBackendId || this._router().activeBackend().id;
-        return new this._vscode.DebugAdapterExecutable(
-            executable.command,
-            [...(executable.args || []), "--emberprobe-mode=" + mode],
-            executable.options
-        );
+        const router = this._router();
+        const externalBackend = router.findExternalBackendForSession?.(session);
+        const backend =
+            externalBackend ||
+            (session.configuration.__emberprobeBackendId
+                ? router.getBackend?.(session.configuration.__emberprobeBackendId)
+                : null) ||
+            router.activeBackend();
+        const mode = externalBackend ? "external" : session.configuration.__emberprobeBackendId || backend.id;
+        const caps = session.configuration.__emberprobeCapabilities || backend?.facets?.debug?.capabilities || {};
+        const args = [...(executable.args || []), "--emberprobe-mode=" + mode];
+        if (caps.dataBreakpoints === false) args.push("--emberprobe-no-data-breakpoints");
+        if (caps.rtos === false) args.push("--emberprobe-no-rtos");
+        if (caps.supportsRestart === false || externalBackend) args.push("--emberprobe-no-restart");
+        return new this._vscode.DebugAdapterExecutable(executable.command, args, executable.options);
+    }
+
+    _assertStartNotBusy(interactive, warn) {
+        if (this.host._agentOps.readRunning) {
+            if (!interactive)
+                throw Object.assign(new Error("The debug probe is busy with agentRead"), {
+                    code: "PROBE_BUSY",
+                    activeOperation: "agentRead",
+                    details: { activeOperation: "agentRead", requestedOperation: "debugStart" }
+                });
+            return warn("msg.agentReadBusy");
+        }
+        if (this.commandPending || this.starting) {
+            if (!interactive)
+                throw Object.assign(new Error("A debug session is already starting"), {
+                    code: "PROBE_BUSY",
+                    activeOperation: "debugStart",
+                    details: { activeOperation: "debugStart", requestedOperation: "debugStart" }
+                });
+            return warn("msg.debugBusy");
+        }
+        // Agent attachment can halt the target. Only the IDE can hand off an active Live Watch.
+        const coordinator = this.host._probeCoordinator;
+        if (!interactive && coordinator?.anyActive(["liveWatch", "liveStart"]))
+            coordinator.assertAvailable("debugStart");
+        return true;
     }
 
     async start(resource, configuration, interactive = true, startOptions) {
@@ -142,12 +189,11 @@ class DebugLaunch {
             return false;
         };
         try {
-            if (configuration?.servertype === "external")
+            if (router.findExternalBackendForConfiguration?.(configuration))
                 throw new Error("Use an explicit F5 external attach configuration");
-            this.host._externalDebug?.assertPhysicalAvailable();
+            this._externalService()?.assertPhysicalAvailable();
             const operation = router.requireOperation(feature);
-            if (this.host._agentOps.readRunning) return warn("msg.agentReadBusy");
-            if (this.commandPending || this.starting) return warn("msg.debugBusy");
+            if (!this._assertStartNotBusy(interactive, warn)) return false;
             this.commandPending = true;
             this.host._postProbeOperationStatus();
             ownsPending = true;
@@ -155,7 +201,7 @@ class DebugLaunch {
             this.startupErrorReported = false;
             this.startupFailureCleanedUp = false;
             const startup = configuration?.performanceTrace ? startupTrace() : null;
-            const serverOptions = normalizeDebugServerOptions(configuration || {});
+            const serverOptions = normalizeDebugServerOptions(configuration || {}, false, router);
             operation.facet?.validateConfig?.(configuration || {}, serverOptions, undefined, request);
             const backend = this.host._samplingConfiguration;
             const debugFacet = operation.facet;
@@ -276,6 +322,7 @@ class DebugLaunch {
                 }
             }
             if (serverOptions.serverGroup) {
+                router.assertAvailable("multicoreDebug");
                 const grouped = await this.prepareGroupedConfiguration({
                     folder: workspaceFolder,
                     executable: openocdPath,
@@ -305,11 +352,12 @@ class DebugLaunch {
                 startAccepted = true;
                 return addPeripheralViewerSvd(grouped, cleanWindowsPath(grouped.svdPath) || svdPath);
             }
-            await this.prepareProbe(workspaceFolder);
+            await this.prepareProbe(workspaceFolder, interactive);
             startup?.phase("prepare");
             probePrepared = true;
             assertBackend();
             this.startLease = this.host._probeCoordinator.acquire("debugStart");
+            if (this.host._probeCoordinator.idleClosing) await this.host._probeCoordinator.waitForIdleRelease();
             const cwd = effectiveConfig.cwd || workspaceFolder.uri.fsPath;
             const managed =
                 typeof debugFacet.startManagedDebug === "function"
@@ -709,7 +757,7 @@ class DebugLaunch {
         return this.lifecycle.arm(debugStartupTimeoutMs(config), () => this.recoverStartupTimeout());
     }
     matchesManagedSession(session) {
-        if (this.host._externalDebug?.matches(session)) return true;
+        if (this._externalService()?.matches(session)) return true;
         if (this.managedGroup) return !!this.managedGroup.match(session);
         return !!(
             session &&
@@ -734,7 +782,7 @@ class DebugLaunch {
         let group = this.managedGroup;
         const created = !group;
         if (!group) {
-            await this.prepareProbe(folder);
+            await this.prepareProbe(folder, interactive);
             try {
                 assertBackend();
                 this.startLease = this.host._probeCoordinator.acquire("debugStart");
@@ -774,7 +822,15 @@ class DebugLaunch {
         }
         try {
             if (debugConfig.request !== "attach") assertWriteIdentity(group.controller.options);
-            this.host._probeConnectionService.assertCurrent(group.controller);
+            const router = this._router();
+            if (typeof router?.assertSessionCurrent === "function") {
+                router.assertSessionCurrent(group.controller, {
+                    probeConnectionService: this.host._probeConnectionService,
+                    purpose: "debug"
+                });
+            } else {
+                this.host._probeConnectionService.assertCurrent(group.controller);
+            }
             const tcp = debugConfig.request !== "attach" && isTcpBackend(group.controller.options);
             const prepared = {
                 ...debugConfig,
@@ -891,7 +947,8 @@ class DebugLaunch {
         );
     }
     async handleStartupFailure(session, message) {
-        if (this.host._externalDebug?.active) {
+        const externalService = this._externalService();
+        if (externalService?.active) {
             this.reportStartupFailure(message);
             const externalSession = this.findManagedSession(session);
             if (externalSession) {
@@ -909,7 +966,7 @@ class DebugLaunch {
                 this.host._debugBridge.detach(externalSession);
             }
             this.clearStartupWatchdog({ kind: "failed" });
-            await this.host._externalDebug.finish(externalSession);
+            await externalService.finish(externalSession);
             return;
         }
         if (this.startupFailureCleanedUp) return;
@@ -1100,11 +1157,20 @@ class DebugLaunch {
         }, 150);
     }
     async externalSettingsChanged() {
-        await this.host._externalDebug.releaseIfDisabled();
+        await this._externalService()?.releaseIfDisabled();
     }
     async prepareExternal(folder, config) {
         if (!this._vscode.workspace.isTrusted) throw new Error("Debugging requires a trusted workspace");
-        const connection = resolveExternalSettings(frontendConfiguration(this._vscode, folder.uri));
+        const router = this._router();
+        const externalBackend = this._externalBackend(config);
+        const externalDebugFacet = externalBackend?.facets?.debug;
+        const externalService = externalDebugFacet?.service?.() || this.host._externalDebug;
+        if (!externalDebugFacet || !externalService) {
+            throw Object.assign(new Error("External GDB backend is not registered"), {
+                code: "BACKEND_UNSUPPORTED"
+            });
+        }
+        const connection = externalDebugFacet.resolveSettings(folder);
         if (this.commandPending || this.starting || this.managedServer || this.host._debugBridge.hasAnySession)
             throw Object.assign(new Error("Stop the active debug session before external attach"), {
                 code: "PROBE_BUSY"
@@ -1122,7 +1188,8 @@ class DebugLaunch {
                     ...config,
                     executable: config.executable || this.host._context.workspaceState.get(CACHE_KEYS.elfPath)
                 },
-                folder
+                folder,
+                router
             );
             if (!validated.executable) throw new Error("A valid ELF executable is required");
             const tools = await this._modules.ensureDebugTools(
@@ -1145,7 +1212,7 @@ class DebugLaunch {
             );
             const svd = cleanWindowsPath(validated.svdFile || (await this.host._svdManager.pathForDebug(folder)));
             const rtos = resolveRtos(validated, own.get("rtos", ""));
-            if (!own.get("experimental.externalGdb.enabled", false))
+            if (externalBackend.resolveCapabilities?.({ folder })?.attachDebug?.state !== "available")
                 throw new Error("External GDB was disabled during startup");
             const stoppedAgent = this.host._agentOps.stopReadIfRunning();
             if (stoppedAgent) await stoppedAgent;
@@ -1154,8 +1221,9 @@ class DebugLaunch {
             if (this.host._sampling.inUse) await this.host._sampling.stop({ preserveIntent: true });
             this.host._debugBridge.setWorkspace(folder);
             // Freeze settings read at entry. No probe detection or extra TCP readiness connection.
-            const reservation = await this.host._externalDebug.reserve(folder.uri.fsPath, connection);
+            const reservation = await externalService.reserve(folder.uri.fsPath, connection);
             reserved = true;
+            const caps = externalDebugFacet.capabilities || {};
             const result = {
                 ...validated,
                 ...tools,
@@ -1164,20 +1232,26 @@ class DebugLaunch {
                 gdbTarget: reservation.gdbTarget,
                 __emberprobeExternalMode: reservation.mode,
                 __emberprobeManagedToken: reservation.token,
+                __emberprobeCapabilities: {
+                    dataBreakpoints: caps.dataBreakpoints !== false,
+                    rtos: caps.rtos !== false,
+                    supportsRestart: caps.supportsRestart === true,
+                    preProgrammedByServer: caps.preProgrammedByServer === true
+                },
                 rtos,
                 ...(svd ? { svdFile: svd } : {})
             };
             this.armStartupWatchdog();
             return addPeripheralViewerSvd(result, cleanWindowsPath(result.svdPath) || svd);
         } catch (error) {
-            if (reserved) await this.host._externalDebug.finish();
+            if (reserved) await externalService.finish();
             throw error;
         } finally {
             this.commandPending = false;
             this.host._postProbeOperationStatus();
         }
     }
-    async prepareProbe(folder) {
+    async prepareProbe(folder, interactive = true) {
         this.host._connectedProbes.assertDriverIdle();
         this.host._debugBridge.setWorkspace(folder || this.host._commandContext().folder);
         // A session that ended with an unconfirmed OpenOCD exit leaves its server reachable; retry
@@ -1188,11 +1262,17 @@ class DebugLaunch {
                 code: "PROBE_BUSY"
             });
         }
+        this.host._probeCoordinator?.assertAvailable(
+            "debugStart",
+            interactive ? ["agentRead", "rtt", "liveWatch", "liveStart"] : ["rtt"]
+        );
         const agentStopped = this.host._agentOps.stopReadIfRunning();
         if (agentStopped) await agentStopped;
         // RTT releases its probe hold and re-attaches to the managed debug server once it is ready.
         const rttYielded = this.host._rtt?.yieldForRestart("debug");
         if (rttYielded) await rttYielded;
+        // A sampling lease may have been acquired while RTT detached.
+        if (!interactive) this.host._probeCoordinator?.assertAvailable("debugStart");
         if (this.host._sampling.inUse) {
             const stopped = this.host._sampling.stop({ preserveIntent: true });
             if (stopped) await stopped;
@@ -1216,7 +1296,7 @@ class DebugLaunch {
     handleSessionStart(session) {
         if (!session || !isSupportedDebugSession(session)) return;
         if (this.terminatedSessionIds.has(session.id)) return;
-        this.host._externalDebug?.bind(session);
+        this._externalService()?.bind(session);
         const grouped = this.managedGroup?.bind(session);
         if (this.lifecycle.pending && this.matchesManagedSession(session)) this.lifecycle.session = session;
         this.host._debugReadPlanKey = debugReadPlanKey(this.host._sampling.activeReadPlan());
@@ -1244,7 +1324,8 @@ class DebugLaunch {
     }
     handleAdapterMessage(session, message) {
         this.host._sidebarDataBreakpoints?.adapterMessage(session, message);
-        void this.host._externalDebug?.message(session, message).catch(console.error);
+        const externalService = this._externalService();
+        void externalService?.message(session, message).catch(console.error);
         if (
             message?.type === "event" &&
             message.event === "emberprobe.firmwareConsistency" &&
@@ -1257,10 +1338,11 @@ class DebugLaunch {
         ) {
             this.host._firmwareRecord?.observeRuntime(session.id, message.body);
         }
+        const isExternal = this._isExternalSession(session);
         if (
             message?.type === "event" &&
             message.event === "emberprobe.firmwareLoaded" &&
-            !this.host._externalDebug?.matches(session) &&
+            !isExternal &&
             this.matchesManagedSession(session)
         ) {
             const { cwd, executable } = session.configuration || {};
@@ -1281,7 +1363,7 @@ class DebugLaunch {
         if (message?.type === "response" && ["launch", "attach"].includes(message.command) && matches) {
             if (!message.success) {
                 const errorMsg = message.message || message.body?.error?.format;
-                if (session.configuration?.servertype === "external") this.clearStartupWatchdog({ kind: "failed" });
+                if (isExternal) this.clearStartupWatchdog({ kind: "failed" });
                 else this.reportStartupFailure(errorMsg);
             } else {
                 const wasPending = !!this.lifecycle?.pending;
@@ -1289,7 +1371,7 @@ class DebugLaunch {
                 this._notifyRttIfStartupReady(wasPending);
                 if (
                     !this.terminatedSessionIds.has(session.id) &&
-                    session.configuration?.servertype !== "external" &&
+                    !isExternal &&
                     shouldRecordServerSuccess(this.managedServer)
                 ) {
                     void this.host._probeConnectionService.recordSuccess(this.managedServer?.options);
@@ -1307,7 +1389,7 @@ class DebugLaunch {
             this.host._rtt?.resumeAfterDebugTransition?.(this.managedServer);
     }
     handleAdapterRequest(session, message) {
-        void this.host._externalDebug?.request(session, message).catch(console.error);
+        void this._externalService()?.request(session, message).catch(console.error);
         this.host._debugBridge.handleRequest(session, message);
     }
     // VS Code clears activeDebugSession only after the terminate event, so a session already torn down here
@@ -1335,10 +1417,11 @@ class DebugLaunch {
     }
     // Returns whether sampling should be restored after the probe has been released.
     async _releaseTerminatedSession(session) {
-        if (this.host._externalDebug?.matches(session)) {
+        const externalService = this._externalService();
+        if (externalService?.matches(session)) {
             this.clearStartupWatchdog({ kind: "terminated" });
             this.host._debugBridge.detach(session);
-            await this.host._externalDebug.finish(session);
+            await externalService.finish(session);
             this.host._sampling.intent = false;
             this.host._debugBridge.setIntent(false);
             return false;
@@ -1375,7 +1458,7 @@ class DebugLaunch {
     }
     async restoreSampling() {
         if (this.host._shutdownPromise) return;
-        if (this.host._externalDebug?.held) return;
+        if (this._externalService()?.held) return;
         if (this.managedGroup?.members.size) return;
         if (this.host._debugBridge.hasAnySession) {
             this.host._postConsumerStatuses(this.host._debugBridge.status());

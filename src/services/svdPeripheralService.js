@@ -1,4 +1,5 @@
 "use strict";
+const { fitPage } = require("./agentPage");
 
 const fs = require("fs");
 const crypto = require("crypto");
@@ -80,6 +81,16 @@ function dimIndexes(node, count) {
         const end = Number(range[2]);
         if (Number.isSafeInteger(start) && Number.isSafeInteger(end) && Math.abs(end - start) + 1 === count)
             return Array.from({ length: count }, (_, index) => String(start + index * Math.sign(end - start || 1)));
+    }
+    const alphaRange = raw.match(/^([A-Z])-([A-Z])$/u) || raw.match(/^([a-z])-([a-z])$/u);
+    if (alphaRange) {
+        const start = alphaRange[1].charCodeAt(0);
+        const end = alphaRange[2].charCodeAt(0);
+        if (Math.abs(end - start) + 1 === count) {
+            return Array.from({ length: count }, (_, index) =>
+                String.fromCharCode(start + index * Math.sign(end - start || 1))
+            );
+        }
     }
     throw Object.assign(new Error(`Invalid SVD dimIndex: ${raw}`), { code: "INVALID_SVD_DIMENSION" });
 }
@@ -191,6 +202,12 @@ function normalizeFields(registerNode, register, defaults, budget) {
                 throw Object.assign(new Error(`SVD field exceeds register width: ${register.path}.${name}`), {
                     code: "INVALID_SVD_FIELD"
                 });
+            const fieldMax = (1n << BigInt(bits.bitWidth)) - 1n;
+            const inheritedConstraint =
+                defaults.writeConstraint?.kind === "range" && defaults.writeConstraint.maximum > fieldMax
+                    ? undefined
+                    : defaults.writeConstraint;
+            const fieldConstraint = parseWriteConstraint(node?.writeConstraint, integer) ?? inheritedConstraint;
             return {
                 name,
                 path: `${register.path}.${name}`,
@@ -200,7 +217,7 @@ function normalizeFields(registerNode, register, defaults, budget) {
                 access: properties.access || register.access,
                 readAction: properties.readAction || register.readAction,
                 modifiedWriteValues: properties.modifiedWriteValues || register.modifiedWriteValues,
-                writeConstraint: properties.writeConstraint,
+                writeConstraint: fieldConstraint,
                 enumerations: enumerations(node, budget)
             };
         })
@@ -435,11 +452,16 @@ function assertReadable(register) {
         });
 }
 
+function isSpecialWriteValues(value) {
+    return !!value && value !== "modify";
+}
+
 function assertWritable(register, field) {
+    const allowedSibling = (entry) => entry.access === NORMAL_WRITE_ACCESS || entry.access === "read-only";
     if (
-        register.access !== NORMAL_WRITE_ACCESS ||
+        (field ? !allowedSibling(register) : register.access !== NORMAL_WRITE_ACCESS) ||
         (field && field.access !== NORMAL_WRITE_ACCESS) ||
-        register.fields.some((entry) => entry.access !== NORMAL_WRITE_ACCESS)
+        register.fields.some((entry) => (field ? !allowedSibling(entry) : entry.access !== NORMAL_WRITE_ACCESS))
     )
         throw Object.assign(
             new Error(`Peripheral target is not ordinary read-write: ${field?.path || register.path}`),
@@ -449,9 +471,9 @@ function assertWritable(register, field) {
         );
     assertReadable(register);
     if (
-        register.modifiedWriteValues ||
-        field?.modifiedWriteValues ||
-        register.fields.some((entry) => entry.modifiedWriteValues)
+        isSpecialWriteValues(register.modifiedWriteValues) ||
+        isSpecialWriteValues(field?.modifiedWriteValues) ||
+        register.fields.some((entry) => isSpecialWriteValues(entry.modifiedWriteValues))
     )
         throw Object.assign(
             new Error(`Peripheral target has special write semantics: ${field?.path || register.path}`),
@@ -567,6 +589,18 @@ class SvdPeripheralService {
         const peripheralFilter = String(params.peripheral || "")
             .trim()
             .toLowerCase();
+        const paged = params.start !== undefined || params.count !== undefined;
+        const { start = 0, count = 50, includeFields = true } = params;
+        if (
+            !Number.isSafeInteger(start) ||
+            start < 0 ||
+            !Number.isInteger(count) ||
+            count < 1 ||
+            count > 200 ||
+            typeof includeFields !== "boolean"
+        )
+            throw Object.assign(new Error("Invalid SVD register page"), { code: "INVALID_PARAMS" });
+        let total = 0;
         const peripherals = model.peripherals
             .map((peripheral) => ({
                 ...peripheral,
@@ -585,6 +619,10 @@ class SvdPeripheralService {
                                 .includes(query)
                         );
                     })
+                    .filter(() => {
+                        const index = total++;
+                        return !paged || (index >= start && index < start + count);
+                    })
                     .map((register) => ({
                         ...register,
                         writeConstraint: jsonConstraint(register.writeConstraint),
@@ -592,19 +630,28 @@ class SvdPeripheralService {
                             register.resetValue === undefined ? undefined : hex(register.resetValue, register.size),
                         resetMask:
                             register.resetMask === undefined ? undefined : hex(register.resetMask, register.size),
-                        fields: register.fields.map((field) => ({
-                            ...field,
-                            writeConstraint: jsonConstraint(field.writeConstraint),
-                            enumerations: field.enumerations.map((entry) => ({
-                                ...entry,
-                                value: hex(entry.value, field.bitWidth),
-                                mask: entry.mask === null ? undefined : hex(entry.mask, field.bitWidth)
-                            }))
-                        }))
+                        fields: !includeFields
+                            ? undefined
+                            : register.fields.map((field) => ({
+                                  ...field,
+                                  writeConstraint: jsonConstraint(field.writeConstraint),
+                                  enumerations: field.enumerations.map((entry) => ({
+                                      ...entry,
+                                      value: hex(entry.value, field.bitWidth),
+                                      mask: entry.mask === null ? undefined : hex(entry.mask, field.bitWidth)
+                                  }))
+                              }))
                     }))
             }))
-            .filter((peripheral) => peripheral.registers.length || (!query && !peripheralFilter));
-        return { svd: model.svd, peripherals };
+            .filter((peripheral) => peripheral.registers.length || (!paged && !query && !peripheralFilter));
+        const page = { svd: model.svd, peripherals };
+        if (!paged) return page;
+        return fitPage(
+            { ...page, start, total, ...(start + count < total ? { nextStart: start + count } : {}) },
+            "peripherals",
+            start,
+            true
+        );
     }
 
     async _withAccess(method, args, write = false) {
@@ -720,15 +767,26 @@ class SvdPeripheralService {
     }
 
     _guard(write = false) {
+        const inspection = this.debugBridge.inspectionEpoch;
+        const checkInspection = () => {
+            if (!write && !this.transport?.live && inspection !== this.debugBridge.inspectionEpoch)
+                throw Object.assign(new Error("Peripheral inspection context changed"), {
+                    code: "DEBUG_STATE_CHANGED"
+                });
+        };
         if (this.transport) {
             this.transport.guard();
-            return this.transport.guard;
+            return () => {
+                this.transport.guard();
+                checkInspection();
+            };
         }
         this.debugBridge.assertPausedAccess({ write });
         const session = this.debugBridge.activeSession;
         const before = this.debugBridge.agentStatus();
         return () => {
             this.debugBridge.assertPausedAccess({ write });
+            checkInspection();
             const current = this.debugBridge.agentStatus();
             if (
                 session !== this.debugBridge.activeSession ||
@@ -775,7 +833,10 @@ class SvdPeripheralService {
                 const next = ordered[index];
                 const contiguous = next.address === previous.address + previous.bytes;
                 const withinLimit = next.address + next.bytes - group[0].address <= 4096;
+                // Paused DAP readMemory does not preserve narrow 8/16-bit bus widths when merged.
+                const narrowPausedDap = !this.transport && previous.bytes < 4;
                 if (
+                    narrowPausedDap ||
                     !contiguous ||
                     !withinLimit ||
                     next.bytes !== previous.bytes ||
@@ -860,6 +921,17 @@ class SvdPeripheralService {
         return values;
     }
 
+    _readContext() {
+        const session = this.debugBridge.agentStatus();
+        if (session.state !== "paused" || !session.session?.id) return { session };
+        return {
+            session,
+            sessionId: session.session.id,
+            stopEpoch: session.epoch,
+            inspectionEpoch: this.debugBridge.inspectionEpoch || 0
+        };
+    }
+
     async readForView(targets, generation) {
         if (this.accessProvider) return this._withAccess("readForView", [targets, generation]);
         const model = await this.model();
@@ -903,7 +975,8 @@ class SvdPeripheralService {
             guard();
         }
         const values = await this._readRegisters(model, registers, guard, true);
-        const output = requested.map((target) => {
+        guard();
+        const output = targets.map((target) => {
             if (errors.has(target)) return errors.get(target);
             const register = targetRegisters.get(target);
             const value = values.get(register.path);
@@ -911,10 +984,37 @@ class SvdPeripheralService {
             delete value._bytes;
             return value;
         });
-        return { session: this.debugBridge.agentStatus(), registers: output };
+        return { ...this._readContext(), registers: output };
     }
 
     async read(params = {}) {
+        if (params.includeFields !== undefined && typeof params.includeFields !== "boolean")
+            throw Object.assign(new Error("includeFields must be boolean"), { code: "INVALID_PARAMS" });
+        if (params.partial === true) {
+            if (
+                !Array.isArray(params.targets) ||
+                !params.targets.length ||
+                params.targets.length > 64 ||
+                params.targets.some((t) => typeof t !== "string" || !t.trim())
+            )
+                throw Object.assign(new Error("Choose 1..64 SVD targets"), { code: "INVALID_PARAMS" });
+            const result = await this.readForView(params.targets, params.accessGeneration);
+            if (params.includeFields === false) for (const row of result.registers) delete row.fields;
+            const failedIndices = [];
+            for (let index = 0; index < result.registers.length; index++) {
+                if (result.registers[index]?.error) failedIndices.push(index);
+            }
+            const failed = failedIndices.length;
+            const succeeded = result.registers.length - failed;
+            return {
+                ...result,
+                partial: failed > 0,
+                status: failed === 0 ? "ok" : succeeded > 0 ? "partial" : "error",
+                succeeded,
+                failed,
+                ...(failed > 0 ? { failedIndices } : {})
+            };
+        }
         if (this.accessProvider) return this._withAccess("read", [params]);
         const model = await this.model();
         const guard = this._guard();
@@ -944,14 +1044,16 @@ class SvdPeripheralService {
         if (!unique.size)
             throw Object.assign(new Error("No peripheral targets supplied"), { code: "NO_PERIPHERAL_TARGETS" });
         const values = await this._readRegisters(model, [...unique.values()], guard);
+        guard();
         const registers = [];
         for (const register of unique.values()) {
             const decoded = values.get(register.path);
             delete decoded._value;
             delete decoded._bytes;
+            if (params.includeFields === false) delete decoded.fields;
             registers.push(decoded);
         }
-        return { svd: model.svd, session: this.debugBridge.agentStatus(), registers };
+        return { svd: model.svd, ...this._readContext(), registers };
     }
 
     async _writePlan(model, writes, guard = this._guard(true)) {
@@ -978,6 +1080,7 @@ class SvdPeripheralService {
         for (const { register, changes } of grouped.values()) {
             const snapshot = await this._readRegister(model, register, guard);
             let written = snapshot._value;
+            let writtenMask = 0n;
             const requested = [];
             for (const change of changes) {
                 if (!change.field) {
@@ -993,6 +1096,12 @@ class SvdPeripheralService {
                     const value = parseWriteValue(change.raw, change.field, change.field.bitWidth);
                     const shift = BigInt(change.field.bitOffset);
                     const mask = ((1n << BigInt(change.field.bitWidth)) - 1n) << shift;
+                    if ((writtenMask & mask) !== 0n)
+                        throw Object.assign(
+                            new Error(`Overlapping peripheral field writes in ${register.path}: ${change.target}`),
+                            { code: "DUPLICATE_PERIPHERAL_WRITE" }
+                        );
+                    writtenMask |= mask;
                     written = (written & ~mask) | (value << shift);
                 }
                 requested.push({ target: change.target, value: String(change.raw) });
@@ -1035,17 +1144,28 @@ class SvdPeripheralService {
 
     async _write(params, fromUi = false) {
         if (this.accessProvider) return this._withAccess("_write", [params, fromUi], true);
-        const model = await this.model();
-        const guard = this._guard(true);
-        const plan = await this._writePlan(model, params.writes, guard);
-        guard();
+        let model, guard, plan;
+        try {
+            model = await this.model();
+            guard = this._guard(true);
+            plan = await this._writePlan(model, params.writes, guard);
+            guard();
+        } catch (error) {
+            if (error && typeof error === "object" && !error.stage) error.stage = "plan";
+            throw error;
+        }
         let permissionMode = fromUi ? "direct-ui" : "once";
         if (!fromUi) {
-            if (!params.confirmationId) {
-                const permission = this.authorization.request(plan);
-                if (permission.confirmationRequired) return permission;
+            try {
+                if (!params.confirmationId) {
+                    const permission = this.authorization.request(plan);
+                    if (permission.confirmationRequired) return permission;
+                }
+                permissionMode = this.authorization.authorize(plan, params.confirmationId).mode;
+            } catch (error) {
+                if (error && typeof error === "object" && !error.stage) error.stage = "authorize";
+                throw error;
             }
-            permissionMode = this.authorization.authorize(plan, params.confirmationId).mode;
         }
         const results = [];
         let attempted = null;
@@ -1077,6 +1197,7 @@ class SvdPeripheralService {
                 if (!verified && !this.transport?.live)
                     throw Object.assign(new Error(`Peripheral write read-back mismatch for ${item.register}`), {
                         code: "PERIPHERAL_WRITE_VERIFY_FAILED",
+                        stage: "verify",
                         details: { expected: item.written, readBack: readBack.value }
                     });
                 results.push({
@@ -1092,6 +1213,7 @@ class SvdPeripheralService {
                 });
             }
         } catch (error) {
+            if (error && typeof error === "object" && !error.stage) error.stage = "execute";
             error.details = {
                 ...error.details,
                 completed: results,

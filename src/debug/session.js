@@ -22,6 +22,17 @@ const { debugError, adapterLanguage, localizeError } = require("./errors");
 const { SymbolDirectory } = require("./symbolDirectory");
 const { FreeRtosSnapshot } = require("../services/freeRtosSnapshot");
 const { safePath } = require("./stl");
+const {
+    interruptWithFallback,
+    probeAttachResumeOnStop,
+    closeManaged,
+    listAdapterBreakpoints,
+    withHoverNoCall,
+    indexedHover,
+    resolveEmptyEvaluation,
+    applyBreakpoints,
+    sessionCapability
+} = require("./sessionHelpers");
 const { normalizeDebugImages, DebugImages } = require("../services/debugImages");
 const { normalizeDebugServerOptions, normalizeStartupTrace } = require("../services/debugConfiguration");
 const { initializePrettyPrinting } = require("../services/prettyPrinting");
@@ -55,13 +66,16 @@ class EmberDebugSession extends DebugSession {
     constructor(options = {}) {
         super();
         this.mode = options.mode;
+        this.initialCapabilities = options.capabilities || null;
         this.runtimeVerifier = null;
+        this.clock = options.clock || require("../samplingClock").SYSTEM_CLOCK;
         this.mi = options.mi || new MiClient();
         this.miFailure = null;
         this.running = false;
         this.executionEpoch = 0;
         this.ready = false;
         this.ended = false;
+        this.managedCleanup = false;
         this.config = {};
         // Launch sets the sidebar's language; emberprobe.setLanguage follows a later switch.
         this.lang = adapterLanguage();
@@ -99,7 +113,9 @@ class EmberDebugSession extends DebugSession {
         this.requestContext = new AsyncLocalStorage();
         const command = this.mi.command.bind(this.mi);
         this.mi.command = (...args) => {
-            const cleanup = args[0] === "-gdb-exit" || (args[0] === "-target-disconnect" && this.disconnecting);
+            const cleanup =
+                args[0] === "-gdb-exit" ||
+                (this.disconnecting && (args[0] === "-target-disconnect" || this.managedCleanup));
             if (!cleanup) this.checkRequest();
             const task = this.requestContext.getStore();
             if (task) task.miCount++;
@@ -270,7 +286,8 @@ class EmberDebugSession extends DebugSession {
     }
     checkRequest() {
         if (this.disconnecting || this.ended) throw debugError("sessionEnded", "Debug session ended");
-        if ((this.requestContext.getStore() || this.activeRequest)?.cancelled)
+        const store = this.requestContext.getStore();
+        if (store ? store.cancelled : this.activeRequest?.cancelled)
             throw new Error("Debug read cancelled by execution control; refresh after stopping");
     }
     beginDisconnect() {
@@ -281,6 +298,11 @@ class EmberDebugSession extends DebugSession {
             this.hoverEvaluations.clear();
             this.variableStore.reset();
             this.handles.clear();
+            this.disconnectWatchpointNumbers = [];
+            for (const store of [this.dataBreakpoints?.native, this.dataBreakpoints?.sidebar]) {
+                if (!store?.owned) continue;
+                for (const number of store.owned.keys()) this.disconnectWatchpointNumbers.push(number);
+            }
             this.dataBreakpoints.clear();
         }
         // Capabilities are local metadata. Even a pipelined initialize/disconnect handshake
@@ -325,15 +347,25 @@ class EmberDebugSession extends DebugSession {
         await this.mi.stop();
     }
     onRecord(record) {
-        if (this.disconnecting || this.ended) return;
+        if (this.ended) return;
+        if (this.disconnecting) {
+            if (this.managedCleanup && record.kind === "*" && record.class === "stopped") {
+                this.running = false;
+                for (const waiter of this.stopWaiters) waiter.resolve();
+                this.stopWaiters.clear();
+            }
+            return;
+        }
         if (record.kind === "=") {
             this.onBreakpointRecord(record);
             return this.onAsyncThreadRecord(record);
         }
         if (record.kind !== "*") return;
         if (record.class === "running") {
+            this.fallbackStop = false;
             this.executionEpoch++;
             this.runtimeVerifier?.invalidate();
+            this.dataBreakpoints.clearExecutionErrors?.();
             this.running = true;
             this.selectedFrame = undefined;
             this.hoverEvaluations.clear();
@@ -346,6 +378,16 @@ class EmberDebugSession extends DebugSession {
             if (this.ready) this.sendEvent(new ContinuedEvent(this.stopThreadId(), true));
         }
         if (record.class !== "stopped") return;
+        if (
+            this.fallbackStop &&
+            !this.running &&
+            record.data.reason === "signal-received" &&
+            ["SIGINT", "SIGTRAP"].includes(record.data["signal-name"])
+        ) {
+            this.fallbackStop = false;
+            return;
+        }
+        this.fallbackStop = false;
         this.executionEpoch++;
         this.running = false;
         if (this.varCleanupWaitingForStop) {
@@ -376,7 +418,11 @@ class EmberDebugSession extends DebugSession {
             return;
         }
         this.scheduleBreakpointSync();
-        const internal = this.internalStop && reason === "signal-received" && record.data["signal-name"] === "SIGINT";
+        this.dataBreakpoints.clearExecutionErrors?.();
+        const internal =
+            this.internalStop &&
+            reason === "signal-received" &&
+            ["SIGINT", "SIGTRAP"].includes(record.data["signal-name"]);
         if (this.internalStop) this.internalStop.interrupted = !!internal;
         for (const waiter of this.stopWaiters) waiter.resolve(record);
         this.stopWaiters.clear();
@@ -395,8 +441,24 @@ class EmberDebugSession extends DebugSession {
     }
     reportStop(event) {
         this.sendEvent(event);
-        if (this.runtimeVerifier)
-            this.requestContext.exit(() => void this.runtimeVerifier.verify().catch(console.error));
+        if (this.runtimeVerifier && !this.disconnecting && !this.ended) {
+            const verifyTask = { read: true, background: true, cancelled: false, execute: null };
+            verifyTask.execute = () =>
+                this.requestContext.run(verifyTask, async () => {
+                    if (verifyTask.cancelled || this.running || this.disconnecting || this.ended) return;
+                    try {
+                        await this.runtimeVerifier.verify();
+                    } catch (error) {
+                        if (!verifyTask.cancelled) console.error(error);
+                    }
+                });
+            this.requests.push(verifyTask);
+            if (!this.requestLoop) {
+                this.requestLoop = true;
+                const loop = Promise.resolve().then(() => this.drainRequests());
+                this.queue = Promise.all([this.queue, loop]).then(() => {});
+            }
+        }
     }
     updateBreakpoint(item, bkpt, notify = true) {
         const dap = { ...item.dap };
@@ -601,21 +663,8 @@ class EmberDebugSession extends DebugSession {
             throw debugError("staleReference", "Stale or invalid debug reference");
         return value;
     }
-    async interrupt() {
-        if (!this.running) return;
-        let waiter;
-        let timer;
-        const stopped = new Promise((resolve, reject) => {
-            waiter = { resolve, reject };
-            this.stopWaiters.add(waiter);
-            timer = setTimeout(() => reject(debugError("stopTimeout", "Timed out waiting for target to stop")), 5000);
-        });
-        try {
-            await Promise.all([stopped, this.mi.command("-exec-interrupt --all")]);
-        } finally {
-            clearTimeout(timer);
-            this.stopWaiters.delete(waiter);
-        }
+    interrupt() {
+        return interruptWithFallback(this);
     }
     async selectFrame(id) {
         const frame = this.reference(id, "frame");
@@ -763,7 +812,7 @@ class EmberDebugSession extends DebugSession {
         this.mi.timeoutMs = debugMiTimeoutMs(this.config);
         if (this.config.serverGroup || external)
             this.sendEvent(new Event("capabilities", { capabilities: { supportsRestartRequest: false } }));
-        if (native && this.mode !== "probe-rs")
+        if (!sessionCapability(this, "dataBreakpoints", true) && this.initialCapabilities?.dataBreakpoints !== false)
             this.sendEvent(new Event("capabilities", { capabilities: { supportsDataBreakpoints: false } }));
         const rtos = typeof args.rtos === "string" ? args.rtos.trim() : "";
         this.config.rtos = rtos;
@@ -811,9 +860,11 @@ class EmberDebugSession extends DebugSession {
             if (!threads.length || threads.some((thread) => thread.state !== "stopped"))
                 throw debugError("externalNotStopped", "The probe-rs target did not stop");
         } else if (!external && attach) {
+            this.resumeOnStop = await probeAttachResumeOnStop(this);
             await this.mi.command(`-interpreter-exec console ${quote("monitor halt")}`);
             trace?.phase("halt");
         } else if (!external) {
+            this.resumeOnStop = true;
             await this.mi.command(`-interpreter-exec console ${quote("monitor reset halt")}`);
             trace?.phase("reset");
             const download = await this.debugImages.download(executableStamp);
@@ -826,6 +877,8 @@ class EmberDebugSession extends DebugSession {
             await this.reportFirmware(download, executableStamp);
         }
         await this.debugImages.hooks(attach ? "postAttachCommands" : "postLaunchCommands");
+        if ((attach ? this.config.postAttachCommands : this.config.postLaunchCommands)?.length)
+            this.mayCallFunctionsDirty = true;
         trace?.phase("postHooks");
         if (external) {
             const threads = threadList(await this.mi.command("-thread-info"));
@@ -903,87 +956,8 @@ class EmberDebugSession extends DebugSession {
             }
         };
     }
-    async setBreakpoints(args, functions) {
-        if (!this.ready) throw debugError("notInitialized", "Debugger is not initialized");
-        const source = args.source?.path;
-        if (!functions && !source) throw debugError("sourceRequired", "A source path is required");
-        const key = functions ? "functions" : source;
-        const old = this.breakpoints.get(key) || new Map();
-        const updated = new Map();
-        const results = [];
-        const resume = this.running;
-        const requested = args.breakpoints || [];
-        const wanted = new Set(
-            requested.map((bp) => JSON.stringify([functions ? bp.name : bp.line, bp.condition || ""]))
-        );
-        const noOp =
-            requested.every(
-                (bp) =>
-                    !bp.hitCondition &&
-                    !bp.logMessage &&
-                    (functions
-                        ? typeof bp.name === "string" && bp.name.length > 0
-                        : Number.isInteger(bp.line) && bp.line > 0)
-            ) &&
-            wanted.size === old.size &&
-            [...old.keys()].every((identity) => wanted.has(identity));
-        if (noOp)
-            return {
-                breakpoints: requested.map(
-                    (bp) => old.get(JSON.stringify([functions ? bp.name : bp.line, bp.condition || ""]))?.dap
-                )
-            };
-        this.internalStop = resume ? { interrupted: false } : null;
-        try {
-            if (resume) await this.interrupt();
-            for (const [identity, item] of old) {
-                if (!wanted.has(identity)) {
-                    await this.mi.command(`-break-delete ${item.number}`);
-                    old.delete(identity);
-                }
-            }
-            for (const bp of args.breakpoints || []) {
-                const identity = JSON.stringify([functions ? bp.name : bp.line, bp.condition || ""]);
-                if (updated.has(identity)) {
-                    results.push(updated.get(identity).dap);
-                    continue;
-                }
-                if (old.has(identity)) {
-                    updated.set(identity, old.get(identity));
-                    results.push(old.get(identity).dap);
-                    old.delete(identity);
-                    continue;
-                }
-                try {
-                    if (bp.hitCondition || bp.logMessage)
-                        throw debugError("hitConditionUnsupported", "Hit conditions and logpoints are not supported");
-                    if (!functions && (!Number.isInteger(bp.line) || bp.line < 1))
-                        throw debugError("invalidBreakpointLine", "Invalid breakpoint line");
-                    const location = functions ? bp.name : `${this.remoteSource(source)}:${bp.line}`;
-                    if (!location) throw debugError("functionRequired", "A function name is required");
-                    const result = await this.mi.command(
-                        `-break-insert ${bp.condition ? `-c ${quote(bp.condition)} ` : ""}${quote(location)}`
-                    );
-                    const bkpt = result.bkpt;
-                    const stored = {
-                        number: bkpt.number,
-                        dap: { id: this.nextBreakpoint++, verified: false, line: bp.line }
-                    };
-                    this.updateBreakpoint(stored, bkpt, false);
-                    updated.set(identity, stored);
-                    results.push(stored.dap);
-                } catch (error) {
-                    results.push({ verified: false, message: error.message, line: bp.line });
-                }
-            }
-            for (const item of old.values()) await this.mi.command(`-break-delete ${item.number}`);
-            this.breakpoints.set(key, updated);
-            return { breakpoints: results };
-        } finally {
-            const interrupted = this.internalStop?.interrupted;
-            this.internalStop = null;
-            if (resume && interrupted && !this.ended) await this.resumeAfterInternalStop();
-        }
+    setBreakpoints(args, functions) {
+        return applyBreakpoints(this, args, functions);
     }
     async execute(command) {
         this.checkRequest();
@@ -1117,7 +1091,12 @@ class EmberDebugSession extends DebugSession {
             throw debugError("expressionRequired", "Provide a nonempty expression of at most 16384 characters");
         if (args.context === "hover") safePath(args.expression);
         else this.hoverEvaluations.clear();
-        const frame = args.frameId ? await this.selectFrame(args.frameId) : this.selectedFrame;
+        const frame = args.frameId
+            ? await this.selectFrame(args.frameId)
+            : this.selectedFrame ||
+              (this.threadAware && Number.isInteger(this.thread) && this.thread >= 1 && this.threads.has(this.thread)
+                  ? { thread: this.thread, level: 0 }
+                  : undefined);
         const expression = args.expression.trim();
         const hoverKey = args.context === "hover" && frame ? `${frame.thread}:${frame.level}:${expression}` : null;
         if (hoverKey) {
@@ -1150,20 +1129,31 @@ class EmberDebugSession extends DebugSession {
                 this.selectedFrame = frame;
             }
         }
-        const context = frame ? this.variableStore.stl.context(frame) : undefined;
-        if (context && frame) context.frameKey = `${frame.thread}:${frame.level}`;
-        const item = await this.createVariable(expression, frame);
-        const node = this.variableStore.nodes.get(item.name);
-        await this.variableStore.stl.prepare(node, context);
-        await this.variableStore.metadata(node, context);
-        if (hoverKey && !node.stl && !Number(node.item.numchild) && node.item.dynamic !== "1")
-            this.hoverEvaluations.set(hoverKey, node);
-        const { name: _name, value, ...metadata } = this.variable(item);
-        return { result: value, ...metadata };
+        const runEval = async () => {
+            const context = frame ? this.variableStore.stl.context(frame) : undefined;
+            if (context && frame) context.frameKey = `${frame.thread}:${frame.level}`;
+            let node;
+            try {
+                const item = await this.createVariable(expression, frame);
+                node = this.variableStore.nodes.get(item.name);
+                await this.variableStore.stl.prepare(node, context);
+                await this.variableStore.metadata(node, context);
+                await resolveEmptyEvaluation(this, node, expression);
+            } catch (error) {
+                if (args.context !== "hover") throw error;
+                node = await indexedHover(this, expression, frame, context, error);
+            }
+            if (hoverKey && node.item.name && !node.stl && !Number(node.item.numchild) && node.item.dynamic !== "1")
+                this.hoverEvaluations.set(hoverKey, node);
+            const { name: _name, value, ...metadata } = this.variableStore.present(node);
+            return { result: value, ...metadata };
+        };
+        return args.context === "hover" ? withHoverNoCall(this, runEval) : runEval();
     }
     async evaluateConsole(args) {
         this.checkRequest();
         if (!this.ready) throw debugError("notInitialized", "Debugger is not initialized");
+        this.mayCallFunctionsDirty = true;
         const command = args.expression;
         if (
             typeof command !== "string" ||
@@ -1230,11 +1220,12 @@ class EmberDebugSession extends DebugSession {
     async setExpression(args) {
         if (typeof args.value !== "string" || !args.value.trim())
             throw debugError("valueRequired", "Provide an expression value");
+        const expression = String(args.expression || "").trim();
         await this.evaluate(args);
         // Find the root by its expression: STL preparation may have materialized additional nodes.
         const root = [...this.variableStore.nodes.values()]
             .reverse()
-            .find((entry) => entry.expression === args.expression && entry.root === entry);
+            .find((entry) => entry.expression === expression && entry.root === entry);
         if (!root?.item.name || root.readOnly)
             throw debugError("expressionReadOnly", "Expression is read only or unavailable");
         const generation = this.variableStore.snapshot(root.frame);
@@ -1262,14 +1253,14 @@ class EmberDebugSession extends DebugSession {
                     supportsConfigurationDoneRequest: true,
                     supportsFunctionBreakpoints: true,
                     supportsConditionalBreakpoints: true,
-                    supportsDataBreakpoints: this.mode !== "probe-rs",
+                    supportsDataBreakpoints: sessionCapability(this, "dataBreakpoints", true),
                     supportsSetVariable: true,
                     supportsSetExpression: true,
                     supportsEvaluateForHovers: true,
                     supportsDelayedStackTraceLoading: true,
                     supportsReadMemoryRequest: true,
                     supportsWriteMemoryRequest: true,
-                    supportsRestartRequest: this.mode !== "external",
+                    supportsRestartRequest: sessionCapability(this, "supportsRestart", this.mode !== "external"),
                     supportsTerminateRequest: true
                 };
             case "launch":
@@ -1287,21 +1278,24 @@ class EmberDebugSession extends DebugSession {
             case "setFunctionBreakpoints":
                 return this.setBreakpoints(args, true);
             case "dataBreakpointInfo":
-                if (this.config?.__emberprobeNativeDebug)
-                    return { dataId: null, description: "Data breakpoints require OpenOCD" };
+                if (!sessionCapability(this, "dataBreakpoints", true))
+                    return {
+                        dataId: null,
+                        description: "Data breakpoints are unavailable with the active debug backend"
+                    };
                 return this.dataBreakpoints.info(args);
             case "setDataBreakpoints":
-                if (this.config?.__emberprobeNativeDebug)
+                if (!sessionCapability(this, "dataBreakpoints", true))
                     return {
                         breakpoints: (args.breakpoints || []).map(() => ({
                             verified: false,
-                            message: "Data breakpoints require OpenOCD"
+                            message: "Data breakpoints are unavailable with the active debug backend"
                         }))
                     };
                 return this.dataBreakpoints.set(args);
             case "emberprobe.sidebarDataBreakpoints":
-                if (this.config?.__emberprobeNativeDebug)
-                    throw Object.assign(new Error("Data breakpoints require OpenOCD"), {
+                if (!sessionCapability(this, "dataBreakpoints", true))
+                    throw Object.assign(new Error("Data breakpoints are unavailable with the active debug backend"), {
                         i18nKey: "backend.dataBreakpoints"
                     });
                 return this.dataBreakpoints.request(args);
@@ -1403,6 +1397,7 @@ class EmberDebugSession extends DebugSession {
                     ].map(([name, scopeKind, expensive]) => ({
                         name,
                         expensive,
+                        ...(scopeKind === "locals" ? { presentationHint: "locals" } : {}),
                         variablesReference: this.handleFor({ kind: "scope", scopeKind, frame, frameId: args.frameId })
                     }))
                 };
@@ -1412,12 +1407,17 @@ class EmberDebugSession extends DebugSession {
             case "evaluate":
                 return this.evaluate(args);
             case "emberprobe.rtosSnapshot":
-                if (this.mode === "probe-rs" || this.config?.__emberprobeNativeDebug)
-                    throw Object.assign(new Error("RTOS task inspection is unavailable with probe-rs"), {
-                        code: "BACKEND_UNSUPPORTED",
-                        i18nKey: "backend.rtos"
-                    });
+                if (!sessionCapability(this, "rtos", true))
+                    throw Object.assign(
+                        new Error("RTOS task inspection is unavailable with the active debug backend"),
+                        {
+                            code: "BACKEND_UNSUPPORTED",
+                            i18nKey: "backend.rtos"
+                        }
+                    );
                 return new FreeRtosSnapshot(this).snapshot(args);
+            case "emberprobe.listBreakpoints":
+                return listAdapterBreakpoints(this);
             case "emberprobe.setLanguage":
                 this.lang = adapterLanguage(args.lang);
                 return {};
@@ -1432,6 +1432,12 @@ class EmberDebugSession extends DebugSession {
             case "writeMemory":
                 return this.memory(command, args);
             case "pause":
+                if (!this.running && this.ready) {
+                    const event = new StoppedEvent("pause", this.stopThreadId());
+                    /** @type {any} */ (event.body).allThreadsStopped = true;
+                    this.sendEvent(event);
+                    return {};
+                }
                 await this.interrupt();
                 return {};
             case "continue":
@@ -1442,6 +1448,21 @@ class EmberDebugSession extends DebugSession {
                 // --thread is atomic, unlike -thread-select followed by the command, which would act
                 // on whatever task the user last browsed. Never combine it with --all.
                 const thread = await this.ensureThread(args.threadId);
+                if (
+                    command !== "continue" &&
+                    this.rtosAware &&
+                    thread !== null &&
+                    Number.isInteger(this.thread) &&
+                    this.thread >= 1 &&
+                    thread !== this.thread
+                ) {
+                    throw Object.assign(
+                        new Error(
+                            `Cannot ${command} blocked/non-current RTOS task ${thread}; current running task is ${this.thread}. Step task ${this.thread} or set a breakpoint and continue.`
+                        ),
+                        { code: "DEBUG_THREAD_NOT_CURRENT" }
+                    );
+                }
                 this.controlPending = true;
                 try {
                     const operation = { continue: "continue", next: "next", stepIn: "step", stepOut: "finish" }[
@@ -1487,7 +1508,10 @@ class EmberDebugSession extends DebugSession {
             case "terminate":
                 this.beginDisconnect();
                 if (this.config.servertype === "external") await this.closeExternal();
-                else await this.mi.stop();
+                else {
+                    await closeManaged(this, args);
+                    await this.mi.stop();
+                }
                 return {};
             default:
                 throw new Error(`Unsupported debug request: ${command}`);

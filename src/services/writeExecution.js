@@ -29,21 +29,57 @@ function nativeWriteUnavailable(key, message, code = "BACKEND_UNSUPPORTED") {
     return Object.assign(new Error(message), { code, i18nKey: key, retryable: false });
 }
 
-function assertSessionWritePlan(plan, session, debugBridge) {
+function assertSessionWritePlan(plan, session, debugBridge, managedServer = null, sampling = null) {
+    if (!session || session === debugBridge) return;
     const requiresWordOnly =
-        session &&
-        session !== debugBridge &&
-        (sessionPolicyFor(session).requiresAlignedWordWrite === true ||
-            session.capabilities?.requiresAlignedWordWrite === true);
+        sessionPolicyFor(session).requiresAlignedWordWrite === true ||
+        session.capabilities?.requiresAlignedWordWrite === true;
     if (
         requiresWordOnly &&
         !session.capabilities?.guardedWrite &&
         (plan.runtimeChecks?.length || plan.items.some((item) => item.runtimeWrite || !isNonHaltingWordWrite(item)))
     )
-        throw nativeWriteUnavailable(
-            session.capabilities?.wordWriteI18nKey || "backend.nativeWordWrites",
-            "Variable writes for this backend require aligned 32-bit values at fixed addresses"
+        throw Object.assign(
+            nativeWriteUnavailable(
+                session.capabilities?.wordWriteI18nKey || "backend.nativeWordWrites",
+                "Variable writes for this backend require aligned 32-bit values at fixed addresses"
+            ),
+            { stage: "plan" }
         );
+    if (session.capabilities?.guardedWrite) {
+        const bad = plan.items.find((item) => {
+            const len = item.bytes?.length || 0;
+            const addr = Number(item.address);
+            return ![1, 2, 4].includes(len) || !Number.isInteger(addr) || addr < 0 || addr % len !== 0;
+        });
+        if (bad) {
+            throw Object.assign(
+                new Error(
+                    `Running guarded write requires naturally aligned 1/2/4-byte scalar items (${bad.requestedName || bad.name} is ${bad.bytes?.length || 0} bytes at 0x${(Number(bad.address) >>> 0).toString(16).toUpperCase()}); pause the target for 64-bit or unaligned writes`
+                ),
+                { code: "INVALID_WRITE_PLAN", stage: "plan", retryable: false }
+            );
+        }
+    }
+    if (managedServer && session === managedServer) {
+        if (!session.capabilities?.guardedWrite && !plan.items.every(isNonHaltingWordWrite)) {
+            throw Object.assign(runtimeWriteDisabledError(), { stage: "plan" });
+        }
+        const status = sampling?.status?.();
+        const blocked =
+            session.capabilities?.write === false ||
+            session.ready === false ||
+            session.stopped === true ||
+            session.pollingFailed === true ||
+            (status?.mode === "debug-running-sampling" && !status.canWrite) ||
+            (status && status.running && !status.canWrite && status.mode !== "debug-running-waiting");
+        if (blocked) {
+            throw Object.assign(new Error("Runtime writes are currently blocked by sampling or backpressure state"), {
+                code: "RUNTIME_WRITE_DISABLED",
+                stage: "plan"
+            });
+        }
+    }
 }
 
 const TARGET_CHANGED_WRITE_MESSAGES = {
@@ -213,25 +249,26 @@ class WriteExecution {
             identity = backendConnectionIdentity(backend, options);
             assertWriteIdentity(identity);
         }
+        const externalService =
+            router.resolveExternalBackend?.()?.facets?.debug?.service?.() || this.host._externalDebug;
         const dapRequiresStopEpoch = backend?.requiresDapStopEpoch === true;
         if (session === this.host._debugBridge) {
-            if (
-                !dapRequiresStopEpoch &&
-                options &&
-                !this.host.debugLaunch.managedGroup &&
-                !this.host._externalDebug?.active
-            )
+            if (!dapRequiresStopEpoch && options && !this.host.debugLaunch.managedGroup && !externalService?.active)
                 return usesLegacyIdentity ? backend.writeConnectionIdentity(options, physical) : identity;
             const active = this.host._debugBridge.activeSession;
             if (!active) this.host._debugBridge.assertUniqueSession();
+            const externalBackend = router.findExternalBackendForSession?.(active);
+            const requiresStopEpoch =
+                dapRequiresStopEpoch ||
+                (externalBackend
+                    ? externalBackend.facets?.debug?.capabilities?.requiresStopEpoch !== false
+                    : active.configuration?.servertype === "external");
             return writeConnectionIdentity({
                 kind: "dap",
                 selectionIdentity: identity || options?.selectionIdentity,
                 sessionId: active.id,
                 workspace: active.workspaceFolder?.uri?.fsPath || "",
-                ...(dapRequiresStopEpoch || active.configuration?.servertype === "external"
-                    ? { stopEpoch: this.host._debugBridge.stopEpoch }
-                    : {})
+                ...(requiresStopEpoch ? { stopEpoch: this.host._debugBridge.stopEpoch } : {})
             });
         }
         return usesLegacyIdentity ? backend.writeConnectionIdentity(options, session) : identity;
@@ -289,11 +326,12 @@ class WriteExecution {
         return this.host._agentOps.withProbe(({ session }) => this.sessionConnection(session));
     }
     assertGroupedReadElf() {
-        if (
-            !this.host.debugLaunch.managedGroup &&
-            this.host._debugBridge.activeSession?.configuration?.servertype !== "external"
-        )
-            return;
+        const activeSession = this.host._debugBridge.activeSession;
+        const router = this._router();
+        const isExternal = router.findExternalBackendForSession
+            ? Boolean(router.findExternalBackendForSession(activeSession))
+            : activeSession?.configuration?.servertype === "external";
+        if (!this.host.debugLaunch.managedGroup && !isExternal) return;
         const session = this.host._debugBridge.assertUniqueSession();
         const selectedElf = this.host._context.workspaceState.get(CACHE_KEYS.elfPath);
         const sessionElf = session.configuration?.executable;
@@ -475,7 +513,13 @@ class WriteExecution {
                 details: { expected: plan.connection, actual: connection }
             });
         const { elfResult, items } = plan;
-        assertSessionWritePlan(plan, session, this.host._debugBridge);
+        assertSessionWritePlan(
+            plan,
+            session,
+            this.host._debugBridge,
+            this.host.debugLaunch.managedServer,
+            this.host._sampling
+        );
         this.assertNativeSessionElf(session, elfResult);
         if (plan.runtimeChecks) validateRuntimeWritePlan(plan);
         const contextChanged = () =>
@@ -490,11 +534,8 @@ class WriteExecution {
         const debugSession = runtimeWrite ? this.host._debugBridge.activeSession : null;
         const stopEpoch = runtimeWrite ? this.host._debugBridge.stopEpoch : null;
         if (runtimeWrite) {
-            if (!session.capabilities?.guardedWrite && !items.every(isNonHaltingWordWrite))
-                throw runtimeWriteDisabledError();
-            const status = this.host._sampling.status();
-            if (status.mode !== "debug-running-sampling" || !status.canWrite)
-                throw Object.assign(new Error("Runtime writes require an active managed sampling session"), {
+            if (this.host._samplingCoordinator?.backpressured)
+                throw Object.assign(new Error("Runtime writes are disabled during archive backpressure"), {
                     code: "RUNTIME_WRITE_DISABLED"
                 });
             this.assertGroupedReadElf();
@@ -522,7 +563,7 @@ class WriteExecution {
                 plan.sidebarGuard
             );
         } catch (error) {
-            if (sessionPolicyFor(session).mapWriteErrorResultNames === true && Array.isArray(error.details?.results)) {
+            if (Array.isArray(error?.details?.results)) {
                 error.details.results = error.details.results.map((item, index) => ({
                     ...item,
                     name: items[index]?.requestedName || item.name
@@ -598,6 +639,7 @@ class WriteExecution {
                 .join("; ");
             throw Object.assign(new Error(`The value was written, but reading it back failed: ${msg}`), {
                 code: "WRITE_READBACK_FAILED",
+                stage: "verify",
                 retryable: false,
                 i18nKey: "sb.writeReadBackFailed",
                 i18nParams: { msg },
@@ -620,10 +662,8 @@ class WriteExecution {
                 ),
                 {
                     code: "WRITE_VERIFY_FAILED",
-                    retryable:
-                        session === this.host._debugBridge ||
-                        (sessionPolicyFor(session).retryableWriteVerifyFailure !== false &&
-                            session.capabilities?.retryableWriteVerifyFailure !== false),
+                    stage: "verify",
+                    retryable: false,
                     i18nKey: halted ? "sb.writeVerifyFailedHalted" : "sb.writeVerifyFailedRunning",
                     details: {
                         results,
@@ -645,11 +685,19 @@ class WriteExecution {
     async writeAgentVariables(params) {
         // "false" or 0 must never be read as a request to remember write permission.
         if (params.remember !== undefined && typeof params.remember !== "boolean")
-            throw Object.assign(new Error("remember must be a boolean"), { code: "INVALID_PARAMS" });
+            throw Object.assign(new Error("remember must be a boolean"), {
+                code: "INVALID_PARAMS",
+                stage: "validation"
+            });
         const generation = this.host._samplingConfiguration?.currentGeneration?.();
         const bridge = this.host._debugBridge;
         const paused = bridge?.activeSession && bridge.agentStatus().state === "paused";
-        const externalDap = paused && bridge.activeSession?.configuration?.servertype === "external";
+        const router = this._router();
+        const externalDap =
+            paused &&
+            (router.findExternalBackendForSession
+                ? Boolean(router.findExternalBackendForSession(bridge.activeSession))
+                : bridge.activeSession?.configuration?.servertype === "external");
         const assertGeneration = () => {
             if (generation !== undefined)
                 this.host._samplingConfiguration.assertGeneration(generation, externalDap ? "" : "variables");
@@ -686,7 +734,7 @@ class WriteExecution {
                 if (sampling.running && sampling.session)
                     return execute({ session: sampling.session, source: "active-sampling" });
                 const hint = await this.prepareConnection();
-                if (hint && typeof hint === "object" && "memoryAp" in hint)
+                if (router.isOverlayWriteIdentity?.(hint))
                     return this.host._agentOps.withProbe(execute, { ...probeOptions, deferStart: true });
                 plan.connection = hint;
                 return execute({});
@@ -699,24 +747,49 @@ class WriteExecution {
         assertGeneration();
         if (sessionTracksTargetEpoch(session)) plan.runtimeContext ??= this.runtimeContext(session);
         plan.connection ||= this.sessionConnection(session);
-        assertSessionWritePlan(plan, session, this.host._debugBridge);
+        assertSessionWritePlan(
+            plan,
+            session,
+            this.host._debugBridge,
+            this.host.debugLaunch.managedServer,
+            this.host._sampling
+        );
+        if (
+            session !== this.host._debugBridge &&
+            !session?.capabilities?.noWriteHaltRisk &&
+            !session?.capabilities?.guardedWrite &&
+            !plan.items.every(isNonHaltingWordWrite)
+        ) {
+            plan.haltRequired = true;
+        }
         if (session) this.assertNativeSessionElf(session, plan.elfResult);
         const consistency = this.firmwareConsistency(plan.elfResult);
-        const authorization = this.host._writeAuthorization.authorize(plan, {
-            confirmationId: params.confirmationId,
-            remember: params.remember,
-            allowTrusted:
-                consistency.firmwareConsistency.scope === "runtime"
-                    ? consistency.firmwareConsistency.status === "match"
-                    : consistency.firmwareConsistency.status !== "mismatch"
-        });
+        let authorization;
+        try {
+            authorization = this.host._writeAuthorization.authorize(plan, {
+                confirmationId: params.confirmationId,
+                remember: params.remember,
+                allowTrusted:
+                    consistency.firmwareConsistency.scope === "runtime"
+                        ? consistency.firmwareConsistency.status === "match"
+                        : consistency.firmwareConsistency.status !== "mismatch"
+            });
+        } catch (error) {
+            if (error && typeof error === "object" && !error.stage) error.stage = "authorize";
+            throw error;
+        }
         if (!authorization.authorized) return { ...authorization.response, ...consistency };
         const run = async (selected, selectedSource, start) => {
-            await start?.();
-            if (selected === this.host._debugBridge && !selected.canWritePaused)
-                await selected.prepareWriteSnapshot(plan.items);
-            assertGeneration();
-            return this.execute(selected, selectedSource, plan);
+            try {
+                await start?.();
+                if (selected === this.host._debugBridge && !selected.canWritePaused)
+                    await selected.prepareWriteSnapshot(plan.items);
+                assertGeneration();
+                return await this.execute(selected, selectedSource, plan);
+            } catch (error) {
+                if (error && typeof error === "object" && !error.stage) error.stage = "execute";
+                throw error;
+            }
         };
         const result = session
             ? await run(session, source, ensureStarted)
@@ -904,14 +977,12 @@ class WriteExecution {
                 const elfResult = this.host.readElfSymbols();
                 let connection = await this.prepareConnection({ allowTemporary: false });
                 if (
-                    connection &&
-                    typeof connection === "object" &&
-                    "memoryAp" in connection &&
-                    !this.host._sampling.running
+                    this._router().isOverlayWriteIdentity?.(connection) &&
+                    this.host._sampling.running &&
+                    this.host._sampling.session &&
+                    !this.host._sampling.session.stopped
                 ) {
-                    connection = await this.host._agentOps.withProbe(({ session }) => this.sessionConnection(session), {
-                        deferStart: true
-                    });
+                    connection = this.sessionConnection(this.host._sampling.session);
                 }
                 return this.host._writeAuthorization.status({
                     elfResult,

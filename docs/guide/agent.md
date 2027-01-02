@@ -14,7 +14,7 @@ Agent 读取芯片信息、变量和外设不需要逐次确认。烧录、写�
 - **MCP 服务器**：逐个客户端安装、升级或移除，也可检测服务器连通性，见 [MCP 服务器](#mcp-服务器)。
 - **完全允许 Agent 操作**：免去操作确认，见[下文](#完全允许-agent-操作)。
 
-Agent 访问按工作区开启，工作区必须受信任。在侧栏“Agent 配置”中打开“工作区 Agent 访问”开关，或运行命令 `EmberProbe: 为此工作区启用 Agent 访问`。未打开工作区或工作区不受信任时，开关不可用。停用后 Agent 无法连接这个工作区，优先于其他条件。
+Agent 访问按工作区开启，工作区必须受信任。在侧栏“Agent 配置”中打开“工作区 Agent 访问”开关。未打开工作区或工作区不受信任时，开关不可用。停用后 Agent 无法连接这个工作区，优先于其他条件。
 
 在 VS Code 中接受 EmberProbe MCP 服务器的信任提示，也可为当前窗口启用连接。
 
@@ -42,35 +42,35 @@ Agent 访问按工作区开启，工作区必须受信任。在侧栏“Agent �
 
 没有可靠序列号的探针每次都要确认。
 
-要清除已记住的权限，让 Agent 调用 `permission_reset`。
+要清除已记住的权限，让 Agent 调用 `workspace_config` 并传入 `resetPermissions`（例如 `["flash", "variables"]` 或 `["all"]`）。
 
 ### 完全允许 Agent 操作
 
 默认关闭，只保存在当前工作区，只能在侧栏开启，Agent 不能自己打开。需要受信任的工作区，开启时同时启用 Agent 访问。关闭后恢复逐次确认，Agent 连接和已有的授权保留，已开始的操作不会取消。
 
-开启后，烧录、Flash 校验、修改变量和外设寄存器、CubeMX 和 CubeMX2 生成不再逐次确认。
+开启后，烧录、Flash 校验、修改变量和外设寄存器、RTT 输入、CubeMX 生成以及敏感设置更新均不再逐次确认或弹窗。
 
 仍然保留的检查：
 
 - 探针独占、目标和连接身份、文件路径、调试会话状态。
 - 外设副作用限制和写入后的回读。
-- 没有可靠序列号的探针，烧录和修改变量仍要确认。
+- 无法确认唯一连接的无序列号探针仍会被拦截，且无序列号探针不会写入 24 小时持久授权。
 - ELF 与已烧录固件不一致时，修改变量仍要确认。
 - MCP 客户端自己的工具审批继续生效。
 
 ### 离线预览部署
 
-在受信任的工作区，可以让 Agent 用 `deployment_plan` 预览多镜像方案。省略方案 ID 时使用当前选择，也可以指定另一个 ID 单独预览。默认范围包含应用和附加镜像，选择全部时还会包含已配置的 Bootloader 镜像。预览列出文件摘要、加载范围、保护区和片外擦除范围，不切换方案、不连接探针，也不会授权烧录。实际芯片的容量和扇区仍由烧录后端检查。
+在受信任的工作区，可以让 Agent 用 `flash_plan`（传入 `profile` 或 `scope`）预览多镜像方案。省略方案 ID 时使用当前选择，也可以指定另一个 ID 单独预览。默认范围包含应用和附加镜像，选择全部时还会包含已配置的 Bootloader 镜像。预览列出文件摘要、加载范围、保护区和片外擦除范围，不切换方案、不连接探针，也不会授权烧录。实际芯片的容量和扇区仍由烧录后端检查。
 
 ### 固件一致性
 
 Agent 读取、采样和写入时，结果会报告目标固件是否与配置的 ELF 一致：`match`、`mismatch` 或 `unknown`。其他工具烧录的固件观察不到，所以 `unknown` 和旧记录都只能作为参考。
 
-多镜像托管调试暂停后，可用 `debug_status` 查看本次暂停的运行固件比对结果。比对未完成或读取不完整时显示 `unknown`。运行字节不匹配或尚未确认时，Agent 写变量需要单次确认。
+多镜像托管调试暂停后，可用 `workspace_status`（`sections: ["debug"]`）查看本次暂停的运行固件比对结果。比对未完成或读取不完整时显示 `unknown`。运行字节不匹配或尚未确认时，Agent 写变量需要单次确认。
 
 ### 选择调试器
 
-连接多台 USB 调试器时，让 Agent 用 `probe_list` 列出设备，再用 `probe_select` 选择你指定的设备。选择会同步到工作区侧栏，并用于后续连接。切换前需要结束占用探针的调试或采样会话。已有多个调试会话时，可用 `debug_status` 查看会话，再用 `debug_select` 选择要操作的会话。
+连接多台 USB 调试器时，让 Agent 用 `probe_list` 列出设备，再用 `probe_select` 选择你指定的设备。选择会同步到工作区侧栏，并用于后续连接。切换前需要结束占用探针的调试或采样会话。如果芯片休眠或更换板卡后遇到目标不匹配，可在确认恢复后调用 `probe_select` 并传入 `rebindTarget: true` 重新核验。已有多个调试会话时，可用 `workspace_status`（`sections: ["debug"]`）查看会话，再用 `workspace_config`（`debugSession`）选择要操作的会话。
 
 ### 清理旧版 Agent Skills
 
@@ -136,8 +136,6 @@ EmberProbe 随扩展提供 MCP 服务器，让支持 MCP 的 Agent 客户端直�
 | Qoder CLI              | `~/.qoder/settings.json` 或国内版 `~/.qoder-cn/settings.json`，支持 `QODER_CONFIG_DIR` / `QODERCN_CONFIG_DIR`    |
 | 其他客户端             | 复制通用 JSON，自行合并                                                                                          |
 
-也可以运行命令 `EmberProbe: 安装 MCP 服务器到客户端`，在对话框中预览配置，或使用客户端 CLI、复制配置。
-
 客户端的具体用法：
 
 - **Antigravity**：安装后在客户端刷新 MCP 服务器，可在 **MCP Servers → Manage MCP Servers → View raw config** 查看结果。
@@ -152,23 +150,48 @@ EmberProbe 随扩展提供 MCP 服务器，让支持 MCP 的 Agent 客户端直�
 
 ### 选择工程
 
-EmberProbe 按 Agent 客户端提供的根目录或工作目录找到工程，所以从工程目录启动客户端即可。多个工程可以同时使用，互不干扰。
+单工程可以从工程目录直接调用。多窗口或任意目录下可先调用 `workspace_list` 获取稳定的 `workspaceId`，后续工具统一传入该 `workspaceId`。`workspaceId` 仅绑定目标窗口，配置、编译、切换探针或单步调试都不会让它失效。用 `workspace_status` 按需读取概览、配置、能力、权限、采样、RTT 或调试状态；如果 `pending` 为真，`backend` 是当前后端，`requestedBackend` 是等待切换的后端，请等切换完成后再核对目标。
+
+### 编译与同步工作区
+
+EmberProbe 不替 Agent 锁定构建系统，编译由 Agent 直接在自己的终端运行工程命令（CMake、Make、Cargo、Zephyr west 等）：
+
+1. 构建前如需确保编辑器中的未保存修改落盘，调用 `workspace_sync`（`saveDocuments: true`）。
+2. Agent 使用终端完成编译。
+3. 构建完成后调用 `workspace_sync`（`refreshElf: true`）刷新已绑定的 ELF 符号索引；如果是新工程或 ELF 路径变更，可用 `workspace_status`（`sections: ["discover"]`）查看候选 ELF 与脚本，再用 `workspace_config` 更新绑定。
+4. 用 `probe_list` 和 `probe_select` 选择调试器，用 `flash_plan` 预览，获批后调用 `flash_program` 烧录。需要不重启直接附加调试时，调用 `debug_control` 并传 `action: "attach"`。
+
+### 读取详情和续页
+
+- `peripherals_list` 默认每页最多 50 个寄存器。带上原筛选条件，用返回的 `nextStart` 作为下次的 `start`。需要解码位域时给 `peripherals_list` 或 `peripherals_read` 传 `includeFields: true`。
+- `cubemx_query` 适用于 `.ioc2` 工程，默认精简参数列表；修改配置前可传 `full: true` 查看枚举和条件。`cubemx_inspect` 查询操作状态时默认给摘要，传 `summary: false` 查看完整记录。
+- 如果批量工具返回 `resultCursor`，请在 5 分钟内用同一个工具续读，只传该游标和原来使用的 `workspaceId`。续读不会重新采样或生成候选。快照可能因缓存已满而提前失效，调试继续运行后请重新检查停点。
+
+### 读取已有采样
+
+先用 `workspace_status`（`sections: ["charts"]`）确认面板与归档范围。已在采样时，优先调用 `chart_history_query`，无需改动监视列表或启停采样。只覆盖已归档的数据，单独的侧栏显示不会补录过去的值。没有归档记录时会返回 `HISTORY_NOT_RECORDED`，所选时段无采样点时返回 `rows: 0`。
+
+- 最近 10 秒统计：`{"mode":"summary","variables":["speed"],"lastSeconds":10}`。
+- 指定时间段原始点：`{"mode":"raw","variables":["speed","current"],"from":1700000000000,"to":1700000005000,"maxPoints":200}`。时间为毫秒或带时区的 ISO 字符串，多面板建议指定 `panelId`。
+- 频谱峰值：`{"mode":"fft","variables":["speed"],"lastSeconds":2}`（仅对已打开的波形图有效）。
+- 返回 `nextCursor` 时携带 `cursor` 继续翻页。需要完整文件时用 `chart_export_csv` 指定工作区内的 `outputPath`。
+- 主动短采样可调用 `variables_read` 并传入 `count` 与 `intervalMs`；查看结构体或容器成员布局可调用 `variables_list` 并传入 `symbol`。
 
 远程窗口（Remote-SSH、WSL）中的配置只适用于运行在同一远端的客户端。
 
 ### 工具
 
-MCP 固定提供全部工具和工作流提示，按功能分为三类：
+MCP 默认提供 35 个核心与调试工具；检测到工作区包含 `.ioc`/`.ioc2` 工程（或通过 `EMBERPROBE_MCP_TOOLSETS` 显式启用 `cubemx`）时自动扩展为 40 个工具，按功能分为三类：
 
 | 分类   | 工具                                                                                             |
 | ------ | ------------------------------------------------------------------------------------------------ |
-| 基础   | 配置、探针、芯片信息、故障读取、ELF 分析、烧录与校验、权限、变量读写与采样、外设、RTT 日志与输入 |
-| 调试   | 调试启动与控制、断点与数据断点、栈与变量检查、RTOS                                               |
-| CubeMX | 检测、检查、准备、生成、取消                                                                     |
+| 基础   | 工作区状态/配置/同步、探针与芯片、故障读取、ELF 分析、烧录与校验、变量读写与采样、历史与 CSV、外设、RTT |
+| 调试   | 调试启停与执行控制、现场检查与断点、表达式求值、内存读取、FreeRTOS 任务                          |
+| CubeMX | 工程检查与命令清单、CubeMX2 只读查询、候选准备、代码生成、深度校验与取消（仅 CubeMX 工作区按需显示） |
 
-另有六个工作流提示：`flash`、`fault_triage`、`variable_debug`、`rtos_inspect`、`rtt_logging`、`cubemx_generate`。
+另有工作流提示：`flash`、`fault_triage`、`variable_debug`、`rtos_inspect`、`rtt_logging`（以及 CubeMX 工作区下的 `cubemx_generate`）。
 
-Agent 可以启动和停止 [RTT](flash-debug.md#rtt-日志)、读取固件日志，并在你确认后向固件发送一行输入或原始字节，例如固件 shell 命令。确认内容是要发送的完整字节；Agent 发送的文本会以 `[Agent]` 标记显示在 RTT 终端中。
+Agent 可以启动、配置、录制和停止 [RTT](flash-debug.md#rtt-日志)，通过 `rtt_read`（可选 `waitMs` 等待新日志到达）读取固件输出，并在你确认后通过 `rtt_write` 向固件发送文本或原始字节（写入结果同时返回游标便于衔接读取）。Agent 发送的文本会以 `[Agent]` 标记显示在 RTT 终端中。
 
 探针空闲时，支持的 XR-DAP 可以直接完成临时变量读写。写入仍需沿用现有确认，部分失败会报告各变量的写入状态。仅通过串口连接探针时，发出确认后会保留连接直到确认完成、过期或停止采样。
 
@@ -176,20 +199,19 @@ MCP 还可以[调整采样设置、管理波形窗口的观察列表和历史](v
 
 ### 工程与探针发现
 
-- `project_discover` 预览推荐 ELF、CubeMX 工程文件和 OpenOCD 目标及接口脚本。遇到多个 `.ioc` 或 `.ioc2` 文件时，查看 `iocCandidates`，确认后用 `config_set` 的 `values.iocPath` 选择，再运行发现。要采用其他推荐值，也通过 `config_set` 写入。
-- `openocd_check` 返回路径、版本、是否使用内置 OpenOCD 及检测状态。只想在配置快照中附带解析后的路径，可以调用 `config_get` 并传入 `resolveOpenOcd: true`。
-- 先用 `probe_list` 查看探针。停止占用探针的调试、采样等操作后，用 `probe_scan_targets` 读取目标身份。可传入某个探针的 `deviceId`，省略时读取所有可用探针。选定探针用 `probe_select`，切换或安装驱动在 VS Code 侧栏操作。
+- 用 `workspace_status`（`sections: ["discover"]`）预览推荐 ELF、CubeMX 工程文件和 OpenOCD 脚本，用 `sections: ["backend"]` 检查后端环境。需要采用推荐值时调用 `workspace_config`。
+- 先用 `probe_list` 查看探针；需要读取芯片身份时传入 `scanTargets: true`（可指定 `deviceId`）。选定探针用 `probe_select`，切换或安装驱动在侧栏操作。
 
 ### SVD 与内存分析
 
-- `svd_list` 返回工作区的 SVD 绑定和兼容的库条目。列表还有下一页时，使用 `nextStart` 作为下一次的 `start`。用 `svd_bind` 传入条目的 `hash` 绑定，或传入空字符串清除绑定。用 `svd_download` 查找并绑定适配当前 MCU 的官方 SVD，候选选择和许可证确认在 VS Code 中完成。也可以通过 `config_set` 的 `values.svd` 导入工作区内的 SVD。
-- `memory_source_get` 查看当前 ELF 保存的内存分析来源。用 `memory_source_set` 的 `file` 选择工作区里的 `.map` 或 `.ld`，传入空字符串恢复自动发现。侧栏和 `elf_analyze` 共用此选择。要临时查看另一份布局，可以直接为单次 `elf_analyze` 指定 `mapFile` 或 `linkerScript`。
+- `svd_list` 返回工作区当前 SVD 绑定和兼容的库条目，使用 `workspace_config` 的 `svdHash` 绑定或清除，或用 `svd` 导入工作区内的 SVD。`svd_download` 自动匹配并下载官方 SVD（存在多个候选或未接受许可时会给出明确错误提示）。
+- 内存分析来源可在 `workspace_status`（`sections: ["config"]`）中查看，并用 `workspace_config` 的 `memorySource` 设置 `.map` 或 `.ld`（传空字符串恢复自动发现）。`elf_analyze` 同时报告实际段占用（主占比）与地址跨度占比，单次调用可指定临时 `mapFile` 或 `linkerScript`。
 
 ### 调试与确认
 
-Agent 也可以在内置调试器暂停时设置、启停和删除[数据断点](flash-debug.md#数据断点查出是谁修改了变量)。这些断点与侧边栏的数据断点是同一组，可以在侧边栏中查看和删除；命中时调试状态会给出变量和新旧值。
+Agent 也可以在内置调试器暂停时用 `debug_breakpoints` 设置、启停和删除[数据断点](flash-debug.md#数据断点查出是谁修改了变量)。这些断点与侧边栏的数据断点是同一组，可以在侧边栏中查看和删除；命中时调试状态会给出变量和新旧值。
 
-烧录、写入、RTT 输入和 CubeMX 生成需要确认。客户端支持时以表单询问，默认选项是拒绝；不支持时在对话中确认。见 [Agent 权限](#agent-权限)。
+烧录、写入、RTT 输入与 CubeMX 生成需要确认。客户端支持时以表单询问，默认选项是拒绝；不支持时在对话中确认。见 [Agent 权限](#agent-权限)。
 
 ### 限制
 
@@ -204,7 +226,7 @@ Agent 也可以在内置调试器暂停时设置、启停和删除[数据断点]
 | -------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `BRIDGE_UNAVAILABLE`，提示工作区未启用 | 在侧栏启用 Agent 访问                                                                               |
 | `BRIDGE_UNAVAILABLE`，没有找到窗口     | 确认 EmberProbe 窗口在运行，从工程目录启动客户端，或在启动客户端的环境中设置 `EMBERPROBE_WORKSPACE` |
-| `BRIDGE_AMBIGUOUS`                     | 两个窗口打开了同一文件夹，关闭一个，或设置 `EMBERPROBE_BRIDGE_INSTANCE`                             |
+| `BRIDGE_AMBIGUOUS`                     | 用 `workspace_list` 获取对应窗口的 `workspaceId` 并传入后续调用。同时指定实例与工作区时须为主文件夹 |
 | 客户端无法启动服务器                   | 打开一次 EmberProbe 窗口；编辑器换过位置时在侧栏升级                                                |
 | 已有同名服务器，CLI 安装失败           | 编辑已有的 `emberprobe` 条目，不要覆盖整个配置文件                                                  |
 | 长操作超时                             | 检查客户端超时：Codex 用 `tool_timeout_sec`（秒），Gemini 和 OpenCode 用 `timeout`（毫秒）          |
@@ -225,7 +247,7 @@ Agent 也可以在内置调试器暂停时设置、启停和删除[数据断点]
 | `emberprobe.cubemxPath`  | STM32CubeMX，用于 `.ioc` 工程                                         |
 | `emberprobe.cubemx2Path` | STM32CubeMX2 启动器（如 `stm32cubemx2-1.1.2.exe`），用于 `.ioc2` 工程 |
 
-留空时自动查找，找到后保存到用户设置。Agent 可以通过 `config_get` 读取路径，并通过 `config_set` 提议修改。你在 VS Code 确认后，新路径保存到用户设置。
+留空时自动查找，找到后保存到用户设置。Agent 可以通过 `workspace_status`（`sections: ["config"]`）读取路径，并通过 `workspace_config`（`settings`）修改。默认由 VS Code 确认后保存到用户设置，开启完全允许后免弹窗保存。
 
 CubeMX2 自动查找支持 Windows 和 Linux，macOS 暂不支持。
 
@@ -287,7 +309,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 
 **写回中断，结果显示 `recoveryRequired`**：备份在 `diagnosticsPath` 的 `backup/` 下，可用它恢复。
 
-**`CUBEMX_EXIT_UNCONFIRMED`**：工具没有确认退出，新的生成会被阻止。用 `cubemx.cancel` 重试结束进程。
+**`CUBEMX_EXIT_UNCONFIRMED` 或 `CUBEMX2_EXIT_UNCONFIRMED`** 表示尚未确认工具已退出。独立初始化时，请保留提示中的临时目录，等工具退出并完成清理后再重试。通过 IDE 运行经典 CubeMX 时，可用 `cubemx.cancel` 重试结束进程。
 
 **`CUBEMX2_VERSION_MISMATCH`**：安装工程记录的 CubeMX2 版本。
 

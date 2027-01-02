@@ -5,6 +5,259 @@ const { AgentService } = require("../src/services/agentService");
 const { scenario } = require("./helpers/scenario");
 
 (async () => {
+    await scenario(
+        "workspace.status returns compact overview by default, stays lazy, and isolates partial section failures",
+        async () => {
+            const gate = Promise.withResolvers();
+            let discoverCalls = 0;
+            let checkCalls = 0;
+            let detectCalls = 0;
+            const config = {
+                backend: "openocd",
+                mcu: "stm32f4x.cfg",
+                debugger: "stlink.cfg",
+                elf: "build/app.elf",
+                selectedProbe: {
+                    deviceId: "usb:1",
+                    family: "stlink",
+                    probe: "stlink.cfg",
+                    probeSerial: "SER1",
+                    extra: "ignored"
+                }
+            };
+            const host = {
+                _configurationStore: { snapshot: () => config, revision: 3 },
+                _configurationSnapshot: async () => config,
+                _connectedProbes: { selection: () => ({ get: () => null }) },
+                _backendRouter: { generation: 2 },
+                _elfService: { cache: { sha256: "a".repeat(64) } },
+                _debugBridge: { stopEpoch: 5 },
+                _commandContext: () => ({ folder: { uri: { fsPath: "/ws/demo" } } }),
+                _debugControlService: { status: () => ({ state: "paused", paused: true }) },
+                _agentOps: {
+                    controlSampling: () => ({ running: true }),
+                    discoverProject: async () => {
+                        discoverCalls++;
+                        await gate.promise;
+                        return { elfs: ["build/app.elf"] };
+                    },
+                    syncWorkspace: async (params) => ({ synced: true, ...params })
+                },
+                _openOcdStatusService: {
+                    checkEnvironment: () => {
+                        checkCalls++;
+                        throw Object.assign(new Error("openocd missing"), { code: "OPENOCD_NOT_FOUND" });
+                    }
+                },
+                _cubemxConfiguration: {
+                    detect: async () => {
+                        detectCalls++;
+                        await gate.promise;
+                        return { path: "cubemx" };
+                    }
+                },
+                _rtt: { status: () => ({ state: "running", channels: [{ index: 0 }] }) },
+                _rtosViewService: { status: () => ({ supported: true }) },
+                _probeCoordinator: { snapshot: () => ({ sampling: true, download: false }) },
+                _agentPermissions: { isAllowed: () => true }
+            };
+            const routes = createAgentRoutes(host, () => assert.fail());
+            const overviewRes = await routes["workspace.status"]({});
+            assert.strictEqual(discoverCalls, 0);
+            assert.strictEqual(checkCalls, 0);
+            assert.strictEqual(detectCalls, 0);
+            assert.strictEqual(overviewRes.overview.workspace, "demo");
+            assert.strictEqual(overviewRes.overview.samplingRunning, true);
+            assert.strictEqual(overviewRes.overview.rttState, "running");
+            assert.deepStrictEqual(overviewRes.overview.activeOperations, ["sampling"]);
+            assert.strictEqual(overviewRes.overview.fullAccess, true);
+            assert.strictEqual(overviewRes.overview.probe.extra, undefined);
+            assert.deepStrictEqual(overviewRes.stateVersion, {
+                configRev: 3,
+                elfSha256: "a".repeat(64),
+                backendGeneration: 2,
+                debugStopEpoch: 5
+            });
+            // Worker-mode ElfService stores sha256 under cache.elf.sha256; sync fallback stores cache.result.elf.sha256.
+            host._elfService = { cache: { elf: { sha256: "b".repeat(64) } } };
+            assert.strictEqual((await routes["workspace.status"]({})).stateVersion.elfSha256, "b".repeat(64));
+            host._elfService = { cache: { result: { elf: { sha256: "c".repeat(64) } } } };
+            assert.strictEqual((await routes["workspace.status"]({})).stateVersion.elfSha256, "c".repeat(64));
+            host._elfService = { cache: { sha256: "a".repeat(64) } };
+            assert.ok(Buffer.byteLength(JSON.stringify(overviewRes), "utf8") < 1024);
+
+            // Unrelated generation increments do not break subsequent read routes.
+            host._backendRouter.generation++;
+            host._debugBridge.stopEpoch++;
+            assert.strictEqual(routes["debug.status"]({}).paused, true);
+
+            const pending = routes["workspace.status"]({
+                sections: ["overview", "backend", "discover", "cubemx"]
+            });
+            await require("./helpers/wait").waitFor(() => discoverCalls > 0 && detectCalls > 0);
+            gate.resolve();
+            const partial = await pending;
+            assert.strictEqual(partial.status, "partial");
+            assert.strictEqual(partial.succeeded, 3);
+            assert.strictEqual(partial.failed, 1);
+            assert.deepStrictEqual(partial.failedIndices, [1]);
+            assert.strictEqual(partial.errors.backend.code, "OPENOCD_NOT_FOUND");
+            assert.strictEqual(discoverCalls, 1);
+            assert.strictEqual(detectCalls, 2);
+
+            await assert.rejects(() => routes["workspace.status"]({ sections: ["unknown"] }), {
+                code: "INVALID_PARAMS"
+            });
+            await assert.rejects(() => routes["workspace.status"]({ sections: ["build"] }), {
+                code: "INVALID_PARAMS"
+            });
+            await assert.rejects(() => routes["workspace.status"]({ sections: ["overview", "overview"] }), {
+                code: "INVALID_PARAMS"
+            });
+            await assert.rejects(() => routes["workspace.status"]({ sections: ["backend"] }), {
+                code: "OPENOCD_NOT_FOUND"
+            });
+            const synced = await routes["workspace.sync"]({ saveDocuments: true, refreshElf: true });
+            assert.strictEqual(synced.synced, true);
+            assert.strictEqual(synced.stateVersion.configRev, 3);
+        }
+    );
+    await scenario(
+        "workspace.config updates direct settings, SVD/memory/probe/debug bindings, permissions, and returns stateVersion",
+        async () => {
+            const { store, vscode, dispose, state, elf } = require("./helpers/service-fixture").createFixture();
+            try {
+                const log = [];
+                const host = {
+                    _configurationStore: store,
+                    _configurationSnapshot: async () => store.snapshot(),
+                    _connectedProbes: {
+                        selection: () => ({ get: () => null }),
+                        selectForAgent: async (args) => {
+                            log.push(["probe", args]);
+                            return { selected: true };
+                        }
+                    },
+                    _backendRouter: { generation: 4 },
+                    _debugBridge: { stopEpoch: 1 },
+                    _commandContext: () => ({}),
+                    _debugControlService: { status: () => ({}) },
+                    _sampling: { status: () => ({}) },
+                    _rtt: { status: () => ({}) },
+                    _rtosViewService: { status: () => ({}) },
+                    _probeCoordinator: { snapshot: () => ({}) },
+                    _agentPermissions: { isAllowed: () => false },
+                    _svdManager: {
+                        bindLibrary: async (args) => {
+                            log.push(["svd", args]);
+                            return { bound: args.hash };
+                        }
+                    },
+                    _getMemoryAnalysisController: () => ({
+                        setSource: async (args) => {
+                            log.push(["memory", args]);
+                            return { file: args.file };
+                        }
+                    }),
+                    _selectDebugSession: async (args) => {
+                        log.push(["debug", args]);
+                        return { sessionId: args.sessionId };
+                    },
+                    _agentFlashService: { permission: async (args) => ({ reset: args.action === "reset" }) },
+                    _writes: { agentPermission: async (args) => ({ reset: args.action === "reset" }) }
+                };
+                host._agentOps = new (require("../src/services/agentOperations").AgentOperations)(host, { vscode });
+                const routes = createAgentRoutes(host, async () => ({
+                    available: true,
+                    devices: [{ id: "usb:99", serial: "SER99" }]
+                }));
+                const before = store.snapshot();
+                await assert.rejects(routes["workspace.config"]({ elf, probeSerial: "missing" }), {
+                    code: "PROBE_SELECTED_NOT_FOUND"
+                });
+                assert.deepStrictEqual(store.snapshot(), before);
+                const updated = await routes["workspace.config"]({
+                    mcu: "stm32h7x.cfg",
+                    settings: { openocdFlashPreset: "dual_bank" },
+                    svdHash: "b".repeat(64),
+                    memorySource: "build/app.map",
+                    probeSerial: "SER99",
+                    debugSession: { sessionId: "dbg-1" },
+                    resetPermissions: ["flash", "variables"]
+                });
+                assert.strictEqual(state.get("mcu"), "stm32h7x.cfg");
+                assert.strictEqual(updated.svd.bound, "b".repeat(64));
+                assert.strictEqual(updated.memorySource.file, "build/app.map");
+                assert.strictEqual(updated.probe.selected, true);
+                assert.ok(log.some(([kind, args]) => kind === "probe" && args.deviceId === "usb:99"));
+                assert.strictEqual(updated.debugSession.sessionId, "dbg-1");
+                assert.strictEqual(updated.resetPermissions.flash.reset, true);
+                assert.strictEqual(updated.resetPermissions.variables.reset, true);
+                assert.strictEqual(updated.stateVersion.backendGeneration, 4);
+                assert.ok(updated.stateVersion.configRev >= 1);
+                await assert.rejects(() => routes["workspace.config"]({}), { code: "INVALID_PARAMS" });
+                await assert.rejects(() => routes["workspace.config"]({ bogus: 1 }), { code: "INVALID_PARAMS" });
+                await assert.rejects(() => routes["workspace.config"]({ svd: "a.svd", svdHash: "b".repeat(64) }), {
+                    code: "INVALID_PARAMS"
+                });
+            } finally {
+                dispose();
+            }
+        }
+    );
+    await scenario("Project concise CubeMX diagnostics and filter RTOS tasks without extra requests", async () => {
+        let currentOp = {
+            operationId: "x",
+            type: "generate",
+            status: "failed",
+            diagnosticsPath: "/runs/x",
+            logPath: "/runs/x/generating.log",
+            result: { large: 1 },
+            error: {
+                code: "STOP",
+                message: "failed",
+                details: {
+                    failureLine: "KO",
+                    logPath: "/runs/x/generating.log",
+                    diagnosticsPath: "/runs/x",
+                    notReadyIps: ["Clock"],
+                    warningSummary: "warn"
+                }
+            }
+        };
+        const routes = createAgentRoutes({
+            _cubemxService: {
+                status: () => currentOp
+            },
+            _rtosViewService: { refresh: () => ({ tasks: [{ name: "Idle" }, { name: "timer" }] }) }
+        });
+        const op = await routes["cubemx.status"]({ summary: true });
+        assert.equal(op.error.failureLine, "KO");
+        assert.equal(op.error.logPath, "/runs/x/generating.log");
+        assert.deepEqual(op.error.notReadyIps, ["Clock"]);
+        assert.equal(op.diagnosticsPath, "/runs/x");
+        assert.equal(op.result, undefined);
+        currentOp = {
+            operationId: "y",
+            type: "deepCheck",
+            status: "succeeded",
+            stage: "done",
+            diagnosticsPath: "/runs/y",
+            result: {
+                status: "consistent",
+                drift: [],
+                newFiles: [],
+                userCodeChanges: [{ file: "Src/main.c", action: "user_code_modified", blocks: ["2"] }],
+                unclassifiedChanges: [],
+                staleCandidates: []
+            }
+        };
+        const deepOp = await routes["cubemx.status"]({ summary: true });
+        assert.equal(deepOp.result.status, "consistent");
+        assert.equal(deepOp.result.driftCount, 0);
+        assert.equal(deepOp.result.userCodeChanges.length, 1);
+        assert.deepEqual((await routes["rtos.snapshot"]({ task: "ID" })).tasks, [{ name: "Idle" }]);
+    });
     const calls = [];
     let operation = "op-1";
     function stub(prefix = "") {
@@ -19,61 +272,50 @@ const { scenario } = require("./helpers/scenario");
     }
     const routes = createAgentRoutes(stub(), () => ({ devices: ["probe"] }));
     const bridge = new AgentService({ handlers: routes });
+    assert.throws(() => routes["cubemx.cancel"]({}), { code: "INVALID_PARAMS" });
+    assert.strictEqual(routes["cubemx.cancel"]({ operationId: "one" }).method, "_cubemxService.cancel");
     const expected = {
         "config.get": "_configurationSnapshot",
-        "config.set": "_agentOps.setConfiguration",
-        "project.discover": "_agentOps.discoverProject",
-        "openocd.check": "_openOcdStatusService.checkEnvironment",
         "probe.select": "_connectedProbes.selectForAgent",
         "probe.scan.targets": "_connectedProbes.scanTargets",
-        "cubemx.detect": "_cubemxConfiguration.detect",
         "cubemx.inspect": "_cubemxService.inspect",
         "cubemx.query": "_cubemxService.query",
         "cubemx.prepare": "_cubemxService.prepare",
-        "cubemx.candidate": "_cubemxService.generateCandidate",
         "cubemx.start": "_agentOps.startCubeMxOperation",
         "cubemx.status": "_cubemxService.status",
         "cubemx.execute": "_agentOps.executeCubeMx",
-        "cubemx.permission": "_cubemxService.permission",
-        "cubemx.cancel": "_cubemxService.cancel",
+        "variables.describe": "_agentOps.describeVariable",
+        "chart.fft": "_agentOps.chartFft",
+        "deployment.list": "_deploymentController.offlineProfiles",
         "deployment.plan": "_deploymentController.offlinePlan",
+        "flash.plan": "_agentFlashService.plan",
         "flash.authorize": "_agentFlashService.authorize",
         "flash.execute": "_agentFlashService.execute",
         "flash.verify": "_agentFlashService.execute",
-        "flash.permission": "_agentFlashService.permission",
         "watch.add": "_agentOps.addWatch",
-        "watch.list": "_agentOps.listWatch",
         "watch.remove": "_agentOps.removeWatch",
-        "chart.panels.list": "_agentOps.listLivePanels",
-        "chart.history.status": "_agentOps.historyStatus",
+        "chart.history.query": "_agentOps.queryHistory",
         "chart.history.clear": "_agentOps.clearHistory",
         "variables.list": "_agentOps.listVariables",
         "target.control": "_chipInfoService.control",
         "variables.exportCsv": "_agentOps.exportCsv",
         "variables.read": "_agentOps.readVariables",
         "variables.sample": "_agentOps.sampleVariables",
-        "sampling.status": "_agentOps.controlSampling",
         "sampling.configure": "_sampling.configure",
         "sampling.start": "_agentOps.controlSampling",
         "sampling.stop": "_agentOps.controlSampling",
         "variables.write": "_writes.writeAgentVariables",
-        "variables.write.permission": "_writes.agentPermission",
         "fault.read": "_agentOps.readFault",
         "elf.analyze": "_analyzeElf",
-        "memory.source.get": "_getMemoryAnalysisController.getSource",
-        "memory.source.set": "_getMemoryAnalysisController.setSource",
         "svd.list": "_svdManager.listLibrary",
-        "svd.bind": "_svdManager.bindLibrary",
         "svd.download": "_svdManager.downloadForAgent",
         "peripherals.list": "_svdPeripheralService.list",
         "peripherals.read": "_svdPeripheralService.read",
         "peripherals.write": "_svdPeripheralService.write",
         "debug.status": "_debugControlService.status",
-        "rtos.status": "_rtosViewService.status",
         "rtos.snapshot": "_rtosViewService.refresh",
         "debug.start": "_debugControlService.start",
         "debug.control": "_debugControlService.control",
-        "debug.select": "_selectDebugSession",
         "debug.breakpoints.list": "_debugControlService.listBreakpoints",
         "debug.breakpoints.update": "_debugControlService.updateBreakpoints"
     };
@@ -83,7 +325,6 @@ const { scenario } = require("./helpers/scenario");
         assert.strictEqual(calls.at(-1).method, target, method);
         if (method === "flash.verify") assert.strictEqual(calls.at(-1).args[1], true);
         if (method === "flash.execute") assert.strictEqual(calls.at(-1).args.length, 1);
-        if (method === "config.set") assert.deepStrictEqual(calls.at(-1).args[0], { elf: "test.elf" });
         if (target === "_agentOps.controlSampling") assert.strictEqual(calls.at(-1).args[0], method.split(".")[1]);
         if (method === "peripherals.write")
             assert.deepStrictEqual(
@@ -93,7 +334,7 @@ const { scenario } = require("./helpers/scenario");
         // The Agent route always uses the agent mode: errors are thrown and no probe picker opens.
         if (method === "target.control") assert.strictEqual(calls.at(-1).args[1], true);
         await bridge.call(method);
-        if (method !== "config.set") await routes[method](null);
+        await routes[method](null);
     }
     calls.length = 0;
     const resolvedConfig = await bridge.call("config.get", { resolveOpenOcd: true });
@@ -136,20 +377,23 @@ const { scenario } = require("./helpers/scenario");
         new Set(bridge.methods()),
         new Set([
             ...Object.keys(expected),
+            "workspace.status",
+            "workspace.config",
+            "workspace.sync",
+            "cubemx.cancel",
             "probe.list",
             "chip.read",
             "cubemx.check",
+            "debug.snapshot",
             "debug.inspect",
             "debug.evaluate",
             "memory.read",
-            "rtt.status",
             "rtt.configure",
             "rtt.record",
             "rtt.read",
             "rtt.start",
             "rtt.stop",
-            "rtt.write",
-            "rtt.input.permission"
+            "rtt.write"
         ])
     );
     // Data breakpoints go to the sidebar's watchpoint group in the built-in debugger, not to VS Code breakpoints;
@@ -212,18 +456,23 @@ const { scenario } = require("./helpers/scenario");
             },
             _agentFlashService: { permission: ({ action }) => flash[action]() },
             _rttInputAuthorization: { summary: rtt.status, reset: rtt.reset },
-            _writes: { agentPermission: ({ action }) => variables[action]() }
+            _writes: { agentPermission: ({ action }) => variables[action]() },
+            _cubemxService: { permission: () => ({ trusted: false }) }
         });
-        for (const method of ["flash.permission", "rtt.input.permission", "variables.write.permission"]) {
-            assert.deepEqual(await offline[method]({ action: "status" }), { trusted: true });
-            await offline[method]({ action: "reset" });
-            assert.deepEqual(await offline[method]({ action: "status" }), { trusted: false });
-        }
+        const before = (await offline["workspace.status"]({ sections: ["permissions"] })).permissions;
+        assert.deepEqual(before.flash, { trusted: true });
+        assert.deepEqual(before.rtt, { trusted: true });
+        assert.deepEqual(before.variables, { trusted: true });
+        await offline["workspace.config"]({ resetPermissions: ["flash", "rtt", "variables"] });
+        const after = (await offline["workspace.status"]({ sections: ["permissions"] })).permissions;
+        assert.deepEqual(after.flash, { trusted: false });
+        assert.deepEqual(after.rtt, { trusted: false });
+        assert.deepEqual(after.variables, { trusted: false });
         assert.throws(() => offline["flash.execute"]({}), { code: "BACKEND_UNSUPPORTED" });
     });
 
     await scenario(
-        "Non-OpenOCD routes handle openocd.check, config.get, debug.start and single-scan probe.list",
+        "Non-OpenOCD routes handle backend status, config.get, debug.start and single-scan probe.list",
         async () => {
             let scans = 0;
             const asserted = [];
@@ -270,7 +519,7 @@ const { scenario } = require("./helpers/scenario");
                 _debugControlService: { start: async (params) => ({ started: params }) }
             });
 
-            const check = await probeRsRoutes["openocd.check"]();
+            const check = (await probeRsRoutes["workspace.status"]({ sections: ["backend"] })).backend;
             assert.strictEqual(check.state, "not_active");
             assert.strictEqual(check.backend, "probe-rs");
             assert.strictEqual(check.health.state, "missing");

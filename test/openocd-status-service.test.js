@@ -127,7 +127,12 @@ const { createAgentRoutes } = require("../src/services/agentRoutes");
             ]);
             assert.strictEqual(preparations, 2, "concurrent default path resolution shares one preparation");
             assert.deepStrictEqual(probes, [], "never probes or starts the system default executable");
-            const check = createAgentRoutes({ _openOcdStatusService: service })["openocd.check"];
+            const check = async () =>
+                (
+                    await createAgentRoutes({ _openOcdStatusService: service })["workspace.status"]({
+                        sections: ["backend"]
+                    })
+                ).backend;
             assert.deepStrictEqual(await check(), {
                 state: "ready",
                 configuredPath: "",

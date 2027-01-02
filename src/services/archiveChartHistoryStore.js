@@ -178,23 +178,36 @@ class ArchiveChartHistoryStore extends ChartHistoryStore {
             this.retiredArchivePaths.delete(oldest);
         }
     }
-    configure(scope, items, generation) {
+    configure(scope, items, generation, options = {}) {
+        const existing = this.scopes.get(scope);
+        const targetGen = generation ?? existing?.generation ?? 0;
+        const signature = JSON.stringify(items || []);
+        if (
+            options?.reuseIfUnchanged === true &&
+            existing &&
+            existing.generation === targetGen &&
+            existing._configuredSignature === signature
+        ) {
+            return { ...this.status(scope) };
+        }
         this.epochs.set(scope, (this.epochs.get(scope) || 0) + 1);
         const state = this._scope(scope);
         if (generation !== undefined && state.generation !== undefined && generation !== state.generation) {
             super.clear(scope);
             for (const s of state.series.values()) delete s.archiveBounds;
         }
-        state.generation = generation ?? state.generation ?? 0;
+        state.generation = targetGen;
         this.archive.generations.set(scope, state.generation);
         const result = super.configure(scope, items);
         // Existing identities can acquire an updated historyFromMs after a host reset.
         for (const item of items) if (state.series.has(item.name)) state.series.get(item.name).item = item;
+        state._configuredSignature = signature;
         return { ...result, ...this.status(scope) };
     }
     clear(scope, generation) {
         this.epochs.set(scope, (this.epochs.get(scope) || 0) + 1);
         const state = this._scope(scope);
+        delete state._configuredSignature;
         const previousGeneration = state.generation || 0;
         state.generation = generation ?? previousGeneration + 1;
         this.archive.generations.set(scope, state.generation);

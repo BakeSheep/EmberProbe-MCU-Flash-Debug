@@ -17,11 +17,13 @@ const {
     normalizeOpenOcdFlashPreset
 } = require("../../hardware/probeConnection");
 const { detectWorkspace } = require("../../autoDetect");
-const { prepareXrDapConnection, xrDapSessionConfig } = require("../../xrdapControllerHelper");
-const { withXrDapTarget } = require("../../services/xrdapTargetSession");
 const { prepareOpenOcdDeploymentIdentity } = require("./deployment");
 const { checkStldr } = require("./loaderCapability");
+const { createOpenOcdDriverFacet } = require("./driver");
+const { createOpenOcdChipInfoFacet } = require("./chipInfo");
 const { deploymentError } = require("../../deployment/schema");
+const { openOcdPreflight } = require("../../hardware/flashCommon");
+const { diagnosticForError } = require("../../agent/client");
 
 const OPENOCD_SETTING_KEYS = Object.freeze([
     "openocdPath",
@@ -90,13 +92,14 @@ function createOpenOcdDiscoveryFacet(host, currentConfig, vscode) {
                 return { target, readings };
             });
         },
-        async discoverProject() {
+        async discoverProject(projectRoot = undefined) {
             const [projects, scripts] = await Promise.all([
                 host._cubemxConfiguration.projectChoices(),
                 host._availableOpenOcdScripts(false)
             ]);
             const result = await detectWorkspace(vscode, {
-                ioc: projects.iocPath,
+                projectRoot,
+                ioc: projectRoot ? undefined : projects.iocPath,
                 mcu: host._context.workspaceState.get(CACHE_KEYS.mcuCore) || "",
                 targets: scripts.targets,
                 interfaces: scripts.interfaces,
@@ -135,6 +138,12 @@ function createOpenOcdDiscoveryFacet(host, currentConfig, vscode) {
         },
         readTargetIdentity(request) {
             return host._probeConnectionService.readTargetIdentity(request);
+        },
+        rebindTarget(probe, target, identity) {
+            return host._probeConnectionService.rebindTarget(probe, target, identity);
+        },
+        acceptTargetMismatch() {
+            return host._probeConnectionService.acceptTargetMismatch();
         }
     };
 }
@@ -167,15 +176,19 @@ function createOpenOcdSamplingFacet(host, currentConfig, sessionCtor) {
             const config = host._configurationStore.snapshot();
             const executable = await host._resolveOpenOcdPath(config.openocdPath);
             const probes = host._probeConnectionService;
-            const cfg = currentConfig();
             const prepared = await probes.prepare({
                 executable,
                 probe: config.debugger,
                 target: config.mcu,
                 sampling: true
             });
-            const connection = await prepareXrDapConnection(prepared, cfg, probes.runOpenOcd);
-            return writeConnectionIdentity(xrDapSessionConfig(connection, cfg) || connection);
+            const router = host._backendRouter;
+            const primary = router?.getBackend?.("openocd") || { id: "openocd" };
+            const overlaid =
+                typeof router?.resolveTemporaryWriteOverlay === "function"
+                    ? await router.resolveTemporaryWriteOverlay(primary, prepared)
+                    : null;
+            return writeConnectionIdentity(overlaid || prepared);
         },
         async applyFallbackContext(overlayFallback, ctx = {}) {
             const reused = overlayFallback?.reusedOptions;
@@ -256,18 +269,35 @@ function createOpenOcdSamplingFacet(host, currentConfig, sessionCtor) {
 }
 
 function createOpenOcdFlashFacet(host, vscode) {
-    return {
+    const facet = {
         supportsAgentFlash: true,
         supportsExternalDeployment: true,
-        checkExternalLoader: () => checkStldr(vscode, host._context),
+        checkExternalLoader: (executable) => checkStldr(vscode, host._context, undefined, executable),
         prepareDeploymentIdentity: (plan) => prepareOpenOcdDeploymentIdentity(host, plan),
         ...createOpenOcdAgentFlashHandlers(),
+        async planAgentFlash(planOptions, { configured, resolveOpenOcd, check, listProbes }) {
+            let resolvedOpenOcdPath = "";
+            let resolveDiagnostic = null;
+            try {
+                resolvedOpenOcdPath = await resolveOpenOcd(configured.openocdPath);
+            } catch (error) {
+                resolveDiagnostic = diagnosticForError(error, { operation: "openocd.launch" });
+            }
+            const plan = await openOcdPreflight(
+                planOptions.workspace,
+                { ...configured, resolvedOpenOcdPath },
+                resolveDiagnostic,
+                planOptions,
+                { listProbes, checkOpenOcd: check }
+            );
+            return { backend: "openocd", ...plan };
+        },
         async prepareDownload({ elfPath, cwd, config, assertActive, assertOperationCurrent, deployment = undefined }) {
             const configuredExecutable = config.get("openocdPath", "openocd");
             const executable = await host._resolveOpenOcdPath(configuredExecutable);
             if (!executable) return { warnKey: "notice.openocdRequired" };
             if (deployment?.plan?.loader) {
-                const supported = await checkStldr(vscode, host._context, undefined, executable);
+                const supported = await facet.checkExternalLoader(executable);
                 if (!supported) throw deploymentError("deployment.externalBackend");
             }
             const debuggerCfg =
@@ -322,9 +352,31 @@ function createOpenOcdFlashFacet(host, vscode) {
             };
         },
         async download(options, onProgress) {
-            return host._flashService.download(vscode, options, onProgress);
+            return typeof host._flashService.downloadOpenOcd === "function"
+                ? host._flashService.downloadOpenOcd(vscode, options, onProgress)
+                : host._flashService.download(vscode, options, onProgress);
+        },
+        /** @param {{ chipInfoService?: any, identity?: any }} [ctx] */
+        knownChipUid(ctx = {}) {
+            const { chipInfoService, identity } = ctx;
+            const prior = chipInfoService?.infoConnection;
+            if (!chipInfoService?.info?.uid || !prior) return "";
+            const connection = host._probeConnectionService;
+            const current = connection?.getConfig?.();
+            const selected = identity || connection?.getSuccessfulConnection?.();
+            if (
+                !selected?.probeSerial ||
+                selected.probeSerial !== prior.probeSerial ||
+                selected.probe !== prior.probe ||
+                (current?.debugger && current.debugger !== prior.probe) ||
+                (identity?.script || current?.mcu) !== prior.target ||
+                (selected.deviceId && selected.deviceId !== prior.selectionIdentity?.deviceId)
+            )
+                return "";
+            return chipInfoService.info.uid;
         }
     };
+    return facet;
 }
 
 function createOpenOcdDebugFacet(host, debugControllerCtor, portAllocator) {
@@ -332,8 +384,11 @@ function createOpenOcdDebugFacet(host, debugControllerCtor, portAllocator) {
         mode: "gdb-server",
         usesOpenOcd: true,
         capabilities: Object.freeze({
+            requiresFlashConfirmationBeforeLaunch: true,
             multicore: true,
             rtos: true,
+            dataBreakpoints: true,
+            supportsRestart: true,
             runtimeRead: true,
             supportsMonitorCommands: true,
             preProgrammedByServer: false
@@ -357,6 +412,12 @@ function createOpenOcdDebugFacet(host, debugControllerCtor, portAllocator) {
             return portAllocator(allocatorOverride)(count, excluded);
         },
         decorateLaunchConfig(debugConfig, serverOptions, target) {
+            debugConfig.__emberprobeCapabilities = {
+                dataBreakpoints: true,
+                rtos: true,
+                supportsRestart: true,
+                preProgrammedByServer: false
+            };
             if (debugConfig.request === "launch" && serverOptions) {
                 debugConfig.__emberprobeDownloadSpeedKhz = flashSpeedKhz(serverOptions);
                 if (Number(serverOptions.adapterSpeedKhz) > 0) debugConfig.__emberprobeExplicitDownloadSpeed = true;
@@ -533,6 +594,7 @@ function createOpenOcdBackend(host, modules) {
         },
 
         async handleHealthAction(action) {
+            if (action === "checkEnvironment") return host._openOcdStatusService.checkEnvironment(false);
             return host._handleOpenOcdAction(action);
         },
 
@@ -575,15 +637,7 @@ function createOpenOcdBackend(host, modules) {
             flash: createOpenOcdFlashFacet(host, vscode),
             debug: createOpenOcdDebugFacet(host, debugControllerCtor, portAllocator),
             rtt: createOpenOcdRttFacet(host, currentConfig, sessionCtor),
-            chipInfo: {
-                usesOpenOcdFlow: true,
-                read(options, onEvent) {
-                    return host._chipInfoService.chipInfo.readChipInfo(vscode, options, onEvent);
-                },
-                control(options, action) {
-                    return host._chipInfoService.chipInfo.controlTarget(options, action);
-                }
-            },
+            chipInfo: createOpenOcdChipInfoFacet(host, currentConfig, vscode),
             fault: {
                 async validateConfig() {
                     const debuggerCfg =
@@ -631,25 +685,23 @@ function createOpenOcdBackend(host, modules) {
                         ...(await probes.prepare({ executable, probe: debuggerCfg, target: mcuCore })),
                         cwd
                     };
-                    return withXrDapTarget(
-                        preparedOptions,
-                        cfg,
-                        probes,
-                        (session) =>
-                            host._faultService.read(preparedOptions, functionsProvider, () => session.readFaultInfo()),
-                        () => host._faultService.read(preparedOptions, functionsProvider),
-                        { assertLease: options.assertLease }
-                    );
+                    const router = host._backendRouter;
+                    const primary = router?.getBackend?.("openocd") || { id: "openocd" };
+                    const fallback = () => host._faultService.read(preparedOptions, functionsProvider);
+                    if (typeof router?.runWithPreparedTargetOverlay === "function") {
+                        return router.runWithPreparedTargetOverlay("fault", primary, preparedOptions, {
+                            task: (session) =>
+                                host._faultService.read(preparedOptions, functionsProvider, () =>
+                                    session.readFaultInfo()
+                                ),
+                            fallback,
+                            assertLease: options.assertLease
+                        });
+                    }
+                    return fallback();
                 }
             },
-            driver: {
-                isSupported() {
-                    return process.platform === "win32";
-                },
-                service() {
-                    return host._probeDriverService;
-                }
-            }
+            driver: createOpenOcdDriverFacet(host, currentConfig)
         }
     };
 }

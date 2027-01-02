@@ -64,10 +64,10 @@ function decodeFaultRegisters(regs) {
         for (const [bit, flag, group, description] of CFSR_BITS) {
             if (!(cfsr & (1 << bit))) continue;
             const fault = { register: "CFSR", flag, group, description };
-            if (group === "mem" && mmfarValid && regs.mmfar !== undefined) {
+            if (group === "mem" && mmfarValid && regs.mmfar != null) {
                 fault.faultAddress = "0x" + (Number(regs.mmfar) >>> 0).toString(16).toUpperCase().padStart(8, "0");
             }
-            if (flag === "PRECISERR" && bfarValid && regs.bfar !== undefined) {
+            if (flag === "PRECISERR" && bfarValid && regs.bfar != null) {
                 fault.faultAddress = "0x" + (Number(regs.bfar) >>> 0).toString(16).toUpperCase().padStart(8, "0");
             }
             faults.push(fault);
@@ -149,6 +149,7 @@ function cpuRegisterCommand() {
         'catch { set o [[target current] curstate]; set h 0; if {$o ne "halted"} { if {![catch {halt}]} { set h 1 } }; ' +
         "catch { echo [reg pc] }; catch { echo [reg sp] }; catch { echo [reg lr] }; catch { echo [reg xPSR] }; " +
         "catch { echo [reg primask] }; catch { echo [reg basepri] }; catch { echo [reg faultmask] }; " +
+        "catch { echo [mdw 0xe000ed04] }; " +
         handler +
         `if {$h} { ${samples}catch { resume } } }`
     );

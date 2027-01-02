@@ -150,7 +150,11 @@ class FunctionBreakpoint {
         await service.updateBreakpoints({ action: "add", type: "source", file: "main.c", line: 4 });
         await service.updateBreakpoints({ action: "add", type: "source", file: "main.c", line: 4 });
         assert.strictEqual(breakpoints.length, 1, "adding an existing source breakpoint should be idempotent");
-        await service.updateBreakpoints({ action: "add", type: "function", function: "main" });
+        const changed = await service.updateBreakpoints({ action: "add", type: "function", function: "main" });
+        assert.deepEqual(
+            changed.breakpoints.map((item) => item.function),
+            ["main"]
+        );
         assert.strictEqual(breakpoints.length, 2);
         const listed = await service.listBreakpoints();
         assertFields(listed.breakpoints[0], { line: 4, verified: true });
@@ -185,8 +189,12 @@ class FunctionBreakpoint {
             assert.strictEqual(at("c:\\proj\\src\\main.c", "linux"), false);
         }
 
-        const stopped = await service.control({ action: "stop" });
-        assert.strictEqual(stopped.status.state, "none");
+        const { scenario } = require("./helpers/scenario");
+        await scenario("Ending the session makes no assumption about the target state", async () => {
+            const stopped = await service.control({ action: "stop" });
+            assert.strictEqual(stopped.status.state, "none");
+            assert.strictEqual(stopped.targetState, "unknown");
+        });
         bridge.dispose();
 
         const startBridge = new DebugSessionBridge({ onStatus() {} });
@@ -205,7 +213,8 @@ class FunctionBreakpoint {
         assert.strictEqual((await startService.start()).alreadyActive, true);
         startBridge.dispose();
 
-        // attach forwards to the launcher and reports whether the ELF matches the programmed firmware
+        // attach forwards to the launcher, waits past the transient "running" state for the initial stop,
+        // and reports whether the ELF matches the programmed firmware
         const attachBridge = new DebugSessionBridge({ onStatus() {} });
         const startOptions = [];
         const attachService = new DebugControlService({
@@ -215,6 +224,13 @@ class FunctionBreakpoint {
             startDebug: async (options) => {
                 startOptions.push(options);
                 attachBridge.attach(session);
+                setImmediate(() =>
+                    attachBridge.handleMessage(session, {
+                        type: "event",
+                        event: "stopped",
+                        body: { reason: "pause", threadId: 1 }
+                    })
+                );
                 return true;
             },
             firmwareConsistency: async () => ({
@@ -227,9 +243,41 @@ class FunctionBreakpoint {
         const attached = await attachService.start({ attach: true });
         assert.deepStrictEqual(startOptions, [{ attach: true }]);
         assert.strictEqual(attached.mode, "attach");
+        assert.strictEqual(attached.status.state, "paused");
+        assert.strictEqual(attached.status.paused, true);
+        assert.strictEqual(attached.status.reason, "pause");
         assert.strictEqual(attached.firmwareConsistency.status, "mismatch");
         assert.strictEqual(attached.warnings[0].code, "ELF_TARGET_MISMATCH");
         attachBridge.dispose();
+
+        // attach fails fast if the session exits before halting or enters conflict while settling
+        const exitingBridge = new DebugSessionBridge({ onStatus() {} });
+        const exitingAttach = new DebugControlService({
+            vscode,
+            debugBridge: exitingBridge,
+            workspaceProvider: () => root,
+            startDebug: async () => {
+                exitingBridge.attach(session);
+                setImmediate(() => exitingBridge.detach(session));
+                return true;
+            }
+        });
+        await assert.rejects(() => exitingAttach.start({ attach: true }), { code: "DEBUG_START_FAILED" });
+        exitingBridge.dispose();
+
+        const settlingConflictBridge = new DebugSessionBridge({ onStatus() {} });
+        const settlingConflictAttach = new DebugControlService({
+            vscode,
+            debugBridge: settlingConflictBridge,
+            workspaceProvider: () => root,
+            startDebug: async () => {
+                settlingConflictBridge.attach(session);
+                setImmediate(() => settlingConflictBridge.attach({ ...session, id: "debug-2" }));
+                return true;
+            }
+        });
+        await assert.rejects(() => settlingConflictAttach.start({ attach: true }), { code: "DEBUG_SESSION_CONFLICT" });
+        settlingConflictBridge.dispose();
 
         const conflict = new DebugSessionBridge({ onStatus() {} });
         conflict.attach(session);
@@ -273,6 +321,44 @@ class FunctionBreakpoint {
         );
         eventFirstBridge.dispose();
 
+        await scenario("Control timeout invalidates paused access until another stop", async () => {
+            const clock = new (require("./helpers/fake-clock").FakeClock)();
+            const b = new DebugSessionBridge({
+                onStatus() {},
+                controlTimeoutMs: 50,
+                schedule: clock.schedule,
+                cancel: clock.cancel
+            });
+            const s = {
+                ...session,
+                id: "timeout",
+                type: "emberprobe",
+                async customRequest(command) {
+                    if (command === "threads") return { threads: [{ id: 7 }] };
+                    if (command === "stackTrace") return { stackFrames: [{ id: 11 }] };
+                    b.handleRequest(s, { type: "request", command, seq: 10 });
+                    return {};
+                }
+            };
+            b.setWorkspace(s.workspaceFolder);
+            b.attach(s);
+            const stopped = () =>
+                b.handleMessage(s, { type: "event", event: "stopped", body: { reason: "pause", threadId: 7 } });
+            b.capabilities.read = true;
+            stopped();
+            const inspection = new (require("../src/services/agentDebugInspection").AgentDebugInspection)(b);
+            const frame = (await inspection.inspect({ action: "stack", threadId: 7 })).stackFrames[0].frame;
+            const epoch = b.stopEpoch;
+            const res = assert.rejects(b.control("continue", 7), { code: "DEBUG_CONTROL_TIMEOUT" });
+            await clock.advance(55);
+            await res;
+            assert.ok(b.stopEpoch > epoch);
+            assert.throws(() => b.assertPausedAccess(), { code: "TARGET_NOT_PAUSED" });
+            stopped();
+            b.assertPausedAccess();
+            await assert.rejects(inspection.inspect({ action: "scopes", frame }), { code: "DEBUG_INSPECTION_STALE" });
+            b.dispose();
+        });
         const pressureBridge = new DebugSessionBridge({ onStatus() {}, controlTimeoutMs: 30 });
         const pressureSession = {
             ...session,
@@ -440,6 +526,102 @@ class FunctionBreakpoint {
         assert.strictEqual((await plainBridge.control("stepOver")).threadId, 7);
         assert.strictEqual(plainQueries, 0, "a non-RTOS session keeps the zero-round-trip path");
         plainBridge.dispose();
+
+        // Reject source breakpoints whose symlink target escapes the workspace.
+        const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-dbg-outside-"));
+        try {
+            const outsideFile = path.join(outsideDir, "secret.c");
+            fs.writeFileSync(outsideFile, "int secret = 1;\n");
+            const linkPath = path.join(root, "escaped.c");
+            let linked = false;
+            try {
+                fs.symlinkSync(outsideFile, linkPath);
+                linked = true;
+            } catch {
+                linked = false;
+            }
+            if (linked) {
+                await rejectsCode(
+                    () =>
+                        service.updateBreakpoints({
+                            action: "add",
+                            type: "source",
+                            file: "escaped.c",
+                            line: 1
+                        }),
+                    "BREAKPOINT_PATH_OUTSIDE_WORKSPACE"
+                );
+            }
+        } finally {
+            fs.rmSync(outsideDir, { recursive: true, force: true });
+        }
+
+        // Function breakpoint verification falls back to emberprobe.listBreakpoints when VS Code returns undefined,
+        // and line-only remove matches editor breakpoints that carry a non-zero column.
+        const fallbackBridge = new DebugSessionBridge({ onStatus() {} });
+        const fallbackSession = {
+            ...session,
+            id: "bp-fallback",
+            type: "emberprobe",
+            getDebugProtocolBreakpoint: async () => undefined,
+            customRequest: async (command) => {
+                if (command === "emberprobe.listBreakpoints") {
+                    return {
+                        source: [],
+                        functions: [{ function: "lab_entry", verified: true, line: 12 }]
+                    };
+                }
+                return {};
+            }
+        };
+        fallbackBridge.setWorkspace(fallbackSession.workspaceFolder);
+        fallbackBridge.attach(fallbackSession);
+        const fallbackService = new DebugControlService({
+            vscode,
+            debugBridge: fallbackBridge,
+            workspaceProvider: () => root
+        });
+        try {
+            await fallbackService.updateBreakpoints({ action: "add", type: "function", function: "lab_entry" });
+            const listed = await fallbackService.listBreakpoints();
+            const fnBp = listed.breakpoints.find((b) => b.type === "function" && b.function === "lab_entry");
+            assert.strictEqual(fnBp?.verified, true, "adapter fallback populates function breakpoint verified");
+
+            fs.writeFileSync(path.join(root, "col_test.c"), "int main(void) { return 0; }\n");
+            await fallbackService.updateBreakpoints({
+                action: "add",
+                type: "source",
+                file: "col_test.c",
+                line: 20,
+                column: 5
+            });
+            await scenario(
+                "Line-wide toggles retain columns and ambiguous edits leave both entries intact",
+                async () => {
+                    const line = { type: "source", file: "col_test.c", line: 20 };
+                    await fallbackService.updateBreakpoints({ ...line, action: "add", column: 9, condition: "i" });
+                    for (const action of ["disable", "enable"]) {
+                        const result = await fallbackService.updateBreakpoints({ ...line, action });
+                        assert.deepStrictEqual(
+                            result.breakpoints.filter((b) => b.line === 20).map((b) => b.column),
+                            [5, 9]
+                        );
+                    }
+                    await assert.rejects(
+                        fallbackService.updateBreakpoints({ ...line, action: "add", condition: "x" }),
+                        { code: "INVALID_BREAKPOINT" }
+                    );
+                }
+            );
+            await fallbackService.updateBreakpoints({ action: "remove", type: "source", file: "col_test.c", line: 20 });
+            const afterRemove = await fallbackService.listBreakpoints();
+            assert(
+                !afterRemove.breakpoints.some((b) => b.type === "source" && b.line === 20),
+                "line-only remove deletes column-qualified editor breakpoints"
+            );
+        } finally {
+            fallbackBridge.dispose();
+        }
     } finally {
         fs.rmSync(root, { recursive: true, force: true });
     }

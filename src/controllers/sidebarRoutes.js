@@ -154,7 +154,18 @@ async function peripheralRequest({ host, post: send }, message) {
 const PROBE_ACTIONS = {
     acceptTargetChip: async (host) => {
         host._assertConnectionEditable({ probeSerial: true });
-        await host._probeConnectionService.acceptTargetMismatch();
+        const router = host._backendRouter;
+        if (router) {
+            const discovery = router.activeBackend?.()?.facets?.discovery;
+            if (typeof discovery?.acceptTargetMismatch !== "function") {
+                throw Object.assign(new Error("Target mismatch override is not supported by the active backend"), {
+                    code: "BACKEND_UNSUPPORTED"
+                });
+            }
+            await discovery.acceptTargetMismatch();
+        } else {
+            await host._probeConnectionService.acceptTargetMismatch();
+        }
         await host._connectedProbes.refresh();
     },
     selectProbeDriver: (host, message) =>
@@ -209,7 +220,7 @@ async function writeVariable(page, message) {
     const name = String(message.name || "").trim();
     const seq = message.seq;
     try {
-        host._samplingConfiguration?.assertAvailable("variables");
+        host._samplingConfiguration?.assertAvailable("variableWrite");
         const result = await host._writes.queueUiWrite(name, message.value, {
             requestedAt: Date.now(),
             ...(message.fromWatch === true
@@ -323,7 +334,8 @@ const SIDEBAR_ROUTES = {
     },
     openocdAction: async ({ host }, message) => {
         try {
-            await host._handleOpenOcdAction(message.action);
+            const activeId = host._backendRouter?.activeBackend?.()?.id || "openocd";
+            await host._handleBackendHealthAction(activeId, message.action);
         } catch (error) {
             host._postOpenOcdStatus({
                 state: "error",

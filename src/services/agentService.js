@@ -3,6 +3,7 @@ const { BRIDGE_PROTOCOL, MIN_CLIENT_PROTOCOL } = require("../agent/bridgeLocator
 
 const CHIP_GROUPS = Object.freeze({
     identity: [
+        "warnings",
         "core",
         "coreRevision",
         "coreMismatch",
@@ -19,6 +20,9 @@ const CHIP_GROUPS = Object.freeze({
         "deviceId",
         "revId",
         "flashSize",
+        "flashSizeSource",
+        "flashSizeAddress",
+        "flashSizeRawKb",
         "uid",
         "endian"
     ],
@@ -63,6 +67,7 @@ class AgentService {
                 const workspace = this.workspaceProvider();
                 return workspace ? [workspace] : [];
             });
+        this.hasCubeMxProvider = options.hasCubeMxProvider || (() => false);
         this.accessState = "disabled";
         this.descriptor = null;
         this.bridge = null;
@@ -185,7 +190,11 @@ class AgentService {
                     return null;
                 }
                 if (this.registry) {
-                    await this.registry.publish({ bridge: result, workspaceFolders: this.folders() });
+                    await this.registry.publish({
+                        bridge: result,
+                        workspaceFolders: this.folders(),
+                        hasCubeMx: !!this.hasCubeMxProvider()
+                    });
                     // If stop() arrives during registration, its disabled marker is written after this registration.
                     if (epoch !== this.lifecycleEpoch) {
                         await bridge.stop();
@@ -233,11 +242,25 @@ class AgentService {
         return this.workspaceFoldersProvider() || [];
     }
 
+    async refreshDiscovery() {
+        if (!this.registry || !this.bridge || !this.descriptor) return;
+        await this.registry.publish({
+            bridge: this.descriptor,
+            workspaceFolders: this.folders(),
+            hasCubeMx: !!this.hasCubeMxProvider()
+        });
+    }
+
     async publishMarker() {
         if (!this.registry || this.bridge) return;
         try {
             if (!this.folders().length) await this.registry.remove();
-            else await this.registry.publish({ workspaceFolders: this.folders(), agentAccess: this.accessState });
+            else
+                await this.registry.publish({
+                    workspaceFolders: this.folders(),
+                    agentAccess: this.accessState,
+                    hasCubeMx: !!this.hasCubeMxProvider()
+                });
         } catch (error) {
             // The marker only serves diagnostics; a failed write does not affect the rest of the extension.
             console.warn("Unable to update the Agent Bridge registry:", error?.message || error);

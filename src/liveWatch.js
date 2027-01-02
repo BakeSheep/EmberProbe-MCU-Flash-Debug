@@ -25,7 +25,12 @@ const { windowsTimerResolution } = require("./windowsTimerResolution");
 const { isOpenOcdErrorLine } = require("./hardware/openocdDiagnostics");
 const { isTcpPeekDrainContext } = require("./hardware/openocdLaunch");
 const { isTcpBackend } = require("./hardware/probeSpeedPolicy");
-const { RuntimeObjectReader, RUNTIME_CYCLE_BYTES, RUNTIME_CYCLE_READS } = require("./services/runtimeObjectReader");
+const {
+    runtimeDiagnostic,
+    RuntimeObjectReader,
+    RUNTIME_CYCLE_BYTES,
+    RUNTIME_CYCLE_READS
+} = require("./services/runtimeObjectReader");
 const { MultiRatePlan, SIDEBAR_INTERVAL_MS } = require("./services/multiRatePlan");
 const { targetCheckMonitor } = require("./chip/targetIdentity");
 const {
@@ -55,13 +60,11 @@ const {
     elementsToBytes,
     sameConsumerItems,
     validateManagedReadPlan,
-    compileReadBatches
+    getCachedReadBatches
 } = require("./liveWatchReadPlan");
 
 const MAX_SCATTER_SEGMENTS = 64;
 const MAX_SCATTER_BYTES = 4096;
-const MAX_SCATTER_READ_GAP_BYTES = 4;
-const MAX_READ_BATCH_CACHE_ENTRIES = 8;
 
 class ManagedOpenOcdSession {
     // options: { executable, probe, target, cwd, port, gdbPort, intervalMs, mode }
@@ -547,6 +550,7 @@ class ManagedOpenOcdSession {
             ...this._hostHoldStats(),
             targetIntervalMs: this.targetIntervalMs,
             effectiveIntervalMs: this.effectiveIntervalMs,
+            warmingUp: this._warmingUp === true,
             actualHz: this.samplingEnabled ? actualHz : 0,
             bytesPerSecond: this.samplingEnabled ? this._samplingThroughput.rate(this.clock.monotonicMs()) : 0,
             consumers,
@@ -1096,7 +1100,9 @@ class ManagedOpenOcdSession {
     _assertReadGuard(guard) {
         if (!guard) return;
         const epochChanged =
-            guard.targetEpoch === undefined ? guard.epoch !== this.sampleEpoch : guard.targetEpoch !== this.targetEpoch;
+            guard.targetEpoch !== undefined
+                ? guard.targetEpoch !== this.targetEpoch
+                : guard.epoch !== undefined && guard.epoch !== this.sampleEpoch;
         if (epochChanged || (guard.requireSampling && !this.samplingEnabled)) {
             throw Object.assign(new Error("Runtime read was cancelled by a target state change"), {
                 code: "LIVE_READ_CANCELLED"
@@ -1165,47 +1171,14 @@ class ManagedOpenOcdSession {
     }
 
     _getReadBatches(items, reservedBytes = 0, scatterReads = this.scatterReads, reservedCommands = 0) {
-        // Multi-rate ticks allocate new arrays but retain the ordered watch-item identities.
-        const cached = this._readBatchCache.find(
-            (entry) =>
-                entry.ranges === this.ramSectionRanges &&
-                entry.scatterReads === scatterReads &&
-                entry.mode === this.mode &&
-                entry.reservedBytes === reservedBytes &&
-                entry.reservedCommands === reservedCommands &&
-                entry.items.length === items.length &&
-                entry.items.every((saved, index) => {
-                    const item = items[index];
-                    return (
-                        saved.item === item &&
-                        saved.name === item.name &&
-                        saved.address === item.address &&
-                        saved.size === item.size
-                    );
-                })
-        );
-        if (cached) return cached.batches;
-        // Scatter queues separate ranges in one DAP run. Limit gap expansion to one RAM word;
-        // larger gaps add transfers without saving an RPC. Ordinary reads retain their broader heuristic.
-        const batches = compileReadBatches(
+        return getCachedReadBatches(this._readBatchCache, {
             items,
-            this.ramSectionRanges,
-            this.mode === "debug",
-            reservedBytes,
-            scatterReads ? MAX_SCATTER_READ_GAP_BYTES : undefined,
-            reservedCommands
-        );
-        if (this._readBatchCache.length >= MAX_READ_BATCH_CACHE_ENTRIES) this._readBatchCache.shift();
-        this._readBatchCache.push({
             ranges: this.ramSectionRanges,
             scatterReads,
             mode: this.mode,
             reservedBytes,
-            reservedCommands,
-            items: items.map((item) => ({ item, name: item.name, address: item.address, size: item.size })),
-            batches
+            reservedCommands
         });
-        return batches;
     }
 
     async _readScatterBytes(batches, guard) {
@@ -1365,6 +1338,7 @@ class ManagedOpenOcdSession {
                   fixedItems.reduce((total, entry) => total + entry.size, 0)
               )
             : 0;
+        const perItemBudget = guard?.perItemRuntimeBudget === true;
         const runtimeBudget = runtimeItems.length
             ? {
                   bytes: fixedBytes,
@@ -1374,8 +1348,15 @@ class ManagedOpenOcdSession {
             : null;
         for (const item of runtimeItems) {
             this._assertReadGuard(guard);
+            const itemBudget = perItemBudget
+                ? {
+                      bytes: 0,
+                      commands: 0,
+                      deadline: guard?.deadline || this.clock.now() + MAX_DEBUG_CYCLE_MS
+                  }
+                : runtimeBudget;
             try {
-                const runtimeTree = await this._sampleRuntimeItem(item, guard, runtimeBudget);
+                const runtimeTree = await this._sampleRuntimeItem(item, guard, itemBudget);
                 samples.push({ name: item.name, runtimeTree, t });
                 ok++;
             } catch (error) {
@@ -1384,15 +1365,10 @@ class ManagedOpenOcdSession {
                 samples.push({
                     name: item.name,
                     bytes: null,
-                    diagnostic: {
-                        code: error.code || "LIVE_LAYOUT_UNSUPPORTED",
-                        message: error.message,
-                        ...(error.details?.reason ? { reason: error.details.reason } : {})
-                    },
+                    diagnostic: runtimeDiagnostic(error),
                     t
                 });
                 this._lastReadError = error.message;
-                ok++;
             }
         }
         const assembled = new Map();
@@ -1507,9 +1483,10 @@ class ManagedOpenOcdSession {
                     ? {
                           targetEpoch: requestEpoch,
                           requireSampling: false,
+                          perItemRuntimeBudget: true,
                           deadline: Math.min(deadline, this.clock.now() + MAX_DEBUG_CYCLE_MS)
                       }
-                    : null;
+                    : { perItemRuntimeBudget: true, deadline };
             return (await this._readItems(items, this.clock.now(), guard)).samples;
         } finally {
             this._releaseExclusive();

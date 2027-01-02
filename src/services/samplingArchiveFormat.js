@@ -382,7 +382,7 @@ function scanRecords(buffer, offset = 0, dictionary, visitor = {}) {
                         else if (kind === 2) number = dv.getFloat32(cursor, true);
                         else if (kind === 3) number = dv.getFloat64(cursor, true);
                         else if (kind === 4) text = utf8.decode(buffer.subarray(cursor + 4, cursor + 4 + length));
-                        visitor.value?.(id, kind, number === 0 ? 0 : number, text);
+                        visitor.value?.(id, kind, number, text);
                     }
                     cursor += length + (kind === 4 ? 4 : 0);
                 }

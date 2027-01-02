@@ -14,6 +14,7 @@ const FIELDS = [
     "code",
     "category",
     "stage",
+    "hint",
     "likelyCause",
     "suggestedActions",
     "retryable",

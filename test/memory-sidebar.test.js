@@ -129,26 +129,30 @@ const { buildMemoryElf, snapshot, memoryMap, h750Regions } = require("./helpers/
         await refreshes.at(-1);
         assert.strictEqual(posted.at(-1).state, "ready");
         await scenario("MCP saves and resets the sidebar memory source for the selected ELF", async () => {
+            provider._configurationSnapshot = async () => ({ elf });
             const routes = createAgentRoutes(provider);
             const script = path.join(temp, "board.ld");
             fs.writeFileSync(
                 script,
                 "MEMORY {\n FLASH (rx) : ORIGIN = 0x08000000, LENGTH = 256K\n RAM (rw) : ORIGIN = 0x20000000, LENGTH = 128K\n}"
             );
-            assert.deepStrictEqual(await routes["memory.source.get"](), { elf, file: map });
-            assert.deepStrictEqual(await routes["memory.source.set"]({ file: "board.ld" }), { elf, file: script });
+            const getSource = async () =>
+                (await routes["workspace.status"]({ sections: ["config"] })).config.memorySource;
+            const setSource = async (file) => (await routes["workspace.config"]({ memorySource: file })).memorySource;
+            assert.deepStrictEqual(await getSource(), { elf, file: map });
+            assert.deepStrictEqual(await setSource("board.ld"), { elf, file: script });
             assert.strictEqual((await routes["elf.analyze"]({})).source.kind, "linker-script");
             assert.strictEqual(posted.at(-1).result.source.kind, "linker-script");
             assert.strictEqual((await routes["elf.analyze"]({ mapFile: map })).source.kind, "map");
-            await assert.rejects(routes["memory.source.set"]({ file: "missing.ld" }), { code: "FILE_NOT_FOUND" });
-            await assert.rejects(routes["memory.source.set"]({ file: "../outside.ld" }), {
+            await assert.rejects(setSource("missing.ld"), { code: "FILE_NOT_FOUND" });
+            await assert.rejects(setSource("../outside.ld"), {
                 code: "PATH_OUTSIDE_WORKSPACE"
             });
-            await assert.rejects(routes["memory.source.set"]({ file: "firmware.elf" }), {
+            await assert.rejects(setSource("firmware.elf"), {
                 code: "INVALID_MEMORY_LAYOUT_PATH"
             });
-            assert.strictEqual((await routes["memory.source.get"]()).file, script);
-            assert.deepStrictEqual(await routes["memory.source.set"]({ file: "" }), { elf, file: "" });
+            assert.strictEqual((await getSource()).file, script);
+            assert.deepStrictEqual(await setSource(""), { elf, file: "" });
             assert.strictEqual((await routes["elf.analyze"]({})).source.kind, "map");
         });
         let resolveOld;

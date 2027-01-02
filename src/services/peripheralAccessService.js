@@ -5,7 +5,19 @@ const { connectionIdentity, normalizeAdapterSpeed } = require("../hardware/probe
 const { sessionRequiresDynamicCanWrite } = require("./samplingSessionLauncher");
 
 // ELF, CubeMX discovery and display/sampling frequency do not change SVD register addressing.
-function peripheralConfigurationKey(config, workspace, selected) {
+function peripheralConfigurationKey(config, workspace, selected, backendSelection = null, settingKeys = null) {
+    const backendSettings =
+        Array.isArray(settingKeys) && settingKeys.length
+            ? Object.fromEntries(settingKeys.map((key) => [key, config[key] ?? ""]))
+            : {
+                  probeRsChip: String(config.probeRsChip || ""),
+                  probeRsTargetDescription: String(config.probeRsTargetDescription || ""),
+                  probeRsNativePath: String(config.probeRsNativePath || ""),
+                  cmsisDapQuirk: String(config.cmsisDapQuirk || "auto"),
+                  dapPowerDownOnExit: config.dapPowerDownOnExit === true,
+                  openocdFlashPreset: String(config.openocdFlashPreset || ""),
+                  "xrdap.spec": String(config["xrdap.spec"] || "").trim()
+              };
     return [
         workspace,
         {
@@ -13,23 +25,8 @@ function peripheralConfigurationKey(config, workspace, selected) {
             // Status stays inspectable for invalid settings; connection preflight validates the serial.
             probeSerial: String(config.probeSerial || ""),
             backend: config.backend || "openocd",
-            probeRsChip: String(config.probeRsChip || ""),
-            probeRsTargetDescription: String(config.probeRsTargetDescription || ""),
-            probeRsNativePath: String(config.probeRsNativePath || ""),
-            xrdapSpec: String(config["xrdap.spec"] || "").trim(),
-            nearDapPort: String(config["nearDap.port"] || "").trim(),
-            nearDapMode: String(config["nearDap.mode"] || "sle")
-                .trim()
-                .toLowerCase(),
-            nearDapPeer: String(config["nearDap.peer"] || "").trim(),
-            nearDapPeerSave: config["nearDap.peerSave"] === true,
-            nearDapWifiHost: String(config["nearDap.wifiHost"] || "").trim(),
-            nearDapBaudrate: Number(config["nearDap.baudrate"] || 0),
-            nearDapSleInterval: Number(config["nearDap.sleInterval"] || 0),
-            nearDapMemoryAp: Number(config["nearDap.memoryAp"] ?? 0),
-            cmsisDapQuirk: String(config.cmsisDapQuirk || "auto"),
-            dapPowerDownOnExit: config.dapPowerDownOnExit === true,
-            openocdFlashPreset: String(config.openocdFlashPreset || ""),
+            ...backendSettings,
+            backendSelection: backendSelection || null,
             svd: config.svd || "",
             samplingAdapterSpeedKhz: normalizeAdapterSpeed(config.samplingAdapterSpeedKhz),
             tclPort: config.tclPort

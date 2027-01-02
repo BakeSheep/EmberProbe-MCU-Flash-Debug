@@ -2,10 +2,10 @@
 
 const { verifyWritePreconditions } = require("../writePreconditions");
 
-const ALLOWED_SCALAR_BYTES = new Set([1, 2, 4, 8]);
+const ALLOWED_SCALAR_BYTES = new Set([1, 2, 4]);
 
 /**
- * Validates and normalizes scalar write requests (1/2/4/8 B naturally/word-aligned).
+ * Validates and normalizes scalar write requests (1/2/4 B naturally aligned; avoids torn 64-bit online writes).
  * @param {Array<{ name?: string, address?: number, bytes?: Uint8Array | Buffer }>} items
  * @param {{ maxItems?: number, errorCode?: string, label?: string }} [options]
  */
@@ -22,7 +22,7 @@ function validateScalarWriteItems(
         const addr = item?.address;
         const bytes = item?.bytes ? Buffer.from(item.bytes) : null;
         const size = bytes ? bytes.length : 0;
-        const align = size === 8 ? 4 : size;
+        const align = size;
         if (
             !item?.name ||
             !Number.isInteger(addr) ||

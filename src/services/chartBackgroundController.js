@@ -21,7 +21,13 @@ class ChartBackgroundController {
     }
     state() {
         const enabled = (this.store.enabled() ?? this.legacyEnabled) !== false;
-        return { type: "chartBackgroundIcon", enabled, icon: enabled ? this.store.read() : null };
+        const stored = this.store.read();
+        return {
+            type: "chartBackgroundIcon",
+            enabled,
+            hasIcon: stored !== null,
+            icon: enabled ? stored : null
+        };
     }
     broadcast() {
         const message = this.state();
@@ -78,15 +84,17 @@ class ChartBackgroundController {
                 if (bytes.length > Icon.MAX_FILE_BYTES) throw Object.assign(new Error("size"), { code: "size" });
                 Icon.pngSize(bytes);
                 if (generation !== this.generation) return;
-                const entries = Array.from(this.entries());
+                const entries = Array.from(this.entries()).filter((item) => !item.disposed);
+                const readyEntries = entries.filter((item) => item.ready);
                 let entry = entries.includes(preferredEntry)
                     ? preferredEntry
-                    : entries.sort((a, b) => b.focusOrder - a.focusOrder)[0];
+                    : (readyEntries.length ? readyEntries : entries).sort((a, b) => b.focusOrder - a.focusOrder)[0];
                 if (!entry) {
                     this.open();
                     entry = Array.from(this.entries()).sort((a, b) => b.focusOrder - a.focusOrder)[0];
                 }
                 if (!entry) throw new Error("No waveform renderer");
+                if (!entry.ready) entry.panel?.reveal?.(undefined, true);
                 const promise = new Promise((resolve, reject) => {
                     const timer = setTimeout(() => this.cancel(undefined, "timeout"), 30000);
                     this.pending = {

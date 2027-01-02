@@ -64,8 +64,8 @@
         for (let index = scope ? scope.prefixLength : 0; index < name.length; index++) {
             if (name[index] === "<") depth++;
             else if (name[index] === ">") depth--;
-            else if (!depth && (name[index] === "." || name[index] === "[")) {
-                const suffix = name.slice(index).match(/^\.\d+(?=\.|\[|$)/);
+            else if (!depth && (name[index] === "." || name[index] === "[" || name.slice(index, index + 2) === "->")) {
+                const suffix = name[index] === "." ? name.slice(index).match(/^\.\d+(?=\.|\[|->|$)/) : null;
                 if (suffix) index += suffix[0].length - 1;
                 else return name.slice(0, index);
             }
@@ -75,16 +75,16 @@
     function relativeMemberParts(name, base) {
         return name
             .slice(base.length)
-            .split(/(?=\.|\[)/)
+            .split(/(?=\.|\[|->)/)
             .filter(Boolean);
     }
     // True when `path` is a member or element strictly under `ancestor` (never matching `foo.0` under `foo`).
     function isDescendantPath(path, ancestor) {
         if (typeof path !== "string" || !ancestor || !path.startsWith(ancestor)) return false;
-        const next = path[ancestor.length];
-        if (next === "[") return true;
-        if (next !== ".") return false;
-        return !/^\.\d+(?=\.|\[|$)/.test(path.slice(ancestor.length));
+        const rest = path.slice(ancestor.length);
+        if (rest.startsWith("[") || rest.startsWith("->")) return true;
+        if (!rest.startsWith(".")) return false;
+        return !/^\.\d+(?=\.|\[|->|$)/.test(rest);
     }
     function variableDisplayName(item, symbols) {
         const name = item.name || "";

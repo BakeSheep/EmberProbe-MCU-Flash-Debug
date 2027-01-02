@@ -103,6 +103,12 @@ function deriveCandidate(content, updates = {}, deletions = []) {
     for (const key of deletions) {
         if (!key || typeof key !== "string" || /\0/.test(key))
             throw new Error("Deletion keys must be non-empty strings without NUL");
+        if (/\\[\s:=]/.test(key))
+            throw failure(
+                "CUBEMX_IOC_INVALID",
+                `Property key "${key}" appears pre-escaped; pass unescaped .ioc key names (e.g. "PA13 (JTMS/SWDIO).Signal") because Java .properties escaping is applied automatically`,
+                { key }
+            );
         if (Object.hasOwn(updates, key))
             throw failure("INVALID_ARGUMENT", "Cannot both update and delete the same property: " + key);
         deleteSet.add(key);
@@ -136,6 +142,18 @@ function deriveCandidate(content, updates = {}, deletions = []) {
     for (const [key, value] of Object.entries(updates)) {
         if (!key || typeof value !== "string" || /\0/.test(key + value))
             throw new Error("Keys must be nonempty and values must be strings without NUL");
+        if (/\\[\s:=]/.test(key))
+            throw failure(
+                "CUBEMX_IOC_INVALID",
+                `Property key "${key}" appears pre-escaped; pass unescaped .ioc key names (e.g. "PA13 (JTMS/SWDIO).Signal") because Java .properties escaping is applied automatically`,
+                { key }
+            );
+        if (/^Mcu\.Pin\d+$/.test(key) && /\\[\s:=]/.test(value))
+            throw failure(
+                "CUBEMX_IOC_INVALID",
+                `Pin name "${value}" in ${key} appears pre-escaped; pass unescaped pin names (e.g. "PA13 (JTMS/SWDIO)") because Java .properties escaping is applied automatically`,
+                { key, value }
+            );
         if (before[key] === value) continue;
         changes.push({
             key,
@@ -165,6 +183,37 @@ function deriveCandidate(content, updates = {}, deletions = []) {
     return { content: candidate, changes, categorizedChanges: categorizeChanges(changes) };
 }
 
+async function loadChangesFile(workspace, changesFile) {
+    const resolved = path.resolve(workspace, changesFile);
+    if (!inside(workspace, resolved)) {
+        throw failure("PATH_OUTSIDE_WORKSPACE", "Changes file must be inside workspace");
+    }
+    const realPath = await fs.realpath(resolved).catch(() => null);
+    if (!realPath) throw failure("INVALID_ARGUMENT", "Changes file does not exist or is not a file");
+    if (!inside(workspace, realPath)) {
+        throw failure("PATH_OUTSIDE_WORKSPACE", "Changes file must be inside workspace");
+    }
+    const stat = await fs.stat(realPath).catch(() => null);
+    if (!stat || !stat.isFile()) throw failure("INVALID_ARGUMENT", "Changes file does not exist or is not a file");
+    if (stat.size > 1024 * 1024) throw failure("INVALID_ARGUMENT", "Changes file exceeds 1 MiB");
+    const parsed = JSON.parse(await fs.readFile(realPath, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw failure("INVALID_ARGUMENT", "Changes file must contain a JSON object");
+    }
+    if (Object.hasOwn(parsed, "updates") || Object.hasOwn(parsed, "changes") || Object.hasOwn(parsed, "deletions")) {
+        const updates = parsed.updates ?? parsed.changes ?? {};
+        const deletions = parsed.deletions ?? [];
+        if (!updates || typeof updates !== "object" || Array.isArray(updates)) {
+            throw failure("INVALID_ARGUMENT", "Changes file updates/changes must be a JSON object");
+        }
+        if (!Array.isArray(deletions)) {
+            throw failure("INVALID_ARGUMENT", "Changes file deletions must be an array of string keys");
+        }
+        return { updates, deletions };
+    }
+    return { updates: parsed, deletions: [] };
+}
+
 async function generateCandidate(options, params) {
     const source = await fs.realpath(options.config().iocPath || "");
     const roots = await Promise.all(options.roots().map((root) => fs.realpath(root)));
@@ -184,26 +233,13 @@ async function generateCandidate(options, params) {
     if (params.changesFile) {
         if (params.changes && Object.keys(params.changes).length > 0)
             throw failure("INVALID_ARGUMENT", "Provide changes or changesFile, not both");
-        const changesPath = path.resolve(workspace, params.changesFile);
-        if (!inside(workspace, changesPath))
-            throw failure("PATH_OUTSIDE_WORKSPACE", "Changes file must be inside workspace");
-        const stat = await fs.stat(changesPath).catch(() => null);
-        if (!stat || !stat.isFile()) throw failure("INVALID_ARGUMENT", "Changes file does not exist or is not a file");
-        if (stat.size > 1024 * 1024) throw failure("INVALID_ARGUMENT", "Changes file exceeds 1 MiB");
-        const parsed = JSON.parse(await fs.readFile(changesPath, "utf8"));
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            if (parsed.updates || parsed.deletions) {
-                updates = parsed.updates || {};
-                deletions = Array.from(new Set([...deletions, ...(parsed.deletions || [])]));
-            } else {
-                updates = parsed;
-            }
-        } else {
-            throw failure("INVALID_ARGUMENT", "Changes file must contain a JSON object");
-        }
+        const loaded = await loadChangesFile(workspace, params.changesFile);
+        updates = loaded.updates;
+        deletions = Array.from(new Set([...deletions, ...loaded.deletions]));
     }
 
-    const result = deriveCandidate(await fs.readFile(source, "utf8"), updates, deletions);
+    const baseContent = typeof params.baseContent === "string" ? params.baseContent : await fs.readFile(source, "utf8");
+    const result = deriveCandidate(baseContent, updates, deletions);
     if (Buffer.byteLength(result.content) > 1024 * 1024) throw failure("CUBEMX_IOC_INVALID", "Candidate exceeds 1 MiB");
     const candidatePath = path.join(parent, path.basename(output));
     await fs.writeFile(candidatePath, result.content, { flag: "wx" });
@@ -219,6 +255,7 @@ async function generateCandidate(options, params) {
 module.exports = {
     deriveCandidate,
     generateCandidate,
+    loadChangesFile,
     categorizeChanges,
     validateStructuralIoc
 };

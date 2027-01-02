@@ -51,16 +51,10 @@
     "onCommand:mcu-vscode.folderDownload",
     "onCommand:mcu-vscode.openLiveWatch",
     "onWebviewPanel:emberprobe.liveWatch",
-    "onCommand:mcu-vscode.installMcpServer",
-    "onCommand:mcu-vscode.enableAgentAccess",
-    "onCommand:mcu-vscode.disableAgentAccess",
-    "onCommand:mcu-vscode.downloadOfficialSvd",
-    "onCommand:mcu-vscode.selectExistingSvd",
+    "onCommand:mcu-vscode.startRtt",
+    "onCommand:mcu-vscode.stopRtt",
     "onCommand:mcu-vscode.switchWorkspaceSvd",
-    "onCommand:mcu-vscode.checkOpenOcd",
-    "onCommand:mcu-vscode.nearDapConfigure",
-    "onCommand:mcu-vscode.nearDapPair",
-    "onCommand:mcu-vscode.nearDapConfigureWifi",
+    "onCommand:mcu-vscode.resetWorkspaceConfig",
     "onDebugResolve:emberprobe"
   ],
   "contributes": {
@@ -129,22 +123,6 @@
         "title": "EmberProbe: 停止 RTT 日志"
       },
       {
-        "command": "mcu-vscode.showRttTerminals",
-        "title": "EmberProbe: 显示 RTT 终端"
-      },
-      {
-        "command": "mcu-vscode.rttSaveLog",
-        "title": "EmberProbe: 保存/停止保存 RTT 日志"
-      },
-      {
-        "command": "mcu-vscode.rttToggleTimestamps",
-        "title": "EmberProbe: 切换 RTT 时间戳"
-      },
-      {
-        "command": "mcu-vscode.rttSelectChannels",
-        "title": "EmberProbe: 选择 RTT 通道"
-      },
-      {
         "command": "mcu-vscode.rttFind",
         "title": "EmberProbe: 搜索 RTT 终端",
         "icon": "$(search)"
@@ -155,52 +133,12 @@
         "icon": "$(clear-all)"
       },
       {
-        "command": "mcu-vscode.selectChartBackgroundIcon",
-        "title": "EmberProbe: 导入/更换波形背景图标"
-      },
-      {
-        "command": "mcu-vscode.removeChartBackgroundIcon",
-        "title": "EmberProbe: 移除波形背景图标"
-      },
-      {
-        "command": "mcu-vscode.checkOpenOcd",
-        "title": "EmberProbe: 检查 OpenOCD 环境"
-      },
-      {
-        "command": "mcu-vscode.installMcpServer",
-        "title": "EmberProbe: 安装 MCP 服务器到客户端"
-      },
-      {
-        "command": "mcu-vscode.enableAgentAccess",
-        "title": "EmberProbe: 为此工作区启用 Agent 访问"
-      },
-      {
-        "command": "mcu-vscode.disableAgentAccess",
-        "title": "EmberProbe: 为此工作区停用 Agent 访问"
-      },
-      {
-        "command": "mcu-vscode.downloadOfficialSvd",
-        "title": "EmberProbe: 下载/配置官方 SVD"
-      },
-      {
-        "command": "mcu-vscode.selectExistingSvd",
-        "title": "EmberProbe: 选择已有 SVD"
-      },
-      {
         "command": "mcu-vscode.switchWorkspaceSvd",
         "title": "EmberProbe: 切换当前工作区 SVD"
       },
       {
-        "command": "mcu-vscode.nearDapConfigure",
-        "title": "EmberProbe: 配置 Near-DAP 连接（星闪 / USB 有线 / Wi-Fi）"
-      },
-      {
-        "command": "mcu-vscode.nearDapPair",
-        "title": "EmberProbe: Near-DAP 星闪目标板配对"
-      },
-      {
-        "command": "mcu-vscode.nearDapConfigureWifi",
-        "title": "EmberProbe: Near-DAP 通过 USB 配置 Wi-Fi"
+        "command": "mcu-vscode.resetWorkspaceConfig",
+        "title": "EmberProbe: 删除工作区配置"
       }
     ],
     "menus": {
@@ -219,11 +157,11 @@
       "commandPalette": [
         {
           "command": "mcu-vscode.rttFind",
-          "when": "emberprobe.rttTerminalVisible"
+          "when": "false"
         },
         {
           "command": "mcu-vscode.rttClearTerminal",
-          "when": "emberprobe.rttTerminalVisible"
+          "when": "false"
         }
       ],
       "explorer/context": [
@@ -484,99 +422,6 @@
             "default": "",
             "description": "可选的 XR-DAP 连接规格。USB 使用已选择的序列号，TCP 使用与接口脚本一致的端点。没有已选择的物理探针时，可为仅 XR-DAP 支持的连接指定 TCP 或串口。留空时自动识别已选择的探针。 / Optional XR-DAP connection spec. USB uses the selected serial and TCP uses the interface script endpoint. With no selected physical probe, specify TCP or serial for XR-DAP-only connections. Leave empty to detect the selected probe.",
             "order": 5
-          },
-          "emberprobe.xrdap.unlimitedPeriodUs": {
-            "type": "integer",
-            "default": 200,
-            "minimum": 10,
-            "maximum": 50000,
-            "description": "开启无限制采样时 XR-DAP 硬件定周期采样的周期（微秒，默认 200 us 即 5 kHz，最小 10 us 即 100 kHz）。 / Hardware-timed XR-DAP sampling period in microseconds when unlimited mode is active (default 200 us = 5 kHz, minimum 10 us = 100 kHz).",
-            "order": 6
-          },
-          "emberprobe.nearDap.mode": {
-            "type": "string",
-            "enum": [
-              "sle",
-              "wired",
-              "wifi"
-            ],
-            "enumDescriptions": [
-              "星闪无线：电脑 USB 接主机端，无线连接目标端板卡 / NearLink wireless: host board on PC USB, wireless to target board",
-              "USB 有线直连：单块板卡直连电脑 USB 并接目标芯片 SWD / USB wired direct: single board on PC USB wired directly to MCU SWD",
-              "Wi-Fi 无线：通过局域网直连已连入 2.4 GHz Wi-Fi 的目标板 / Wi-Fi wireless: connect over LAN to a target board on 2.4 GHz Wi-Fi"
-            ],
-            "default": "sle",
-            "description": "Near-DAP 连接方式：sle 为星闪无线，wired 为 USB 有线直连，wifi 为局域网 Wi-Fi 无线。推荐通过“已连接调试器”中 Near-DAP 卡片的“配置”按钮或命令面板切换。 / Near-DAP connection mode: sle (NearLink wireless), wired (USB wired direct), or wifi (LAN Wi-Fi wireless). Prefer switching from the Near-DAP card Setup button under Connected Probes or the Command Palette.",
-            "order": 7
-          },
-          "emberprobe.nearDap.port": {
-            "type": "string",
-            "default": "",
-            "description": "Near-DAP 的 USB 串口号（仅星闪无线与 USB 有线模式使用），例如 COM17 或 /dev/ttyUSB0。填 auto 自动识别唯一板卡，留空不启用串口连接。 / Near-DAP USB serial port (used in NearLink wireless and USB wired modes), such as COM17 or /dev/ttyUSB0. Use auto to detect a single attached board, or leave blank to disable serial connection.",
-            "order": 8
-          },
-          "emberprobe.nearDap.wifiHost": {
-            "type": "string",
-            "default": "",
-            "description": "Near-DAP 目标板的局域网 Wi-Fi 地址（仅 Wi-Fi 模式使用，如 192.168.1.50，默认端口 4441 可省略）。 / Near-DAP target board LAN IP address (used in Wi-Fi mode, e.g. 192.168.1.50; default port 4441 is optional).",
-            "order": 9
-          },
-          "emberprobe.nearDap.peer": {
-            "type": "string",
-            "default": "",
-            "description": "星闪无线模式的目标板绑定 MAC（12 位十六进制，如 E2826BF1714E；填 ANY 解除绑定；留空沿用板卡当前绑定）。推荐使用星闪配对向导配置。 / Target board MAC to pin in NearLink wireless mode (12 hex digits such as E2826BF1714E; set ANY to clear; leave empty to use the board's current pairing). Prefer the pairing wizard.",
-            "order": 10
-          },
-          "emberprobe.nearDap.peerSave": {
-            "type": "boolean",
-            "default": false,
-            "description": "仅星闪无线模式：连接时是否将 nearDap.peer 永久写入主机端板卡存储（断电后保留）。 / NearLink wireless mode only: persist nearDap.peer to onboard storage on connect so pairing survives power off.",
-            "order": 11
-          },
-          "emberprobe.nearDap.unlimitedFrequencyHz": {
-            "type": "integer",
-            "default": 25000,
-            "minimum": 1,
-            "maximum": 100000,
-            "description": "高级设置：开启不限速采样时 Near-DAP 板端硬件定时器采样率（Hz，默认 25000，范围 1–100000）。 / Advanced: Near-DAP onboard hardware-timer sampling rate (Hz) when unlimited mode is active (default 25000, range 1–100000).",
-            "order": 12
-          },
-          "emberprobe.nearDap.baudrate": {
-            "type": "integer",
-            "enum": [
-              115200,
-              460800,
-              921600,
-              1500000,
-              2000000
-            ],
-            "default": 2000000,
-            "description": "高级设置：星闪无线与 USB 有线模式下的高速串口波特率（默认 2000000，约 200 KiB/s）。 / Advanced: high-speed UART baud rate for NearLink wireless and USB wired modes (default 2000000, ~200 KiB/s).",
-            "order": 13
-          },
-          "emberprobe.nearDap.sleInterval": {
-            "type": "integer",
-            "default": 32,
-            "minimum": 2,
-            "maximum": 3200,
-            "description": "高级设置：仅星闪无线模式的无线连接间隔（单位 0.125 ms，默认 32 即 4.00 ms）。 / Advanced: NearLink wireless connection interval in 0.125 ms slots (default 32 = 4.00 ms).",
-            "order": 14
-          },
-          "emberprobe.nearDap.flashKeepAliveMs": {
-            "type": "integer",
-            "default": 30000,
-            "minimum": 0,
-            "maximum": 120000,
-            "description": "星闪烧录成功后独占指定串口的保活时间（毫秒）。设为 0 可立即释放。自动选端口时不保活。 / Keep the selected serial port open exclusively after a successful NearLink flash (ms). Set to 0 to release immediately. Disabled for automatic port selection.",
-            "order": 16
-          },
-          "emberprobe.nearDap.memoryAp": {
-            "type": "integer",
-            "default": 0,
-            "minimum": 0,
-            "maximum": 255,
-            "description": "高级设置：目标 Cortex-M 芯片的 MEM-AP 索引（默认 0）。 / Advanced: target Cortex-M MEM-AP index for Near-DAP (default 0).",
-            "order": 15
           }
         }
       },

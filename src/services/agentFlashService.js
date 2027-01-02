@@ -1,9 +1,12 @@
 "use strict";
 
+const fsSync = require("fs");
 const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
 const { inspectElf } = require("../elfFile");
+const { canonicalFileSync, leavesDirectory, normalizeFileIdentity } = require("../fileIdentity");
+const { diagnosticForError } = require("../agent/client");
 const {
     fingerprint,
     bindFlashPlan,
@@ -40,10 +43,46 @@ async function withSingleAttachment(facet, context, use) {
     }
 }
 
+function canonicalPath(target) {
+    const resolved = path.resolve(String(target || ""));
+    try {
+        return fsSync.realpathSync.native ? fsSync.realpathSync.native(resolved) : fsSync.realpathSync(resolved);
+    } catch {
+        return resolved;
+    }
+}
+
+function assertWorkspacePath(workspace, target, label) {
+    const resolved = path.resolve(workspace, String(target));
+    const workspaceKey = normalizeFileIdentity(workspace);
+    const check = (candidate) => {
+        const relative = path.relative(workspaceKey, normalizeFileIdentity(candidate));
+        if (leavesDirectory(relative)) {
+            throw Object.assign(new Error(`${label} must be inside the current workspace`), {
+                code: "PATH_OUTSIDE_WORKSPACE"
+            });
+        }
+    };
+    check(resolved);
+    if (fsSync.existsSync(resolved)) {
+        check(canonicalPath(resolved));
+        return;
+    }
+    let ancestor = path.dirname(resolved);
+    while (!fsSync.existsSync(ancestor)) {
+        const parent = path.dirname(ancestor);
+        if (parent === ancestor) break;
+        ancestor = parent;
+    }
+    check(canonicalPath(ancestor));
+}
+
 class AgentFlashService {
     constructor(options) {
         this.getConfig = options.getConfig;
+        this.getSnapshot = options.getSnapshot || null;
         this.getSelectedProbe = options.getSelectedProbe || (() => this.getConfig()?.selectedProbe || null);
+        this.listProbes = options.listProbes || null;
         this.resolveExecutable = options.resolveExecutable || resolveExecutablePath;
         this.coordinator = options.coordinator;
         this.authorization = options.authorization;
@@ -109,6 +148,128 @@ class AgentFlashService {
         return resolveExecutablePath(executable);
     }
 
+    async plan(params = {}) {
+        const program = params.program !== false;
+        const feature = program ? "flash" : "flashVerify";
+        const boundWorkspace = this.cwd?.();
+        let workspace;
+        if (boundWorkspace) {
+            workspace = canonicalPath(boundWorkspace);
+            if (params.workspace !== undefined && params.workspace !== null && String(params.workspace).trim()) {
+                const requested = canonicalPath(params.workspace);
+                if (normalizeFileIdentity(requested) !== normalizeFileIdentity(workspace)) {
+                    throw Object.assign(new Error("Workspace path does not match the bound project"), {
+                        code: "PATH_OUTSIDE_WORKSPACE"
+                    });
+                }
+            }
+        } else {
+            workspace = canonicalPath(params.workspace || process.cwd());
+        }
+        if (params.elf !== undefined && params.elf !== null && String(params.elf).trim()) {
+            assertWorkspacePath(workspace, params.elf, "ELF path");
+        }
+        const snapshot = (await this.getSnapshot?.()) || this.getConfig?.() || {};
+        const selectedProbe = snapshot.selectedProbe || this.getSelectedProbe?.() || null;
+        const configured = selectedProbe ? { ...snapshot, selectedProbe } : { ...snapshot };
+        let resolved;
+        try {
+            resolved = this._resolveOperation(feature);
+        } catch (error) {
+            return {
+                workspace,
+                backend: configured.backend || this.getBackendRouter()?.activeBackend?.()?.id || "",
+                ready: false,
+                notes: [error.message],
+                diagnostics: [diagnosticForError(error, { operation: program ? "flash.plan" : "flash.verify" })]
+            };
+        }
+        const { router, operation, facet, backend } = resolved;
+        const planOptions = {
+            workspace,
+            program,
+            ...(params.elf !== undefined ? { elf: params.elf } : {}),
+            ...(params.target !== undefined ? { target: params.target } : {}),
+            ...(params.probe !== undefined ? { probe: params.probe } : {}),
+            ...(params.openocd !== undefined ? { openocd: params.openocd } : {}),
+            ...(params.transport !== undefined ? { transport: params.transport } : {}),
+            ...((params.probeSerial ?? params["probe-serial"]) !== undefined
+                ? { "probe-serial": params.probeSerial ?? params["probe-serial"] }
+                : {}),
+            ...((params.adapterSpeedKhz ?? params["adapter-speed-khz"]) !== undefined
+                ? { "adapter-speed-khz": params.adapterSpeedKhz ?? params["adapter-speed-khz"] }
+                : {})
+        };
+        if (typeof facet.planAgentFlash === "function") {
+            return facet.planAgentFlash(planOptions, {
+                backend,
+                configured,
+                resolveOpenOcd: (value) => this.resolveOpenOcd(value),
+                resolveLaunch: this.resolveLaunch,
+                check: this.check,
+                listProbes: this.listProbes,
+                assertCurrent: () => router?.assertOperationCurrent(operation, feature, { agent: true })
+            });
+        }
+        const notes = [];
+        const diagnostics = [];
+        const sources = {
+            elf: planOptions.elf ? "explicit" : configured.elf ? "config" : "none",
+            target: planOptions.target ? "explicit" : configured.mcu ? "config" : "none",
+            probe: planOptions.probe ? "explicit" : configured.debugger ? "config" : "none"
+        };
+        let request = {};
+        try {
+            request = await facet.prepareAgentRequest(params, {
+                configured,
+                getSelectedProbe: () => this.getSelectedProbe?.(),
+                assertFlashAvailable: () => this.assertFlashAvailable?.(),
+                resolveOpenOcd: (value) => this.resolveOpenOcd(value)
+            });
+        } catch (error) {
+            diagnostics.push(diagnosticForError(error, { operation: "flash.plan" }));
+            notes.push(error.message);
+        }
+        let elf = String(planOptions.elf || configured.elf || "");
+        let elfSha256 = "";
+        let elfMtimeUtc = "";
+        if (!elf) {
+            notes.push("Select an ELF in EmberProbe or pass elf.");
+        } else {
+            try {
+                if (!path.isAbsolute(elf)) elf = path.resolve(workspace, elf);
+                elf = canonicalFileSync(elf);
+                const stats = fsSync.statSync(elf);
+                if (!stats.isFile())
+                    throw Object.assign(new Error("ELF path must be a file"), { code: "ELF_FILE_INVALID" });
+                elfMtimeUtc = stats.mtime.toISOString();
+                elfSha256 = (await inspectElf(elf)).sha256;
+            } catch (error) {
+                diagnostics.push(diagnosticForError(error, { operation: "elf.read" }));
+                notes.push(`Cannot read ELF: ${error.message}`);
+            }
+        }
+        const target = String(request.target || planOptions.target || configured.mcu || "");
+        if (!target) notes.push("Select a target MCU in EmberProbe or pass target.");
+        return {
+            workspace,
+            backend: backend.id,
+            usesOpenOcdScripts: false,
+            target,
+            probe: String(request.probe || planOptions.probe || configured.debugger || ""),
+            transport: String(request.transport || planOptions.transport || configured.transport || ""),
+            probeSerial: String(request.probeSerial || ""),
+            adapterSpeedKhz: Number(request.adapterSpeedKhz || 0),
+            elf,
+            elfSha256,
+            elfMtimeUtc,
+            ready: Boolean(elfSha256 && target && !notes.length),
+            notes,
+            sources,
+            diagnostics
+        };
+    }
+
     async request(params, resolved = null) {
         const active =
             resolved || this._resolveOperation(params?.operation === "flash.verify" ? "flashVerify" : "flash");
@@ -139,10 +300,12 @@ class AgentFlashService {
         const needsLease = facet.agentIdentityRequiresLease !== false;
         let lease = null;
         if (needsLease) {
+            this.coordinator.assertAvailable?.("agentRead", ["rtt"]);
             const rttYielded = this.yieldOwnRtt?.("agentRead");
             if (rttYielded) await rttYielded;
             assertCurrent();
             lease = this.coordinator.acquire("agentRead");
+            if (this.coordinator.idleClosing) await this.coordinator.waitForIdleRelease();
         }
         try {
             assertCurrent();
@@ -198,27 +361,62 @@ class AgentFlashService {
         ) {
             throw Object.assign(
                 new Error(verify ? "Flash verification confirmation is required" : "Flash confirmation is required"),
-                { code: "FLASH_CONFIRMATION_REQUIRED", category: "user_decision", retryable: false }
+                {
+                    code: "FLASH_CONFIRMATION_REQUIRED",
+                    stage: "authorize",
+                    category: "user_decision",
+                    retryable: false
+                }
             );
         }
-        return this.authorization.authorize(plan, params.confirmationId, { remember });
+        try {
+            return this.authorization.authorize(plan, params.confirmationId, { remember });
+        } catch (error) {
+            if (error && typeof error === "object" && !error.stage) error.stage = "authorize";
+            throw error;
+        }
     }
 
-    async acquireDownloadLease(assertCurrent) {
+    async acquireDownloadLease(assertCurrent, state = null) {
         assertCurrent();
-        if (this.isDebugActive()) throw Object.assign(new Error("The debug probe is busy"), { code: "PROBE_BUSY" });
+        if (this.isDebugActive())
+            throw Object.assign(new Error("The debug probe is busy"), {
+                code: "PROBE_BUSY",
+                activeOperation: "debug",
+                details: { activeOperation: "debug", requestedOperation: "download" }
+            });
         // RTT releases its probe hold for the flash and re-attaches once a session is available again; a flash that
         // another operation blocks anyway must not interrupt it.
         if (this.yieldRtt) {
             this.coordinator.assertAvailable("download", ["rtt"]);
             const rttYielded = this.yieldRtt("agentDownload");
-            if (rttYielded) await rttYielded;
+            if (rttYielded) {
+                if (state) state.rttYielded = true;
+                await rttYielded;
+            }
         }
         assertCurrent();
-        return this.coordinator.acquire("download");
+        const downloadLease = this.coordinator.acquire("download");
+        try {
+            if (this.coordinator.idleClosing) await this.coordinator.waitForIdleRelease();
+            return downloadLease;
+        } catch (error) {
+            downloadLease.release();
+            throw error;
+        }
     }
 
-    async _finalizeExecution({ plan, authorization, execResult, elf, sha256, verify, remember, assertCurrent }) {
+    async _finalizeExecution({
+        plan,
+        authorization,
+        execResult,
+        elf,
+        sha256,
+        verify,
+        remember,
+        rttYielded,
+        assertCurrent
+    }) {
         const verified = execResult.verified === true;
         let permissionWarning;
         if (verified) {
@@ -247,6 +445,7 @@ class AgentFlashService {
             elfSha256: sha256,
             ...(execResult.verifiedBytes !== undefined ? { verifiedBytes: execResult.verifiedBytes } : {}),
             ...(execResult.imageResults !== undefined ? { imageResults: execResult.imageResults } : {}),
+            ...(rttYielded ? { rttYielded: true } : {}),
             permission: { mode: authorization.mode, ...this.authorization.status?.(plan) },
             ...(permissionWarning ? { permissionWarning } : {}),
             ...(verify ? {} : { programming: execResult.programming }),
@@ -264,14 +463,21 @@ class AgentFlashService {
         const assertCurrent = () => router?.assertOperationCurrent(operation, feature, { agent: true });
         const request = await this.request(params, resolved);
         const leaseOnAttach = facet.agentLeaseMode === "on-attach";
-        let lease = leaseOnAttach ? null : await this.acquireDownloadLease(assertCurrent);
+        const leaseState = { rttYielded: false };
+        let lease = leaseOnAttach ? null : await this.acquireDownloadLease(assertCurrent, leaseState);
         let temporary;
         try {
             assertCurrent();
             // Plans come from flash.authorize; execution never issues a confirmation itself. Without an ID,
             // a workspace permission or the explicit full-access grant must apply to the current connection.
             const remember = !verify && !!params.remember;
-            if (!params.confirmationId && remember) throw new Error("Flash confirmation is required");
+            if (!params.confirmationId && remember)
+                throw Object.assign(new Error("Flash confirmation is required"), {
+                    code: "FLASH_CONFIRMATION_REQUIRED",
+                    stage: "authorize",
+                    category: "user_decision",
+                    retryable: false
+                });
             temporary = await fs.mkdtemp(path.join(os.tmpdir(), "emberprobe-flash-"));
             const snapshot = path.join(temporary, "firmware.elf");
             const inspected = await inspectElf(params.elf, { snapshot });
@@ -286,7 +492,14 @@ class AgentFlashService {
             const assertLeaseActive = () => {
                 assertCurrent();
                 if (!lease || lease.released || this.isDebugActive()) {
-                    throw Object.assign(new Error("The debug probe is busy"), { code: "PROBE_BUSY" });
+                    const activeOperation = this.isDebugActive()
+                        ? "debug"
+                        : this.coordinator?.firstActive?.() || "unknown";
+                    throw Object.assign(new Error("The debug probe is busy"), {
+                        code: "PROBE_BUSY",
+                        activeOperation,
+                        details: { activeOperation, requestedOperation: "download" }
+                    });
                 }
             };
             if (leaseOnAttach) {
@@ -307,14 +520,15 @@ class AgentFlashService {
                     const expectedAttachment = attachmentFingerprint(plan);
                     authorized = this.authorizeExecution(plan, params, verify, remember);
                     if (!authorized.authorized) return;
-                    lease = await this.acquireDownloadLease(assertCurrent);
+                    lease = await this.acquireDownloadLease(assertCurrent, leaseState);
                     assertLeaseActive();
                     const attached = await attach();
                     assertLeaseActive();
                     concretePlan = bindFlashPlan(attached.identity, backend.id, inspected, operationName);
                     if (expectedAttachment !== attachmentFingerprint(concretePlan))
                         throw Object.assign(new Error("Flash attachment does not match the authorized plan"), {
-                            code: "FLASH_CONFIRMATION_INVALID"
+                            code: "FLASH_CONFIRMATION_INVALID",
+                            stage: "authorize"
                         });
                     if (
                         !params.confirmationId &&
@@ -326,6 +540,7 @@ class AgentFlashService {
                             new Error("The attached MCU or link speed changed. Request a new Flash confirmation."),
                             {
                                 code: "FLASH_CONFIRMATION_REQUIRED",
+                                stage: "authorize",
                                 category: "user_decision",
                                 retryable: false
                             }
@@ -346,6 +561,7 @@ class AgentFlashService {
                     sha256,
                     verify,
                     remember,
+                    rttYielded: leaseState.rttYielded,
                     assertCurrent: assertLeaseActive
                 });
             }
@@ -365,8 +581,7 @@ class AgentFlashService {
             });
             await this.request(request, resolved);
             assertCurrent();
-            if (lease.released || this.isDebugActive())
-                throw Object.assign(new Error("The debug probe is busy"), { code: "PROBE_BUSY" });
+            assertLeaseActive();
             const plan = bindFlashPlan(identity, backend.id, inspected, operationName);
             const expectedFingerprint = fingerprint(plan);
             const authorization = this.authorizeExecution(plan, params, verify, remember);
@@ -403,16 +618,15 @@ class AgentFlashService {
                 sha256,
                 verify,
                 remember,
+                rttYielded: leaseState.rttYielded,
                 assertCurrent: assertLeaseActive
             });
         } finally {
             try {
                 if (temporary) await fs.rm(temporary, { recursive: true, force: true });
             } finally {
-                if (lease) {
-                    lease.release();
-                    this.notifyRtt?.();
-                }
+                if (lease) lease.release();
+                if (lease || leaseState.rttYielded) this.notifyRtt?.();
             }
         }
     }

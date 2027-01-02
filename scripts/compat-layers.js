@@ -6,6 +6,19 @@
 // Register every new compatibility path here, with its removal release, instead of leaving it to be found later.
 const COMPAT_LAYERS = Object.freeze([
     {
+        id: "mcp-inline-csv-host",
+        purpose: "Publish CSV returned inline by older Bridge hosts that do not handle outputPath",
+        removeIn: "1.1.0",
+        sites: [{ file: "src/mcp/tools/variables.js", marker: "function csvResult(" }]
+    },
+    {
+        id: "mcp-legacy-preflight-without-flash-plan",
+        purpose:
+            "Fall back to local probe-rs preflight when talking to older Bridge hosts that do not expose flash.plan",
+        removeIn: "1.1.0",
+        sites: [{ file: "src/hardware/flashCommon.js", marker: 'config?.backend === "probe-rs"' }]
+    },
+    {
         id: "probe-rs-legacy-passive-request-names",
         purpose: "Accepts older clients' standalone start and chip-read requests through the passive memory port",
         removeIn: "1.0.0",

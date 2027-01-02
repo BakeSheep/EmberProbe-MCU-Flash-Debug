@@ -119,8 +119,27 @@ const MUTATING = {
     "sw-config reset-configuration": { ...SP, "resource-name": "string" }
 };
 
+const NO_PROJECT_COMMANDS = new Set(["peripherals description"]);
+
 const MAX_OPERATIONS = 64;
 const MAX_VALUE_LENGTH = 4096;
+
+function usesProject(command) {
+    return !NO_PROJECT_COMMANDS.has(command);
+}
+
+function describeCommands() {
+    const format = (table) =>
+        Object.entries(table).map(([command, options]) => ({
+            command,
+            usesProject: usesProject(command),
+            options
+        }));
+    return {
+        query: format(QUERY),
+        mutating: format(MUTATING)
+    };
+}
 
 function invalid(message, details) {
     return failure("CUBEMX2_OPERATION_INVALID", message, details);
@@ -136,7 +155,7 @@ function commandArgs(operation, { mutating = false } = {}) {
     if (!schema)
         throw invalid(
             MUTATING[command]
-                ? `${command} changes the configuration; use cubemx.prepare with operations`
+                ? `${command} changes the configuration; use cubemx_prepare with operations`
                 : `Unsupported CubeMX2 command: ${command || "(missing)"}`,
             { command, allowed: Object.keys(mutating ? { ...QUERY, ...MUTATING } : QUERY) }
         );
@@ -164,12 +183,24 @@ function commandArgs(operation, { mutating = false } = {}) {
 function operationList(operations, options) {
     if (!Array.isArray(operations) || !operations.length || operations.length > MAX_OPERATIONS)
         throw invalid(`operations must be an array of 1 to ${MAX_OPERATIONS} commands`);
-    return operations.map((operation) => ({
-        command: commandArgs(operation, options)
-            .filter((part) => !part.startsWith("--"))
-            .join(" "),
-        argv: commandArgs(operation, options)
-    }));
+    return operations.map((operation) => {
+        const argv = commandArgs(operation, options);
+        const command = argv.filter((part) => !part.startsWith("--")).join(" ");
+        return {
+            command,
+            argv,
+            usesProject: usesProject(command)
+        };
+    });
 }
 
-module.exports = { QUERY, MUTATING, MAX_OPERATIONS, commandArgs, operationList };
+module.exports = {
+    QUERY,
+    MUTATING,
+    NO_PROJECT_COMMANDS,
+    MAX_OPERATIONS,
+    usesProject,
+    describeCommands,
+    commandArgs,
+    operationList
+};

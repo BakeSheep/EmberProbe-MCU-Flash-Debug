@@ -29,7 +29,12 @@ const { createFixture } = require("./helpers/service-fixture");
             onAudit: (entry) => audit.push(entry),
             handlers: {
                 "config.get": async () => ({ ok: true }),
-                "chip.read": async () => ({ core: "Cortex-M4", pc: "0x1", secret: "hidden" })
+                "chip.read": async () => ({
+                    core: "Cortex-M4",
+                    warnings: [{ code: "TARGET_IDENTITY_ALL_ZERO" }],
+                    pc: "0x1",
+                    secret: "hidden"
+                })
             }
         });
         const audit = [];
@@ -43,6 +48,7 @@ const { createFixture } = require("./helpers/service-fixture");
         assert.deepStrictEqual(audit[1], { channel: "", client: "", method: "missing", code: "METHOD_NOT_FOUND" });
         assert.ok(!JSON.stringify(audit).includes("value"));
         assert.deepStrictEqual(await agent.call("config.get"), { ok: true });
+        assert.equal((await agent.call("chip.read", {})).warnings[0].code, "TARGET_IDENTITY_ALL_ZERO");
         assert.deepStrictEqual(await agent.call("chip.read", { sections: ["runtime"] }), { pc: "0x1" });
         const capabilities = await agent.call("capabilities");
         assert.deepStrictEqual(capabilities.methods, ["config.get", "chip.read"]);

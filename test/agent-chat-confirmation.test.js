@@ -120,8 +120,21 @@ const { scenario } = require("./helpers/scenario");
                 probeSerial: "",
                 selectionIdentity: { kind: "usb", anonymous: true, attachmentId: "attachment-1" }
             };
-            assert.strictEqual((await provider._writes.writeAgentVariables({ values })).confirmationRequired, true);
-            assert.strictEqual(writes, 4);
+            const verifiedAnonymous = await provider._writes.writeAgentVariables({ values });
+            assert.strictEqual(verifiedAnonymous.permission.mode, "full");
+            assert.strictEqual(writes, 5);
+            await assert.rejects(provider._writes.writeAgentVariables({ values, remember: true }), {
+                code: "WRITE_CONFIRMATION_INVALID"
+            });
+            currentConnection = {
+                ...connection,
+                probeSerial: "",
+                selectionIdentity: { kind: "usb", anonymous: true }
+            };
+            await assert.rejects(provider._writes.writeAgentVariables({ values }), {
+                code: "PROBE_IDENTITY_UNVERIFIED"
+            });
+            assert.strictEqual(writes, 5);
             currentConnection = connection;
             fullAccess = false;
             assert.strictEqual((await provider._writes.writeAgentVariables({ values })).confirmationRequired, true);
@@ -148,14 +161,13 @@ const { scenario } = require("./helpers/scenario");
         const auth = new FlashAuthorization({ fullAccess: () => fullAccess });
         for (const operation of ["flash.execute", "flash.verify"])
             assert.strictEqual(auth.authorize({ ...image, operation }).mode, "full");
-        assert.strictEqual(
-            auth.authorize({
-                ...image,
-                probeSerial: "",
-                selectionIdentity: { kind: "usb", anonymous: true, attachmentId: "attachment-1" }
-            }).confirmationRequired,
-            true
-        );
+        const anonymousAttached = {
+            ...image,
+            probeSerial: "",
+            selectionIdentity: { kind: "usb", anonymous: true, attachmentId: "attachment-1" }
+        };
+        assert.strictEqual(auth.authorize(anonymousAttached).mode, "full");
+        assert.strictEqual(auth.canRemember(anonymousAttached), false);
         assert.throws(() => auth.authorize({ ...image, selectionIdentity: { kind: "usb", anonymous: true } }), {
             code: "PROBE_IDENTITY_UNVERIFIED"
         });
