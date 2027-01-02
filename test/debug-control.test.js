@@ -189,8 +189,12 @@ class FunctionBreakpoint {
             assert.strictEqual(at("c:\\proj\\src\\main.c", "linux"), false);
         }
 
-        const stopped = await service.control({ action: "stop" });
-        assert.strictEqual(stopped.status.state, "none");
+        const { scenario } = require("./helpers/scenario");
+        await scenario("Ending the session makes no assumption about the target state", async () => {
+            const stopped = await service.control({ action: "stop" });
+            assert.strictEqual(stopped.status.state, "none");
+            assert.strictEqual(stopped.targetState, "unknown");
+        });
         bridge.dispose();
 
         const startBridge = new DebugSessionBridge({ onStatus() {} });
@@ -317,6 +321,44 @@ class FunctionBreakpoint {
         );
         eventFirstBridge.dispose();
 
+        await scenario("Control timeout invalidates paused access until another stop", async () => {
+            const clock = new (require("./helpers/fake-clock").FakeClock)();
+            const b = new DebugSessionBridge({
+                onStatus() {},
+                controlTimeoutMs: 50,
+                schedule: clock.schedule,
+                cancel: clock.cancel
+            });
+            const s = {
+                ...session,
+                id: "timeout",
+                type: "emberprobe",
+                async customRequest(command) {
+                    if (command === "threads") return { threads: [{ id: 7 }] };
+                    if (command === "stackTrace") return { stackFrames: [{ id: 11 }] };
+                    b.handleRequest(s, { type: "request", command, seq: 10 });
+                    return {};
+                }
+            };
+            b.setWorkspace(s.workspaceFolder);
+            b.attach(s);
+            const stopped = () =>
+                b.handleMessage(s, { type: "event", event: "stopped", body: { reason: "pause", threadId: 7 } });
+            b.capabilities.read = true;
+            stopped();
+            const inspection = new (require("../src/services/agentDebugInspection").AgentDebugInspection)(b);
+            const frame = (await inspection.inspect({ action: "stack", threadId: 7 })).stackFrames[0].frame;
+            const epoch = b.stopEpoch;
+            const res = assert.rejects(b.control("continue", 7), { code: "DEBUG_CONTROL_TIMEOUT" });
+            await clock.advance(55);
+            await res;
+            assert.ok(b.stopEpoch > epoch);
+            assert.throws(() => b.assertPausedAccess(), { code: "TARGET_NOT_PAUSED" });
+            stopped();
+            b.assertPausedAccess();
+            await assert.rejects(inspection.inspect({ action: "scopes", frame }), { code: "DEBUG_INSPECTION_STALE" });
+            b.dispose();
+        });
         const pressureBridge = new DebugSessionBridge({ onStatus() {}, controlTimeoutMs: 30 });
         const pressureSession = {
             ...session,
@@ -553,6 +595,24 @@ class FunctionBreakpoint {
                 line: 20,
                 column: 5
             });
+            await scenario(
+                "Line-wide toggles retain columns and ambiguous edits leave both entries intact",
+                async () => {
+                    const line = { type: "source", file: "col_test.c", line: 20 };
+                    await fallbackService.updateBreakpoints({ ...line, action: "add", column: 9, condition: "i" });
+                    for (const action of ["disable", "enable"]) {
+                        const result = await fallbackService.updateBreakpoints({ ...line, action });
+                        assert.deepStrictEqual(
+                            result.breakpoints.filter((b) => b.line === 20).map((b) => b.column),
+                            [5, 9]
+                        );
+                    }
+                    await assert.rejects(
+                        fallbackService.updateBreakpoints({ ...line, action: "add", condition: "x" }),
+                        { code: "INVALID_BREAKPOINT" }
+                    );
+                }
+            );
             await fallbackService.updateBreakpoints({ action: "remove", type: "source", file: "col_test.c", line: 20 });
             const afterRemove = await fallbackService.listBreakpoints();
             assert(

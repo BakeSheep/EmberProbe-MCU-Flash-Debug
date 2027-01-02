@@ -306,6 +306,7 @@ function makeController(host, options = {}) {
             [0x20007ff0, 32768]
         ]);
         assert.equal(controller.status().block.address, address);
+        assert.strictEqual(controller.status().block.exact, true);
         assert.equal(controller.status().state, "running");
         await controller.stop();
     });
@@ -728,6 +729,7 @@ function makeController(host, options = {}) {
                 rttSettings: () => ({ searchRange: { address: "0x24000000", size: 4096 } })
             }).controller;
             await scanned.start();
+            assert.strictEqual(scanned.status().block.exact, false);
             assert.strictEqual(scanned.status().targetTelemetry.reason, "RTT_EXACT_ADDRESS_REQUIRED");
             await scanned.stop();
         }
@@ -1176,6 +1178,7 @@ function makeController(host, options = {}) {
         });
         await regionController.start();
         assert.deepStrictEqual(regionController.status().block, {
+            exact: false,
             source: "region",
             address: 0x20000000,
             size: 0x20000

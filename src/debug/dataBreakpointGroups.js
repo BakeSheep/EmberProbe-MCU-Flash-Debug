@@ -60,6 +60,14 @@ class DebugDataBreakpointGroups {
             const spec = this.sidebar.specification(args);
             if (typeof args.name !== "string" || this.sidebar.issued.get(spec.dataId).name !== args.name)
                 throw this.sidebar.invalid();
+            const watchName = args.watchName ?? args.name;
+            if (
+                typeof watchName !== "string" ||
+                !watchName ||
+                watchName.length > 1024 ||
+                /[\x00-\x1f\x7f]/.test(watchName)
+            )
+                throw this.sidebar.invalid();
             const duplicate = [...this.entries.values()].find(
                 (entry) => entry.dataId === spec.dataId && entry.accessType === spec.access
             );
@@ -74,7 +82,9 @@ class DebugDataBreakpointGroups {
             const id = String(this.nextId++);
             this.entries.set(id, {
                 id,
-                name: args.name,
+                // Row identity must survive ELF changes. Only the original expression goes to GDB.
+                name: watchName,
+                ...(watchName !== args.name ? { expression: args.name } : {}),
                 dataId: spec.dataId,
                 accessType: spec.access,
                 condition: spec.condition,

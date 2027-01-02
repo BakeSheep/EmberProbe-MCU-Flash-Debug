@@ -572,23 +572,7 @@ function createAgentRoutes(host, probes = listProbes) {
     const rtt = new RttAgentService(host);
     const internal = createInternalHelpers(host, rtt, usesOpenOcdEnvironment);
     // One instance keeps the handle table shared by inspect, evaluate and memory reads.
-    const debugInspection = () =>
-        (inspection ||= new AgentDebugInspection(host._debugBridge, {
-            elfMemoryProvider: () => {
-                try {
-                    const memory = host.readElfSymbols?.()?.memory;
-                    const sections = [...(memory?.flash?.sections || []), ...(memory?.ram?.sections || [])];
-                    return sections
-                        .map((s) => ({
-                            start: Number(s.address) >>> 0,
-                            end: (Number(s.address) >>> 0) + (Number(s.size) || 0)
-                        }))
-                        .filter((r) => r.end > r.start);
-                } catch {
-                    return [];
-                }
-            }
-        }));
+    const debugInspection = () => (inspection ||= new AgentDebugInspection(host._debugBridge));
     let watchpoints;
     const dataBreakpoints = () =>
         (watchpoints ||= new AgentDataBreakpoints({

@@ -988,7 +988,20 @@ class DebugSessionBridge {
         }
         const final = first.kind === "response" ? await stateOutcome : first;
         if (final.kind === "stateError") {
-            if (this.transitionKind) {
+            const uncertain =
+                final.error?.code === "DEBUG_CONTROL_TIMEOUT" &&
+                session === this.activeSession &&
+                startEpoch === this.stopEpoch;
+            if (uncertain) {
+                this.paused = false;
+                this.stopReason = "";
+                this.stopDetails = null;
+                this.stopEpoch += 1;
+                this.inspectionEpoch += 1;
+                this._invalidate();
+                this.snapshotPending = this.snapshotReady = false;
+            }
+            if (session === this.activeSession && (this.transitionKind || uncertain)) {
                 this.transitionKind = "";
                 this.transitionCommand = "";
                 this.transitionRequestSeq = null;
@@ -1073,10 +1086,10 @@ class DebugSessionBridge {
             }
             cache.push({ address: group.address, bytes: Buffer.from(data) });
         }
+        const { RuntimeObjectReader, runtimeDiagnostic } = require("./runtimeObjectReader");
         for (const item of items.filter((entry) => entry.runtimeLayout)) {
             guard();
             try {
-                const { RuntimeObjectReader } = require("./runtimeObjectReader");
                 const reader = new RuntimeObjectReader(
                     item,
                     (address, size) => this._readRange(session, address, size, guard),
@@ -1096,11 +1109,7 @@ class DebugSessionBridge {
                 samples.push({
                     name: item.name,
                     bytes: null,
-                    diagnostic: {
-                        code: error.code,
-                        message: error.message,
-                        ...(error.details?.reason ? { reason: error.details.reason } : {})
-                    }
+                    diagnostic: runtimeDiagnostic(error)
                 });
             }
         }

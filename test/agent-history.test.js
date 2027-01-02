@@ -10,6 +10,19 @@ const { AgentOperations } = require("../src/services/agentOperations");
 const { createAgentRoutes } = require("../src/services/agentRoutes");
 
 (async () => {
+    await scenario("Repeated extrema and signed zeros survive online summaries", () => {
+        const { newSummary, addValue } = require("../src/services/agentHistory");
+        for (const [values, min, max] of [
+            [[5, 5, 3], 3, 5],
+            [[-5, -5], -5, -5],
+            [["-0", 0], -0, 0]
+        ]) {
+            const summary = newSummary();
+            for (const value of values) addValue(summary, value);
+            assert.equal(summary.max, max);
+            assert.equal(summary.min, min);
+        }
+    });
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-history-"));
     const archive = new SamplingArchive({ rootDir: path.join(dir, "history") });
     const worker = new ChartHistoryService();
@@ -27,6 +40,10 @@ const { createAgentRoutes } = require("../src/services/agentRoutes");
     const routes = createAgentRoutes(host);
     const query = routes["chart.history.query"];
     try {
+        await scenario("History clear never infers a ready chart", async () => {
+            for (const args of [{}, { background: true }, { panelId: 1, background: true }, { panelId: 0 }])
+                await assert.rejects(routes["chart.history.clear"](args), { code: "INVALID_PARAMS" });
+        });
         await scenario("Pin the first page to both pending batches, excluding later appends", async () => {
             const a = new SamplingArchive({ rootDir: path.join(dir, "pending") });
             const started = Promise.withResolvers(),
@@ -375,8 +392,27 @@ const { createAgentRoutes } = require("../src/services/agentRoutes");
                     code: "CSV_SERIES_NOT_FOUND"
                 });
 
-                // Headless chart_history_clear works without panelId.
-                const cleared = await routes["chart.history.clear"]({});
+                await assert.rejects(routes["chart.history.clear"]({}), { code: "INVALID_PARAMS" });
+                await assert.rejects(routes["chart.history.clear"]({ background: true, panelId: 1 }), {
+                    code: "INVALID_PARAMS"
+                });
+                host._sampling.agentChart = null;
+                host._livePanels.set(1, { panelId: 1, ready: false });
+                await assert.rejects(query({ panelId: 1, variables: ["dc_4hz"] }), {
+                    code: "LIVE_PANEL_NOT_OPEN",
+                    details: { panelId: 1, backgroundHistoryAvailable: true, omitPanelId: true }
+                });
+                assert.ok(archive.status("dc_scope").rows > 0);
+                await assert.rejects(
+                    routes["chart.history.clear"]({ panelId: 1 }),
+                    (err) =>
+                        err.code === "LIVE_PANEL_NOT_OPEN" &&
+                        err.details.backgroundHistoryAvailable === true &&
+                        err.details.background === true &&
+                        !err.details.omitPanelId &&
+                        /background=true/.test(err.message)
+                );
+                const cleared = await routes["chart.history.clear"]({ background: true });
                 assert.equal(cleared.omitPanelId, true);
                 assert.equal(archive.status("dc_scope").rows, 0);
             }

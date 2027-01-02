@@ -146,21 +146,27 @@ const { ConfigurationStore } = require("../src/services/configurationStore");
             assert.strictEqual(rttAuth.request(rttPlan).mode, "full");
             assert.strictEqual(cubeAuth.request(cubePlan).mode, "full");
 
-            // Disabling workspace trust or Agent access revokes full-access across all five classes.
-            trusted = false;
-            assert.strictEqual(flashAuth.isFullyAllowed(flashPlan), false);
-            assert.strictEqual(writeAuth.authorize(writePlan, {}).authorized, false);
-            assert.strictEqual(peripheralAuth.request({ svd: {}, items: [] }).confirmationRequired, true);
-            assert.strictEqual(rttAuth.request(rttPlan).confirmationRequired, true);
-            assert.strictEqual(cubeAuth.request(cubePlan).confirmationRequired, true);
-
-            trusted = true;
-            enabled = false;
-            assert.strictEqual(flashAuth.isFullyAllowed(flashPlan), false);
-            assert.strictEqual(writeAuth.authorize(writePlan, {}).authorized, false);
-            assert.strictEqual(peripheralAuth.request({ svd: {}, items: [] }).confirmationRequired, true);
-            assert.strictEqual(rttAuth.request(rttPlan).confirmationRequired, true);
-            assert.strictEqual(cubeAuth.request(cubePlan).confirmationRequired, true);
+            full = false;
+            const peripheralPlan = { svd: {}, items: [] };
+            const actions = [
+                (id) => flashAuth.authorize(flashPlan, id),
+                (id) => writeAuth.authorize(writePlan, { confirmationId: id }).response,
+                (id) => (id ? peripheralAuth.authorize(peripheralPlan, id) : peripheralAuth.request(peripheralPlan)),
+                (id) => (id ? rttAuth.authorize(rttPlan, id) : rttAuth.request(rttPlan)),
+                (id) => (id ? cubeAuth.authorize(cubePlan, id) : cubeAuth.request(cubePlan))
+            ];
+            for (const code of ["WORKSPACE_UNTRUSTED", "AGENT_ACCESS_DISABLED"]) {
+                const ids = actions.map((fn) => fn().confirmationId);
+                assert.ok(ids.every(Boolean));
+                trusted = code !== "WORKSPACE_UNTRUSTED";
+                enabled = code !== "AGENT_ACCESS_DISABLED";
+                assert.strictEqual(flashAuth.isFullyAllowed(flashPlan), false);
+                actions.forEach((fn, i) => {
+                    assert.throws(() => fn(ids[i]), { code });
+                    assert.throws(() => fn(), { code });
+                });
+                trusted = enabled = true;
+            }
         }
     );
     console.log("Workspace Agent full-access grants, revocation and UI-only authorization passed");

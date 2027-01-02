@@ -767,15 +767,26 @@ class SvdPeripheralService {
     }
 
     _guard(write = false) {
+        const inspection = this.debugBridge.inspectionEpoch;
+        const checkInspection = () => {
+            if (!write && !this.transport?.live && inspection !== this.debugBridge.inspectionEpoch)
+                throw Object.assign(new Error("Peripheral inspection context changed"), {
+                    code: "DEBUG_STATE_CHANGED"
+                });
+        };
         if (this.transport) {
             this.transport.guard();
-            return this.transport.guard;
+            return () => {
+                this.transport.guard();
+                checkInspection();
+            };
         }
         this.debugBridge.assertPausedAccess({ write });
         const session = this.debugBridge.activeSession;
         const before = this.debugBridge.agentStatus();
         return () => {
             this.debugBridge.assertPausedAccess({ write });
+            checkInspection();
             const current = this.debugBridge.agentStatus();
             if (
                 session !== this.debugBridge.activeSession ||
@@ -910,6 +921,17 @@ class SvdPeripheralService {
         return values;
     }
 
+    _readContext() {
+        const session = this.debugBridge.agentStatus();
+        if (session.state !== "paused" || !session.session?.id) return { session };
+        return {
+            session,
+            sessionId: session.session.id,
+            stopEpoch: session.epoch,
+            inspectionEpoch: this.debugBridge.inspectionEpoch || 0
+        };
+    }
+
     async readForView(targets, generation) {
         if (this.accessProvider) return this._withAccess("readForView", [targets, generation]);
         const model = await this.model();
@@ -953,6 +975,7 @@ class SvdPeripheralService {
             guard();
         }
         const values = await this._readRegisters(model, registers, guard, true);
+        guard();
         const output = targets.map((target) => {
             if (errors.has(target)) return errors.get(target);
             const register = targetRegisters.get(target);
@@ -961,7 +984,7 @@ class SvdPeripheralService {
             delete value._bytes;
             return value;
         });
-        return { session: this.debugBridge.agentStatus(), registers: output };
+        return { ...this._readContext(), registers: output };
     }
 
     async read(params = {}) {
@@ -1021,6 +1044,7 @@ class SvdPeripheralService {
         if (!unique.size)
             throw Object.assign(new Error("No peripheral targets supplied"), { code: "NO_PERIPHERAL_TARGETS" });
         const values = await this._readRegisters(model, [...unique.values()], guard);
+        guard();
         const registers = [];
         for (const register of unique.values()) {
             const decoded = values.get(register.path);
@@ -1029,7 +1053,7 @@ class SvdPeripheralService {
             if (params.includeFields === false) delete decoded.fields;
             registers.push(decoded);
         }
-        return { svd: model.svd, session: this.debugBridge.agentStatus(), registers };
+        return { svd: model.svd, ...this._readContext(), registers };
     }
 
     async _writePlan(model, writes, guard = this._guard(true)) {

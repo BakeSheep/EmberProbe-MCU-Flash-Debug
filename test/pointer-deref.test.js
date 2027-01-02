@@ -145,7 +145,10 @@ const { writePlan } = require("../src/services/agentPlans");
         await rejectsCode(new RuntimeObjectReader(item(parent), read).sample(), "LIVE_NULL_POINTER");
         write32(ram.start + offset("motor.@base0.parent"), 0x40000000);
         reads.length = 0;
-        await rejectsCode(new RuntimeObjectReader(item(parent), read).sample(), "LIVE_ADDRESS_NOT_RAM");
+        await assert.rejects(new RuntimeObjectReader(item(parent), read).sample(), {
+            code: "LIVE_ADDRESS_NOT_RAM",
+            details: { targetAddress: "0x40000000" }
+        });
         assert.ok(!reads.some(([address]) => address >= 0x40000000), "MMIO targets are rejected before reading");
         write32(ram.start + offset("motor.@base0.label"), flash.end - 3);
         region(flash).write("abc", flash.end - flash.start - 3, "latin1");
@@ -308,10 +311,10 @@ const { writePlan } = require("../src/services/agentPlans");
                 return { ...entry, address: ram.start, runtimeRanges: [ram] };
             };
 
-            await rejectsCode(
-                new RuntimeObjectReader(makeItem("root.badPtr.value"), read).sample(),
-                "LIVE_POINTER_MISALIGNED"
-            );
+            await assert.rejects(new RuntimeObjectReader(makeItem("root.badPtr.value"), read).sample(), {
+                code: "LIVE_POINTER_MISALIGNED",
+                details: { targetAddress: "0x20000015" }
+            });
             const elem1 = await new RuntimeObjectReader(makeItem("root.arrPtr[1]"), read).sample();
             assert.strictEqual(elem1.value, 20);
             const byteDeref = await new RuntimeObjectReader(makeItem("root.bytePtr.value"), read).sample();

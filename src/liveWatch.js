@@ -25,7 +25,12 @@ const { windowsTimerResolution } = require("./windowsTimerResolution");
 const { isOpenOcdErrorLine } = require("./hardware/openocdDiagnostics");
 const { isTcpPeekDrainContext } = require("./hardware/openocdLaunch");
 const { isTcpBackend } = require("./hardware/probeSpeedPolicy");
-const { RuntimeObjectReader, RUNTIME_CYCLE_BYTES, RUNTIME_CYCLE_READS } = require("./services/runtimeObjectReader");
+const {
+    runtimeDiagnostic,
+    RuntimeObjectReader,
+    RUNTIME_CYCLE_BYTES,
+    RUNTIME_CYCLE_READS
+} = require("./services/runtimeObjectReader");
 const { MultiRatePlan, SIDEBAR_INTERVAL_MS } = require("./services/multiRatePlan");
 const { targetCheckMonitor } = require("./chip/targetIdentity");
 const {
@@ -1360,11 +1365,7 @@ class ManagedOpenOcdSession {
                 samples.push({
                     name: item.name,
                     bytes: null,
-                    diagnostic: {
-                        code: error.code || "LIVE_LAYOUT_UNSUPPORTED",
-                        message: error.message,
-                        ...(error.details?.reason ? { reason: error.details.reason } : {})
-                    },
+                    diagnostic: runtimeDiagnostic(error),
                     t
                 });
                 this._lastReadError = error.message;

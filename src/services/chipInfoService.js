@@ -95,7 +95,7 @@ class ChipInfoService {
             assertCurrent();
             if (!session) {
                 lease = this.coordinator.acquire("chipInfo");
-                if (this.coordinator._idleClosing) await this.coordinator.waitForIdleRelease();
+                if (this.coordinator.idleClosing) await this.coordinator.waitForIdleRelease();
             }
             this.post({ state: "reading", key: "chip.reading" });
             const cwd = this.commandContext().cwd;
@@ -216,7 +216,7 @@ class ChipInfoService {
                 this.coordinator.assertAvailable?.("chipInfo", ["rtt"]);
                 await this.yieldRtt?.("chipInfo");
                 lease = this.coordinator.acquire("chipInfo");
-                if (this.coordinator._idleClosing) await this.coordinator.waitForIdleRelease();
+                if (this.coordinator.idleClosing) await this.coordinator.waitForIdleRelease();
                 this.post({ state: "reading", key: "chip.reading" });
                 const options = await this.customOptions(chipResolved.backend, !forAgent);
                 router.assertOperationCurrent(chipResolved, "chipInfo");
@@ -244,7 +244,7 @@ class ChipInfoService {
             this.coordinator.assertAvailable?.("chipInfo", ["rtt"]);
             await this.yieldRtt?.("chipInfo");
             lease = this.coordinator.acquire("chipInfo");
-            if (this.coordinator._idleClosing) await this.coordinator.waitForIdleRelease();
+            if (this.coordinator.idleClosing) await this.coordinator.waitForIdleRelease();
             router?.assertOperationCurrent(chipResolved, "chipInfo");
             const cfg = frontendConfiguration(this.vscode);
             const configured = cfg.get("openocdPath", "openocd");
@@ -396,7 +396,7 @@ class ChipInfoService {
             this.coordinator.assertAvailable?.("chipInfo", ["rtt"]);
             await this.yieldRtt?.("chipInfo");
             lease = this.coordinator.acquire("chipInfo");
-            if (this.coordinator._idleClosing) await this.coordinator.waitForIdleRelease();
+            if (this.coordinator.idleClosing) await this.coordinator.waitForIdleRelease();
             this.post({ state: "reading", key: "chip.controlling" });
             const cfg = frontendConfiguration(this.vscode);
             const options = custom

@@ -28,6 +28,7 @@ const {
     closeManaged,
     listAdapterBreakpoints,
     withHoverNoCall,
+    indexedHover,
     resolveEmptyEvaluation,
     applyBreakpoints
 } = require("./sessionHelpers");
@@ -65,6 +66,7 @@ class EmberDebugSession extends DebugSession {
         super();
         this.mode = options.mode;
         this.runtimeVerifier = null;
+        this.clock = options.clock || require("../samplingClock").SYSTEM_CLOCK;
         this.mi = options.mi || new MiClient();
         this.miFailure = null;
         this.running = false;
@@ -358,6 +360,7 @@ class EmberDebugSession extends DebugSession {
         }
         if (record.kind !== "*") return;
         if (record.class === "running") {
+            this.fallbackStop = false;
             this.executionEpoch++;
             this.runtimeVerifier?.invalidate();
             this.dataBreakpoints.clearExecutionErrors?.();
@@ -373,6 +376,16 @@ class EmberDebugSession extends DebugSession {
             if (this.ready) this.sendEvent(new ContinuedEvent(this.stopThreadId(), true));
         }
         if (record.class !== "stopped") return;
+        if (
+            this.fallbackStop &&
+            !this.running &&
+            record.data.reason === "signal-received" &&
+            ["SIGINT", "SIGTRAP"].includes(record.data["signal-name"])
+        ) {
+            this.fallbackStop = false;
+            return;
+        }
+        this.fallbackStop = false;
         this.executionEpoch++;
         this.running = false;
         if (this.varCleanupWaitingForStop) {
@@ -1117,12 +1130,18 @@ class EmberDebugSession extends DebugSession {
         const runEval = async () => {
             const context = frame ? this.variableStore.stl.context(frame) : undefined;
             if (context && frame) context.frameKey = `${frame.thread}:${frame.level}`;
-            const item = await this.createVariable(expression, frame);
-            const node = this.variableStore.nodes.get(item.name);
-            await this.variableStore.stl.prepare(node, context);
-            await this.variableStore.metadata(node, context);
-            await resolveEmptyEvaluation(this, node, expression);
-            if (hoverKey && !node.stl && !Number(node.item.numchild) && node.item.dynamic !== "1")
+            let node;
+            try {
+                const item = await this.createVariable(expression, frame);
+                node = this.variableStore.nodes.get(item.name);
+                await this.variableStore.stl.prepare(node, context);
+                await this.variableStore.metadata(node, context);
+                await resolveEmptyEvaluation(this, node, expression);
+            } catch (error) {
+                if (args.context !== "hover") throw error;
+                node = await indexedHover(this, expression, frame, context, error);
+            }
+            if (hoverKey && node.item.name && !node.stl && !Number(node.item.numchild) && node.item.dynamic !== "1")
                 this.hoverEvaluations.set(hoverKey, node);
             const { name: _name, value, ...metadata } = this.variableStore.present(node);
             return { result: value, ...metadata };

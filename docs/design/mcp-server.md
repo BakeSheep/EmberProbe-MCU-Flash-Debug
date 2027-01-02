@@ -97,7 +97,7 @@ SDK 和自定义 profile 保持原状。条目使用 `@deepseek-ai/dsh-mcp-clien
 4. `workspace_status` 默认只返回紧凑的 `overview`（< 1 KB，不触发磁盘发现或外部工具探测）与 `stateVersion`（`{ configRev, elfSha256, backendGeneration, debugStopEpoch }`）。需要详细信息时按 `sections` 按需并发读取 `config`、`capabilities`、`permissions`、`sampling`、`rtt`、`debug`、`charts`、`watch`，以及显式探测段 `discover`、`backend`、`cubemx`；多段查询中单段失败会返回 `status: "partial"`、`succeeded`、`failed`、`failedIndices` 与 `errors`，不影响其他段返回。`backend` 表示实际运行的后端，`requestedBackend` 表示设置中的后端。probe-rs 的目标身份包括芯片名与目标描述文件路径。
 5. 同一次工具调用的预检、授权和执行复用同一窗口。绑定本身不授予操作权限。读操作按各自对象代次校验（RTT `generation`、图表 `historyRevision`、调试句柄 `stopEpoch`），写操作在宿主提交前由各领域服务独立复核工作区信任、文件边界、物理连接/目标身份、ELF 摘要与探针租约。
 
-两个窗口（例如 VS Code 与 Cursor）打开同一文件夹时返回 `BRIDGE_AMBIGUOUS`，`details.instances` 列出 `hostApp`、`pid`、`startedAt`；用 `EMBERPROBE_BRIDGE_INSTANCE=<instanceId>` 指定实例，EmberProbe 不会自动挑选。找不到时返回 `BRIDGE_UNAVAILABLE`，`details` 中包含 `searchedFrom`、注册表条目数，以及命中了但未启用 Agent 访问的工作区 `bridgeDisabledFor`。协议范围（`protocol` / `minClientProtocol`）与端口、token 同源写入登记，不兼容时返回 `BRIDGE_PROTOCOL_MISMATCH`。
+两个窗口（例如 VS Code 与 Cursor）打开同一文件夹时返回 `BRIDGE_AMBIGUOUS`，`details.instances` 列出 `hostApp`、`pid`、`startedAt`；用 `EMBERPROBE_BRIDGE_INSTANCE=<instanceId>` 指定实例，EmberProbe 不会自动挑选。找不到时返回 `BRIDGE_UNAVAILABLE`，`details` 中包含 `searchedFrom`、注册表条目数，以及命中了但未启用 Agent 访问的工作区 `bridgeDisabledFor`。本次路由变更将 Bridge 和客户端协议及双方最低兼容版本统一提升到 3。协议范围（`protocol` / `minClientProtocol`）与端口、token 同源写入登记，不兼容时返回 `BRIDGE_PROTOCOL_MISMATCH`。
 
 `EMBERPROBE_BRIDGE_REGISTRY`（`path.delimiter` 分隔）设置后只搜索这些目录，测试与受控环境用它隔离。
 
@@ -108,6 +108,7 @@ MCP 共定义 **40 个工具**与 6 个工作流提示，按领域拆分为 `src
 工具集按需暴露：
 - 默认启用 `core` + `debug`（**35 个工具**、`tools/list` JSON ≤ 24 KiB）。
 - `cubemx` 工具集（**5 个工具**、全量 40 个工具 `tools/list` JSON ≤ 28 KiB，单工具 schema ≤ 2.5 KiB）仅在检测到当前工作区包含 `.ioc`/`.ioc2` 文件或 Bridge 注册项声明 `hasCubeMx: true` 时自动激活；也可通过环境变量 `EMBERPROBE_MCP_TOOLSETS` 显式覆盖（`all`、`core,debug,cubemx` 或增量 `+cubemx` / `-debug`）。
+- 首次列出工具时读取窗口登记，根目录和一层子目录的探测结果按工作区缓存。更改 `.ioc` 绑定会刷新窗口登记和缓存。单独读取概览不会扫描目录。
 - 收到 `roots/list_changed` 或定位到带/不带 CubeMX 的工作区导致工具集变化时，服务器向客户端发送 `notifications/tools/list_changed` 与 `notifications/prompts/list_changed`；调用未启用工具集的工具返回 `TOOLSET_DISABLED`。
 
 | 工具集 | 职责 |
@@ -123,12 +124,12 @@ MCP 共定义 **40 个工具**与 6 个工作流提示，按领域拆分为 `src
 - `workspace_sync` 暴露与构建系统无关的宿主专属同步能力：按需保存当前受信任工作区内已修改的 IDE 编辑器缓冲区（`saveDocuments`，跳过未命名缓冲），并在 Agent 用自身终端完成编译后强制重新解析已绑定的 ELF 符号索引（`refreshElf`），返回最新 `stateVersion`、ELF 元数据与警告。编译本身交由 Agent 使用其原生终端执行，支持 CMake、Make、Meson、Cargo、Zephyr west 等任意工具链。
 - `flash_plan` 合并只读烧录预检与离线部署预览（传 `profile`/`scope` 时路由到 `deployment.plan`）。`flash_program` / `flash_verify` 先运行预检（`flashCommon.preflight`）；`ready === false` 时直接返回诊断。烧录成功响应剥离内部 OpenOCD Tcl `commands`/`lines` 与冗余 `preflight`，保持紧凑结果。
 - `probe_list` 支持 `scanTargets: true` 读取已连接芯片身份。`probe_select` 支持 `deviceId` 与 `rebindTarget: true`（用于在确认板卡恢复后重新核验并解除 `PROBE_TARGET_MISMATCH`；若观测读数为全 0 则拒绝重绑）。
-- `debug_control` 合并 `start`、`attach`、`pause`、`continue`、`stepOver`、`stepIn`、`stepOut`、`restart`、`stop`。`debug_inspect` 合并 `snapshot`、`threads`、`stack`、`scopes`、`variables`、`breakpoints`；`frame` 与 `reference` 是 Bridge 返回的字符串句柄，非 DAP 整数。`debug_breakpoints` 负责增删启停源码、函数与硬件数据断点。
-- `debug_evaluate` 在已暂停的原生会话中以 DAP `hover` 上下文求值，只接受无副作用的变量路径；`memory_read` 读取最多 4096 字节的 Code/SRAM 区（`0x00000000`–`0x3FFFFFFF`）。
+- `debug_control` 合并 `start`、`attach`、`pause`、`continue`、`stepOver`、`stepIn`、`stepOut`、`restart`、`stop`。采样持有探针时，Agent 启动或附加调试返回 `PROBE_BUSY`，不代停采样。`stop` 只确认会话结束，返回 `targetState: "unknown"`。需要确认目标是否运行时，可用 `chip_read` 读取 `runtime`。`debug_inspect` 合并 `snapshot`、`threads`、`stack`、`scopes`、`variables`、`breakpoints`；`frame` 与 `reference` 是 Bridge 返回的字符串句柄，非 DAP 整数。`threadId` 取自本次 `threads` 返回的 `id`，FreeRTOS 快照的 `taskKey` 是 TCB 地址。`debug_breakpoints` 负责增删启停源码、函数与硬件数据断点。
+- `debug_evaluate` 在已暂停的原生会话中以 DAP `hover` 上下文求值，只接受无副作用的变量路径。GDB 无法直接读取下标时，内置 STL 解析器可按已验证的 `vector`、`array` 布局逐层检查常量下标，最多 8 层，不调用目标程序。`memory_read` 读取最多 4096 字节的 Code/SRAM 区（`0x00000000`–`0x3FFFFFFF`）。
 - `target_control` 在非调试状态下暂停、继续或复位目标（需先 `chip_read`）。`fault_read` 读取 ARM Cortex-M SCB 故障寄存器并检查目标架构（非 ARM/Cortex-M 返回 `FAULT_READ_UNSUPPORTED`）。
-- `variables_list` 按 `query`/`userOnly` 分页搜索 ELF 符号，传入 `symbol` 时分页展开该变量的 DWARF 成员。`variables_read` 默认单次读取，传 `count >= 2` 时执行有界短采样（≤ 25 分钟）。`watch_update` 统一增删观测变量，`sampling_control` 统一 `start`、`stop`、`configure`。
-- `chart_history_query` 统一 `mode: "raw" | "summary" | "fft"`，读取历史归档而无需接触硬件。`chart_history_clear` 需显式 `panelId`；`chart_export_csv` 导出工作区相对 `.csv` 文件或 ≤ 32 KiB 内联内容。
-- `rtt_control` 合并 `start`、`stop`、`configure`、`record_start`、`record_stop`。`rtt_read` 支持事件驱动有界等待（`waitMs` 0..10000、`minBytes`，单通道同时最多 8 个等待者，超限报 `RTT_WAIT_LIMIT_EXCEEDED`），数据到达、取消或会话停止时立即唤醒。`rtt_write` 返回 `generation`、`beforeCursor`、`afterCursor`。读取回包时用同一 `generation` 和 `beforeCursor`，因为写入完成之前可能已经收到回包。
+- `variables_list` 按 `query`/`userOnly` 分页搜索 ELF 符号，传入 `symbol` 时分页展开该变量的 DWARF 成员。`variables_read` 默认单次读取，传 `count >= 2` 时执行有界短采样（≤ 25 分钟）。指针解引用被拒时，`address` 保留变量地址，越界或未对齐的目标地址见 `diagnostic.targetAddress`。`variables_write` 的 `verified` 只表示本次写后读回是否匹配，运行中的固件仍可改写该值。`watch_update` 统一增删观测变量，`sampling_control` 统一 `start`、`stop`、`configure`。
+- `chart_history_query` 统一 `mode: "raw" | "summary" | "fft"`，读取历史归档而无需接触硬件。查询后台归档时省略 `panelId`，未就绪的窗口不会自动绑定到该归档。`chart_history_clear` 必须指定 `panelId`，或在没有就绪窗口时显式指定 `background: true`。`chart_export_csv` 导出工作区相对 `.csv` 文件或 ≤ 32 KiB 内联内容。
+- `rtt_control` 合并 `start`、`stop`、`configure`、`record_start`、`record_stop`。`block.exact` 表示是否已知控制块的精确地址。为 `false` 时 `address` 和 `size` 描述搜索范围。`rtt_read` 支持事件驱动有界等待（`waitMs` 0..10000、`minBytes`，单通道同时最多 8 个等待者，超限报 `RTT_WAIT_LIMIT_EXCEEDED`），数据到达、取消或会话停止时立即唤醒。`rtt_write` 返回 `generation`、`beforeCursor`、`afterCursor`。读取回包时用同一 `generation` 和 `beforeCursor`，因为写入完成之前可能已经收到回包。
 - `svd_list` 返回库条目与哈希（绑定改用 `workspace_config({ svdHash })`）；`svd_download` 在非交互 Agent 环境下对多候选或未接受许可明确返回 `SVD_CANDIDATE_AMBIGUOUS` / `SVD_LICENSE_REQUIRED` 而非阻塞弹窗。
 - `elf_analyze` 返回双口径内存指标：`allocatedBytes`/`allocatedPercent`（实际段占用为主指标）与 `spanBytes`/`spanPercent`（地址高水位跨度）及 `reservedBytes`/`unallocatedGapBytes`，并在 `usageBasis.reservedBasis` 标注按段名启发式识别（`"section-name-heuristic"`）。
 - `cubemx_inspect` 合并 `mode: "summary" | "keys" | "commands" | "quick_check" | "status"`，其中 `commands` 暴露 CubeMX2 只读/写命令白名单。`cubemx_query` 仅支持 CubeMX2 `.ioc2` 后端只读查询（经典 `.ioc` 返回 `CUBEMX_QUERY_UNSUPPORTED`），跳过无需 `-p` 的命令（如 `peripherals description`），返回结构化 `ok`/`partial`/`error` 与逐项 `index`。`cubemx_prepare` 统一传统 `.ioc` 内联 `changes`/`deletions`/`changesFile`/`candidatePath` 与 `.ioc2` `operations`。`cubemx_generate` 以 `wait`（默认 `true`）统一同步等待与后台启动。`cubemx_operation` 合并 `deep_check` 与 `cancel`。
@@ -174,7 +175,7 @@ MCP 先按工具精简结果，再生成 `structuredContent` 和 `content[0].tex
 - `cubemx_inspect` 的 `keys` 不再附工程原文，状态默认摘要，`summary: false` 取详细操作记录。`cubemx_query` 默认省略 `sw-config list-available-parameters` 的属性和动作，`full: true` 可取详情。准备候选时大块成功结果使用 `dataOmitted` 标记，`full: true` 请求完整计划。单项 CLI 输出仍受上游预览限制。
 - `rtt_read` 按通道平分每次读取的原始字节预算，UTF-8 为 6,400，Base64 为 28,672，继续使用原有的通道游标。
 
-仅非领域分页的大批量工具（`workspace_status`、`elf_analyze`、`variables_read`、`peripherals_read`、`rtos_snapshot`、`cubemx_inspect`、`cubemx_query`、`cubemx_prepare`）声明 `resultCursor`：结果超过 24,000 个 UTF-8 字节时按完整条目切页，`resultOffset` 与 `resultTotal` 描述当前页。单项或页头本身超过单页上限时直接标记 `resultTooLarge: true` 并提示缩小查询范围，不做原始 JSON 文本切片。客户端用同一工具、原窗口标识和 `resultCursor` 续读，不附加原参数。
+仅非领域分页的大批量工具（`workspace_status`、`elf_analyze`、`variables_read`、`peripherals_read`、`rtos_snapshot`、`debug_evaluate`、`cubemx_inspect`、`cubemx_query`、`cubemx_prepare`）声明 `resultCursor`：结果超过 24,000 个 UTF-8 字节时按完整条目切页，`resultOffset` 与 `resultTotal` 描述当前页。ELF 与工作区结果含多个嵌套列表时，偏移与总数统计所有拆分列表的条目，按原路径依次追加各页列表即可还原。ELF 段引用使用合并后的全局索引。单项或页头本身超过单页上限时直接标记 `resultTooLarge: true` 并提示缩小查询范围，不做原始 JSON 文本切片。客户端用同一工具、原窗口标识和 `resultCursor` 续读，不附加原参数。
 
 每个 MCP 连接在内存中保留最多 8 份快照，序列化总预算 8 MiB，最长 5 分钟。游标绑定工具、工程根目录、实例和窗口标识。过期、被逐出或绑定不符时报 `RESULT_CURSOR_STALE`。续页不重复执行操作。带调试停点标识的快照还会通过 `debug.status` 验证暂停状态、会话和检查代次。未分页或超预算的超长结果仍有 32,000 码元的文本裁剪兜底，检查 `textTruncated` 后缩小查询，不能据此自动重放写入。
 

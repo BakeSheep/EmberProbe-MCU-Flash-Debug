@@ -1376,8 +1376,9 @@ class LiveWatchController {
         if (!isStarting()) return;
         const startingLease = this.host._probeCoordinator.acquire("liveStart");
         this._startLease = startingLease;
-        if (this.host._probeCoordinator._idleClosing) await this.host._probeCoordinator.waitForIdleRelease();
         try {
+            if (this.host._probeCoordinator.idleClosing) await this.host._probeCoordinator.waitForIdleRelease();
+            if (!isStarting(startingLease)) return;
             const session = await startStandaloneSamplingSession(this, {
                 activeItems,
                 intervalMs,

@@ -144,7 +144,7 @@ class AgentFlashService {
             if (rttYielded) await rttYielded;
             assertCurrent();
             lease = this.coordinator.acquire("agentRead");
-            if (this.coordinator._idleClosing) await this.coordinator.waitForIdleRelease();
+            if (this.coordinator.idleClosing) await this.coordinator.waitForIdleRelease();
         }
         try {
             assertCurrent();
@@ -236,8 +236,13 @@ class AgentFlashService {
         }
         assertCurrent();
         const downloadLease = this.coordinator.acquire("download");
-        if (this.coordinator._idleClosing) await this.coordinator.waitForIdleRelease();
-        return downloadLease;
+        try {
+            if (this.coordinator.idleClosing) await this.coordinator.waitForIdleRelease();
+            return downloadLease;
+        } catch (error) {
+            downloadLease.release();
+            throw error;
+        }
     }
 
     async _finalizeExecution({

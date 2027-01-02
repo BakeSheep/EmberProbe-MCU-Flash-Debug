@@ -8,10 +8,10 @@ const { leavesDirectory } = require("../fileIdentity");
 
 // The Bridge declares protocol / minClientProtocol; the client declares its own protocol and the lowest Bridge protocol
 // it accepts.
-const BRIDGE_PROTOCOL = 2;
-const MIN_CLIENT_PROTOCOL = 1;
-const CLIENT_PROTOCOL = 2;
-const MIN_BRIDGE_PROTOCOL = 1;
+const BRIDGE_PROTOCOL = 3;
+const MIN_CLIENT_PROTOCOL = 3;
+const CLIENT_PROTOCOL = 3;
+const MIN_BRIDGE_PROTOCOL = 3;
 const EXTENSION_IDS = ["bakesheep.emberprobe", "BakeSheep.emberprobe"];
 const REGISTRY_DIR = "agent-bridges";
 const MAX_ENTRY_BYTES = 64 * 1024;

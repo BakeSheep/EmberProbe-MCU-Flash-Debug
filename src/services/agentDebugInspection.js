@@ -18,9 +18,8 @@ function integer(value, fallback, min, max, name) {
 // Agent handles are separate from DAP integers: an old frame/reference must never
 // accidentally identify a different object after resume, write or core selection.
 class AgentDebugInspection {
-    constructor(bridge, options = {}) {
+    constructor(bridge) {
         this.bridge = bridge;
-        this.elfMemoryProvider = options.elfMemoryProvider || null;
         this.handles = new Map();
         this.session = null;
         this.epoch = -1;
@@ -148,7 +147,10 @@ class AgentDebugInspection {
             const levels = integer(params.count, 20, 1, 100, "count");
             const threads = cachedThreads || (await this.request(context, "threads", {}));
             if (!(threads.threads || []).some((thread) => thread.id === threadId))
-                throw fail("DEBUG_TASK_EXITED", "The requested debug thread no longer exists");
+                throw fail(
+                    "DEBUG_TASK_EXITED",
+                    "No matching thread. Use a current threadId from debug_inspect(threads). RTOS taskKey identifies a TCB."
+                );
             result = await this.request(context, "stackTrace", { threadId, startFrame, levels });
             result.stackFrames = (result.stackFrames || []).map(({ id, ...frame }) => ({
                 ...frame,
@@ -264,22 +266,7 @@ class AgentDebugInspection {
     }
 
     _isAllowedRange(address, length) {
-        const end = address + length;
-        if (end <= READABLE_MEMORY_END) return true;
-        // Peripheral (0x40000000-0x5FFFFFFF) and system (0xE0000000-0xFFFFFFFF) addresses may have
-        // read side effects; only external memory regions (0x60000000-0xDFFFFFFF) mapped by ELF sections are allowed.
-        if (address < EXTERNAL_MEMORY_START || end > EXTERNAL_MEMORY_END || !this.elfMemoryProvider) return false;
-        const raw = (this.elfMemoryProvider() || [])
-            .map((r) => ({ start: Number(r.start), end: Number(r.end) }))
-            .filter((r) => Number.isFinite(r.start) && Number.isFinite(r.end) && r.end > r.start)
-            .sort((a, b) => a.start - b.start);
-        const merged = [];
-        for (const r of raw) {
-            const last = merged[merged.length - 1];
-            if (last && r.start <= last.end) last.end = Math.max(last.end, r.end);
-            else merged.push({ ...r });
-        }
-        return merged.some((r) => address >= r.start && end <= r.end);
+        return address + length <= READABLE_MEMORY_END;
     }
 
     async readRanges({ ranges = undefined, address = undefined, length = undefined }) {
@@ -298,7 +285,7 @@ class AgentDebugInspection {
                 const size = integer(item?.length, 64, 1, MAX_MEMORY_READ, "length");
                 total += size;
                 if (!this._isAllowedRange(start, size))
-                    throw fail("MEMORY_REGION_NOT_ALLOWED", "Range outside code, SRAM, or mapped external memory");
+                    throw fail("MEMORY_REGION_NOT_ALLOWED", "Range outside Code or SRAM");
                 return { start, end: start + size, index };
             })
             .sort((a, b) => a.start - b.start);
@@ -371,7 +358,7 @@ class AgentDebugInspection {
         );
     }
 
-    // Raw reads stay in the Code and SRAM regions of the Cortex-M map (plus ELF-mapped external memory).
+    // Raw reads stay in the Code and SRAM regions of the Cortex-M map.
     // Peripheral and system addresses may have read side effects; peripherals.read checks those per register.
     async readMemory(params = {}) {
         if (params.ranges !== undefined) return this.readRanges(params);
@@ -403,8 +390,6 @@ const MAX_EXPRESSION = 1024;
 const MAX_MEMORY_READ = 4096;
 // End (exclusive) of the Cortex-M Code (0x00000000-0x1FFFFFFF) and SRAM (0x20000000-0x3FFFFFFF) regions.
 const READABLE_MEMORY_END = 0x40000000;
-const EXTERNAL_MEMORY_START = 0x60000000;
-const EXTERNAL_MEMORY_END = 0xe0000000;
 
 function hex(value) {
     return `0x${value.toString(16).toUpperCase().padStart(8, "0")}`;

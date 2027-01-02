@@ -93,6 +93,100 @@ const fs = require("fs");
         }
     });
 
+    await scenario("Agent debug cannot displace a live sampling lease", async () => {
+        const prepare = host.debugLaunch.prepareProbe;
+        let handoffs = 0;
+        host.debugLaunch.prepareProbe = async () => {
+            handoffs++;
+        };
+        try {
+            for (const operation of ["liveWatch", "liveStart"]) {
+                const lease = host._probeCoordinator.acquire(operation);
+                try {
+                    await assert.rejects(host.debugLaunch.start(undefined, undefined, false, { attach: true }), {
+                        code: "PROBE_BUSY",
+                        details: { activeOperation: operation, requestedOperation: "debugStart" }
+                    });
+                    assert.ok(host._probeCoordinator.isActive(operation));
+                } finally {
+                    lease.release();
+                }
+            }
+        } finally {
+            host.debugLaunch.prepareProbe = prepare;
+        }
+        assert.strictEqual(handoffs, 0);
+    });
+    await scenario("Sampling started while RTT yields stays active during Agent attach", async () => {
+        let lease;
+        let stops = 0;
+        const launch = Object.create(Object.getPrototypeOf(host.debugLaunch));
+        launch.host = {
+            _probeCoordinator: host._probeCoordinator,
+            _connectedProbes: { assertDriverIdle() {} },
+            _debugBridge: { setWorkspace() {} },
+            _agentOps: { stopReadIfRunning() {} },
+            _rtt: {
+                async yieldForRestart() {
+                    lease = host._probeCoordinator.acquire("liveWatch");
+                }
+            },
+            _sampling: {
+                inUse: true,
+                stop() {
+                    stops++;
+                }
+            },
+            _postConsumerStatuses() {}
+        };
+        try {
+            await assert.rejects(launch.prepareProbe(folder, false), { code: "PROBE_BUSY" });
+            assert.strictEqual(stops, 0);
+        } finally {
+            lease?.release();
+        }
+    });
+    await scenario("attach joins the current server group without acquiring its probe again", async () => {
+        const { SharedDebugGroup } = require("../src/services/sharedDebugGroup");
+        const lease = host._probeCoordinator.acquire("debugServer");
+        const options = { executable: "openocd", probe: "stlink.cfg", target: "stm32f1x.cfg", numberOfProcessors: 2 };
+        const controller = { options, ready: true, stop: async () => true };
+        const group = new SharedDebugGroup({
+            id: "dual",
+            workspace: "folder",
+            controller,
+            lease,
+            connection: { targetNames: ["chip.cpu0", "chip.cpu1"], gdbTargets: ["127.0.0.1:3333", "127.0.0.1:3334"] }
+        });
+        const member = group.reserve("folder", { ...options, serverGroup: "dual", targetProcessor: 0 }, "launch");
+        member.lifecycle.clear();
+        const launch = host.debugLaunch;
+        const old = host._probeConnectionService;
+        host._probeConnectionService = { assertCurrent() {} };
+        launch.managedGroup = group;
+        launch.managedServer = controller;
+        const join = (serverGroup) =>
+            launch.start(undefined, {
+                request: "attach",
+                serverGroup,
+                numberOfProcessors: 2,
+                targetProcessor: 1,
+                svdFile: "explicit.svd"
+            });
+        try {
+            await assert.rejects(join("other"), { code: "DEBUG_GROUP_CONFLICT" });
+            const second = await join("dual");
+            assert.strictEqual(second.gdbTarget, "127.0.0.1:3334");
+            assert.ok(host._probeCoordinator.isActive("debugServer"));
+            await group.release(second.__emberprobeManagedToken);
+        } finally {
+            launch.managedGroup = null;
+            launch.managedServer = null;
+            host._probeConnectionService = old;
+            lease.release();
+        }
+    });
+
     // An explicit launch.json request is never overridden by the sidebar shortcut.
     const resolved = await host.commandHandlers["mcu-vscode.debug"](
         undefined,

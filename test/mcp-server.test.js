@@ -100,11 +100,14 @@ async function connect({ factory = createServer, elicitation, roots, answer, env
             elicitations.push(request.params);
             return typeof answer === "function" ? answer(request.params) : answer;
         });
-    const state = { roots: roots || [] };
+    const state = { roots: roots || [], rootCalls: 0 };
     if (roots)
-        client.setRequestHandler(ListRootsRequestSchema, async () => ({
-            roots: state.roots.map((dir) => ({ uri: pathToFileURL(dir).href, name: path.basename(dir) }))
-        }));
+        client.setRequestHandler(ListRootsRequestSchema, async () => {
+            state.rootCalls++;
+            return {
+                roots: state.roots.map((dir) => ({ uri: pathToFileURL(dir).href, name: path.basename(dir) }))
+            };
+        });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
     return { client, server, elicitations, state };
@@ -282,6 +285,7 @@ debugBridge.stopEpoch = 1;
 const inspection = new AgentDebugInspection(debugBridge);
 
 (async () => {
+    let progressGate;
     let svdDownloadAborted = false;
     const bridge = await startBridge(workspace, {
         "context.get": () => ({ target: "sim" }),
@@ -292,7 +296,7 @@ const inspection = new AgentDebugInspection(debugBridge);
             if (sections.includes("overview")) out.overview = { workspace };
             if (sections.includes("config")) out.config = { workspace };
             if (sections.includes("debug")) {
-                await new Promise((resolve) => setTimeout(resolve, 120));
+                await progressGate?.promise;
                 out.debug = { state: "paused" };
             }
             return out;
@@ -310,7 +314,7 @@ const inspection = new AgentDebugInspection(debugBridge);
             ),
         "variables.write": writeHandler,
         "peripherals.write": (params) => peripherals.write(params),
-        "debug.status": () => new Promise((resolve) => setTimeout(() => resolve({ state: "paused" }), 120)),
+        "debug.status": () => ({ state: "paused" }),
         "debug.inspect": (params) => inspection.inspect(params),
         "cubemx.candidate": (params) => cube.generateCandidate(params),
         "cubemx.prepare": (params) => cube.prepare(params),
@@ -339,6 +343,42 @@ const inspection = new AgentDebugInspection(debugBridge);
     const callsSince = (before) => bridge.calls.slice(before).map((call) => call.method);
     try {
         await require("./helpers/mcp-project")({ base, connect, startBridge, IOC, elfFile, sha256 });
+        await scenario(
+            "Deep CubeMX bindings survive fresh listings and clear without leaking between windows",
+            async () => {
+                const root = path.join(base, "other");
+                const deep = path.join(root, "boards", "F4", "app.ioc");
+                fs.mkdirSync(path.dirname(deep), { recursive: true });
+                fs.writeFileSync(deep, "");
+                const env = { EMBERPROBE_WORKSPACE: root };
+                const { client } = await connect({
+                    env,
+                    factory: (opts) => createServer({ ...opts, call: async () => ({ ok: true }) })
+                });
+                const count = async () => (await client.listTools()).tools.length;
+                try {
+                    assert.equal(await count(), 35);
+                    await client.callTool({ name: "workspace_config", arguments: { iocPath: deep } });
+                    assert.equal(await count(), 40);
+                    assert.ok(!(await client.callTool({ name: "cubemx_inspect", arguments: {} })).isError);
+                    await client.callTool({ name: "workspace_config", arguments: { iocPath: "" } });
+                    assert.equal(await count(), 35);
+                } finally {
+                    await client.close();
+                }
+                other.service.hasCubeMxProvider = () => true;
+                await other.service.refreshDiscovery();
+                const fresh = await connect({ env });
+                try {
+                    assert.equal((await fresh.client.listTools()).tools.length, 40);
+                    other.service.hasCubeMxProvider = () => false;
+                    await other.service.refreshDiscovery();
+                    assert.equal((await fresh.client.listTools()).tools.length, 35);
+                } finally {
+                    await fresh.client.close();
+                }
+            }
+        );
         await scenario("Continue a batch on the same MCP tool without another Bridge request", async () => {
             let calls = 0;
             const results = Array.from({ length: 64 }, (_, index) =>
@@ -380,6 +420,57 @@ const inspection = new AgentDebugInspection(debugBridge);
                 await client.close();
             }
         });
+        await scenario(
+            "Read complete nested ELF and workspace lists with identical text and structured pages",
+            async () => {
+                const items = Array.from({ length: 420 }, (_, i) => ({ name: "x".repeat(96) + i, address: i }));
+                for (const [name, value, extract] of [
+                    [
+                        "elf_analyze",
+                        { flash: { sections: items }, ram: { sections: items }, regions: [{ sections: items }] },
+                        (p) => [p.flash.sections, p.ram.sections, p.regions[0].sectionRefs]
+                    ],
+                    [
+                        "workspace_status",
+                        { watch: { sidebar: items }, config: { targets: items } },
+                        (p) => [p.watch.sidebar, p.config.targets]
+                    ]
+                ]) {
+                    let calls = 0;
+                    const { client } = await connect({
+                        factory: (opts) =>
+                            createServer({
+                                ...opts,
+                                call: async () => {
+                                    calls++;
+                                    return value;
+                                }
+                            })
+                    });
+                    try {
+                        const expected = extract(require("../src/mcp/projections").project(name, value));
+                        const collected = expected.map(() => []);
+                        let cursor;
+                        do {
+                            const reply = await client.callTool({
+                                name,
+                                arguments: cursor ? { resultCursor: cursor } : {}
+                            });
+                            const page = reply.structuredContent;
+                            assert.ok(!page.resultTooLarge && !reply.isError);
+                            assert.deepStrictEqual(JSON.parse(reply.content[0].text), page);
+                            assert.ok(Buffer.byteLength(reply.content[0].text) <= 24000);
+                            extract(page).forEach((rows, i) => collected[i].push(...rows));
+                            cursor = page.resultCursor;
+                        } while (cursor);
+                        assert.equal(calls, 1);
+                        assert.deepStrictEqual(collected, expected);
+                    } finally {
+                        await client.close();
+                    }
+                }
+            }
+        );
         await scenario("Check paused session identity and epochs before serving a cached debug page", async () => {
             const status = { paused: true, session: { id: "s" }, epoch: 2, inspectionEpoch: 3 };
             const { client } = await connect({
@@ -388,6 +479,13 @@ const inspection = new AgentDebugInspection(debugBridge);
                         ...opts,
                         call: async (_via, _target, method) => {
                             if (method === "debug.status") return status;
+                            if (method === "peripherals.read")
+                                return {
+                                    sessionId: "s",
+                                    stopEpoch: 2,
+                                    inspectionEpoch: 3,
+                                    registers: Array(64).fill({ fields: ["x".repeat(800)] })
+                                };
                             assert.equal(method, "rtos.snapshot");
                             return {
                                 sessionId: "s",
@@ -403,6 +501,16 @@ const inspection = new AgentDebugInspection(debugBridge);
                 const { resultCursor } = (await call({})).structuredContent;
                 assert.ok(resultCursor);
                 assert.ok((await call({ resultCursor })).structuredContent.tasks.length);
+                const read = async (args) =>
+                    (await client.callTool({ name: "peripherals_read", arguments: args })).structuredContent;
+                const registers = await read({ targets: ["GPIO.MODER"] });
+                assert.ok(registers.resultCursor);
+                status.inspectionEpoch++;
+                assert.equal(
+                    (await read({ resultCursor: registers.resultCursor })).error.code,
+                    "DEBUG_INSPECTION_STALE"
+                );
+                status.inspectionEpoch--;
                 status.epoch++;
                 assert.equal((await call({ resultCursor })).structuredContent.error.code, "DEBUG_INSPECTION_STALE");
             } finally {
@@ -496,7 +604,7 @@ const inspection = new AgentDebugInspection(debugBridge);
             assert.strictEqual((await client.listTools()).tools.length, 40);
             state.roots = [path.join(base, "other")];
             await client.sendRootsListChanged();
-            await new Promise((resolve) => setTimeout(resolve, 20));
+            await waitFor(() => state.rootCalls > 1);
             const second = await client.callTool({ name: "workspace_status", arguments: {} });
             assert.strictEqual(second.structuredContent.overview.workspace, "other", "roots changes re-locate");
             assert.strictEqual(
@@ -1158,7 +1266,7 @@ const inspection = new AgentDebugInspection(debugBridge);
             await running;
             controller.abort();
             await pending;
-            while (cube.jobs.size) await new Promise((resolve) => setTimeout(resolve, 5));
+            await waitFor(() => cube.jobs.size === 0);
             cubeGate = null;
             assert.ok(!bridge.calls.some((call) => call.method === "cubemx.cancel"));
             await client.close();
@@ -1214,13 +1322,20 @@ const inspection = new AgentDebugInspection(debugBridge);
 
         await scenario("Send elapsed-time progress while waiting for the Bridge", async () => {
             const { client } = await connect({ env: { EMBERPROBE_WORKSPACE: workspace }, progressIntervalMs: 20 });
+            progressGate = Promise.withResolvers();
             const progress = [];
             const result = await client.callTool(
                 { name: "workspace_status", arguments: { sections: ["debug"] } },
                 CallToolResultSchema,
-                { onprogress: (value) => progress.push(value) }
+                {
+                    onprogress: (value) => {
+                        progress.push(value);
+                        progressGate.resolve();
+                    }
+                }
             );
             assert.deepStrictEqual(result.structuredContent.debug, { state: "paused" });
+            progressGate = null;
             assert.ok(progress.length >= 1, "at least one progress notification");
             await client.close();
         });

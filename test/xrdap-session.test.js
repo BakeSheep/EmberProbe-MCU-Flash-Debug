@@ -1146,6 +1146,13 @@ async function testWriteRejectsStaleTargetAndMissingCapability() {
                 runtimeRanges: [{ start: base, end: base + 64 }]
             };
             assert.strictEqual((await session.readOnce([runtime]))[0].runtimeTree.value, 0x17161514);
+            const pointer = {
+                ...runtime,
+                runtimeLayout: { root: 1, types: [scalar, { kind: "pointer", byteSize: 4, target: 0 }] },
+                runtimeSegments: [{ kind: "index", index: 0 }]
+            };
+            const [blocked] = await session.readOnce([pointer]);
+            assert.strictEqual(blocked.diagnostic.targetAddress, "0x17161514");
             const unavailable = await session.readOnce([{ ...runtime, runtimeRanges: [] }, items[1]]);
             assert.strictEqual(unavailable[0].diagnostic.code, "LIVE_ADDRESS_NOT_RAM");
             assert.deepStrictEqual(unavailable[1].bytes, values[1].bytes);

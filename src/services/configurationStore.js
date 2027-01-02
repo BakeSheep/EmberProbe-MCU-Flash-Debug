@@ -337,7 +337,11 @@ class ConfigurationStore {
 
     async resetWorkspace() {
         const state = this.context.workspaceState;
-        const stateKeys = typeof state.keys === "function" ? [...state.keys()] : Object.values(this.cacheKeys);
+        const changes = { reset: true, elf: "", svd: "", mcu: "", debugger: "", iocPath: "" };
+        await this.beforeChange(changes);
+        const stateKeys = ["backend", "nearDapSelection", ...Object.values(STATE_KEYS)]
+            .map((name) => this.cacheKeys[name])
+            .filter(Boolean);
         const clearedStateKeys = [];
         for (const key of stateKeys) {
             if (state.get(key) !== undefined) {
@@ -370,7 +374,7 @@ class ConfigurationStore {
             }
         }
         this.revision++;
-        await this.onChanged({ reset: true, elf: "", svd: "", mcu: "", debugger: "", iocPath: "" });
+        await this.onChanged(changes);
         return { clearedStateKeys, clearedSettings };
     }
 }

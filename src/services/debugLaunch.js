@@ -147,7 +147,10 @@ class DebugLaunch {
                 });
             return warn("msg.debugBusy");
         }
-        this.host._probeCoordinator?.assertAvailable("debugStart", ["agentRead", "rtt", "liveWatch", "liveStart"]);
+        // Agent attachment can halt the target. Only the IDE can hand off an active Live Watch.
+        const coordinator = this.host._probeCoordinator;
+        if (!interactive && coordinator?.anyActive(["liveWatch", "liveStart"]))
+            coordinator.assertAvailable("debugStart");
         return true;
     }
 
@@ -327,12 +330,12 @@ class DebugLaunch {
                 startAccepted = true;
                 return addPeripheralViewerSvd(grouped, cleanWindowsPath(grouped.svdPath) || svdPath);
             }
-            await this.prepareProbe(workspaceFolder);
+            await this.prepareProbe(workspaceFolder, interactive);
             startup?.phase("prepare");
             probePrepared = true;
             assertBackend();
             this.startLease = this.host._probeCoordinator.acquire("debugStart");
-            if (this.host._probeCoordinator._idleClosing) await this.host._probeCoordinator.waitForIdleRelease();
+            if (this.host._probeCoordinator.idleClosing) await this.host._probeCoordinator.waitForIdleRelease();
             const cwd = effectiveConfig.cwd || workspaceFolder.uri.fsPath;
             const managed =
                 typeof debugFacet.startManagedDebug === "function"
@@ -757,7 +760,7 @@ class DebugLaunch {
         let group = this.managedGroup;
         const created = !group;
         if (!group) {
-            await this.prepareProbe(folder);
+            await this.prepareProbe(folder, interactive);
             try {
                 assertBackend();
                 this.startLease = this.host._probeCoordinator.acquire("debugStart");
@@ -1200,7 +1203,7 @@ class DebugLaunch {
             this.host._postProbeOperationStatus();
         }
     }
-    async prepareProbe(folder) {
+    async prepareProbe(folder, interactive = true) {
         this.host._connectedProbes.assertDriverIdle();
         this.host._debugBridge.setWorkspace(folder || this.host._commandContext().folder);
         // A session that ended with an unconfirmed OpenOCD exit leaves its server reachable; retry
@@ -1211,12 +1214,17 @@ class DebugLaunch {
                 code: "PROBE_BUSY"
             });
         }
-        this.host._probeCoordinator?.assertAvailable("debugStart", ["agentRead", "rtt", "liveWatch", "liveStart"]);
+        this.host._probeCoordinator?.assertAvailable(
+            "debugStart",
+            interactive ? ["agentRead", "rtt", "liveWatch", "liveStart"] : ["rtt"]
+        );
         const agentStopped = this.host._agentOps.stopReadIfRunning();
         if (agentStopped) await agentStopped;
         // RTT releases its probe hold and re-attaches to the managed debug server once it is ready.
         const rttYielded = this.host._rtt?.yieldForRestart("debug");
         if (rttYielded) await rttYielded;
+        // A sampling lease may have been acquired while RTT detached.
+        if (!interactive) this.host._probeCoordinator?.assertAvailable("debugStart");
         if (this.host._sampling.inUse) {
             const stopped = this.host._sampling.stop({ preserveIntent: true });
             if (stopped) await stopped;

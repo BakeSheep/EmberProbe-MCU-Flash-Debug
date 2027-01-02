@@ -130,12 +130,14 @@ async function testCmakeBuildProxy() {
         const { promise, resolve } = Promise.withResolvers();
         const calls = [];
         let response = promise;
-        let saved = true;
+        let saved = { savedDocuments: 2, skippedUntitled: 1 };
+        let skipUntitled;
         const rpc = {
             notify() {},
             async request(method, params) {
                 if (method === "ui.saveWorkspaceDocuments") {
                     assert.strictEqual(params.root, root);
+                    skipUntitled = params.skipUntitled;
                     return saved;
                 }
                 if (method === "ui.saveAll") assert.fail("must not save other projects");
@@ -158,9 +160,12 @@ async function testCmakeBuildProxy() {
         };
         await assert.rejects(run(), { code: -32601 });
         rpc.request = request;
+        assert.deepStrictEqual(await preFlashBuild.saveWorkspaceDocuments(vscode, root, { skipUntitled: true }), saved);
+        assert.strictEqual(skipUntitled, true);
         saved = false;
         await assert.rejects(run(), /save all files/);
-        saved = true;
+        assert.strictEqual(skipUntitled, false);
+        saved = { savedDocuments: 1, skippedUntitled: 0 };
         await assert.rejects(run(""), /Select an ELF/);
         await assert.rejects(run(__filename), /inside the project/);
         assert.strictEqual(calls.length, 0);

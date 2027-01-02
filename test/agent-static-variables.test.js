@@ -25,6 +25,43 @@ const buffer = zlib.inflateSync(Buffer.from(fixture.elf, "base64"));
 }
 
 (async () => {
+    const { scenario } = require("./helpers/scenario");
+    await scenario("Runtime and planning failures retain their original indices", async () => {
+        const { AgentOperations } = require("../src/services/agentOperations");
+        const { batchFailures } = require("../src/mcp/results");
+        const ops = new AgentOperations(
+            {
+                _elfView: { prepareLayouts: async () => {} },
+                readElfSymbols: () => ({
+                    symbols: ["bad", "good"].map((name, i) => ({
+                        name,
+                        watchType: "u32",
+                        size: 4,
+                        address: 0x20000000 + 4 * i
+                    })),
+                    elf: {}
+                }),
+                _sampling: { runtimeReadRanges: (v) => v },
+                _writes: { firmwareConsistency: () => ({}) }
+            },
+            { vscode: {} }
+        );
+        ops.withProbe = (fn) =>
+            fn({ source: "mock", session: { readOnce: async () => [{ name: "good", bytes: Buffer.alloc(4) }] } });
+        const r = await ops.readVariables({ variables: [{ name: "bad" }, { name: "unknown" }, { name: "good" }] });
+        assert.deepStrictEqual(
+            batchFailures(r).failureReasons.map(({ index, code }) => [index, code]),
+            [
+                [0, "LIVE_MEMORY_UNAVAILABLE"],
+                [1, "VARIABLE_NOT_FOUND"]
+            ]
+        );
+        const diagnostic = { code: "LIVE_ADDRESS_NOT_RAM", message: "Outside RAM", targetAddress: "0x58021000" };
+        ops.withProbe = (fn) =>
+            fn({ source: "mock", session: { readOnce: async () => [{ name: "bad", diagnostic }] } });
+        const blocked = await ops.readVariables({ variables: [{ name: "bad" }] });
+        assert.deepStrictEqual(blocked.variableErrors[0].error.details, { targetAddress: "0x58021000" });
+    });
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "ember-static-variables-"));
     const file = path.join(root, "objects.elf");
     fs.writeFileSync(file, buffer);

@@ -64,6 +64,10 @@ class ProbeCoordinator {
         }
     }
 
+    get idleClosing() {
+        return Boolean(this._idleClosing);
+    }
+
     async waitForIdleRelease() {
         while (this._idleClosing) await this._idleClosing;
     }

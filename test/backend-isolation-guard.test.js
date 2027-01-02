@@ -1537,6 +1537,10 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
 
                 // Sidebar Flash & Agent Flash under OpenOCD keep -work-area-backup 1 and zero bridged flags.
                 await runDownload(provider, vscode);
+                await assert.rejects(provider._agentFlashService.authorize({ elf: elfFile, elfSha256 }), {
+                    code: "AGENT_ACCESS_DISABLED"
+                });
+                await context.workspaceState.update("emberprobe.agentAccess", "enabled");
                 const authOpenOcd = await provider._agentFlashService.authorize({ elf: elfFile, elfSha256 });
                 await provider._agentFlashService.execute({
                     elf: elfFile,

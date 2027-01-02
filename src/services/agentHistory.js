@@ -247,18 +247,6 @@ function newSummary() {
     return { count: 0, missing: 0, nonNumeric: 0, min: null, max: null, mean: null, last: null };
 }
 
-function numericMin(a, b) {
-    if (a < b) return a;
-    if (b < a) return b;
-    return Object.is(a, -0) || Object.is(b, -0) ? -0 : a;
-}
-
-function numericMax(a, b) {
-    if (a > b) return a;
-    if (b > a) return b;
-    return Object.is(a, -0) && Object.is(b, -0) ? -0 : 0;
-}
-
 function addBigInt(s, big) {
     const num = Number(big);
     const formatted = Number.isSafeInteger(num) ? num : big.toString(10);
@@ -303,7 +291,7 @@ function addValue(s, v) {
     }
     if (typeof v === "string") {
         const trimmed = v.trim();
-        if (/^[+-]?\d+$/.test(trimmed)) {
+        if (trimmed !== "-0" && /^[+-]?\d+$/.test(trimmed)) {
             addBigInt(s, BigInt(trimmed));
             return;
         }
@@ -330,8 +318,8 @@ function addValue(s, v) {
     }
     EXACT_INT_BOUNDS.delete(s);
     s.last = v;
-    s.min = s.count ? numericMin(Number(s.min), v) : v;
-    s.max = s.count ? numericMax(Number(s.max), v) : v;
+    s.min = s.count ? Math.min(Number(s.min), v) : v;
+    s.max = s.count ? Math.max(Number(s.max), v) : v;
     s.count++;
     s.mean = s.count === 1 ? v : s.mean + (v - s.mean) / s.count;
 }

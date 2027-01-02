@@ -1,5 +1,5 @@
 "use strict";
-// Drift checks between the 41-tool MCP catalog and Bridge routes, schema byte budgets,
+// Drift checks between the 40-tool MCP catalog and Bridge routes, schema byte budgets,
 // read-only/destructive annotation sources, schema strictness, and request/result mapping.
 const { scenario } = require("./helpers/scenario");
 
@@ -22,6 +22,21 @@ const { READ_ONLY_METHODS, OBSERVATION_METHODS } = require("../src/agent/client"
 const validator = new AjvJsonSchemaValidator();
 
 (async () => {
+    await scenario("MCP acceptance and user guides reference current tool names", () => {
+        const names = new Set(tools.TOOLS.map((tool) => tool.name));
+        for (const file of [
+            "development/mcp-harness-acceptance",
+            "guide/variables",
+            "guide/settings",
+            "guide/flash-debug"
+        ]) {
+            const doc = fs.readFileSync(path.join(__dirname, "..", "docs", file + ".md"), "utf8");
+            for (const [, name] of doc.matchAll(
+                /`((?:workspace|config|rtt|chart|variables|watch|sampling|cubemx|flash|probe|debug|peripherals)_[a-z_]+)`/g
+            ))
+                assert.ok(names.has(name), file + " references obsolete tool " + name);
+        }
+    });
     await scenario(
         "Map every tool to existing Bridge routes, every route to a tool, and stay within schema budgets",
         () => {
@@ -427,7 +442,9 @@ const validator = new AjvJsonSchemaValidator();
         assert.strictEqual(fft.method, "chart.fft");
         assert.strictEqual(fft.params.to - fft.params.from, 2000);
         assert.strictEqual(check("chart_history_clear", { panelId: 2 }), true);
-        assert.strictEqual(check("chart_history_clear", {}), true);
+        assert.strictEqual(check("chart_history_clear", {}), false);
+        assert.strictEqual(check("chart_history_clear", { background: true }), true);
+        assert.strictEqual(check("chart_history_clear", { background: true, panelId: 2 }), false);
 
         assert.strictEqual(check("svd_list", { count: 10, start: 0 }), true);
         assert.strictEqual(check("svd_list", { count: 101 }), false);

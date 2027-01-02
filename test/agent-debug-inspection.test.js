@@ -120,6 +120,12 @@ const { diagnosticForError } = require("../src/agent/client");
     threadId = 8;
     await rejectsCode(inspection.inspect({ action: "stack", threadId: 7 }), "DEBUG_TASK_EXITED");
     threadId = 7;
+    await scenario("An unmatched task address directs the caller to current DAP thread IDs", async () => {
+        await assert.rejects(inspection.inspect({ action: "stack", threadId: 0x20000100 }), {
+            code: "DEBUG_TASK_EXITED",
+            message: /threadId.*debug_inspect.*threads/
+        });
+    });
     bridge.handleRequest(session, { type: "request", command: "writeMemory" });
     await rejectsCode(inspection.inspect({ action: "variables", reference }), "DEBUG_INSPECTION_STALE");
     bridge.handleMessage(session, { type: "event", event: "invalidated", body: { areas: ["variables"] } });
@@ -327,9 +333,7 @@ const { diagnosticForError } = require("../src/agent/client");
             multiBridge.paused = true;
             multiBridge.stopEpoch = 1;
             multiBridge.threadId = 2;
-            const multi = new AgentDebugInspection(multiBridge, {
-                elfMemoryProvider: () => [{ start: 0x60000000, end: 0x60001000 }]
-            });
+            const multi = new AgentDebugInspection(multiBridge);
             try {
                 const snap = await multi.snapshot({ count: 1 });
                 assert.strictEqual(snap.needsThread, undefined);
@@ -350,8 +354,21 @@ const { diagnosticForError } = require("../src/agent/client");
                 assert.strictEqual(batch.results[0].hex, "01020304");
                 assert.strictEqual(batch.results[1].error.code, "MEMORY_READ_FAILED");
 
-                const ext = await multi.readMemory({ address: "0x60000000", length: 4 });
-                assert.strictEqual(ext.hex, "01020304");
+                await rejectsCode(multi.readMemory({ address: "0x60000000", length: 4 }), "MEMORY_REGION_NOT_ALLOWED");
+                const { buildElf32 } = require("./helpers/elf-fixture");
+                const memory = require("../src/elfSymbols").parseElfSections(
+                    buildElf32({
+                        sections: [{ name: ".ext", addr: 0x60000000, type: 1, flags: 2, data: Buffer.alloc(64) }]
+                    })
+                );
+                const routes = require("../src/services/agentRoutes").createAgentRoutes({
+                    _debugBridge: multiBridge,
+                    readElfSymbols: () => ({ memory })
+                });
+                await rejectsCode(
+                    routes["memory.read"]({ ranges: [{ address: "0x60000000", length: 4 }] }),
+                    "MEMORY_REGION_NOT_ALLOWED"
+                );
                 await rejectsCode(multi.readMemory({ address: "0x60002000", length: 4 }), "MEMORY_REGION_NOT_ALLOWED");
                 for (const expr of [
                     "(*fn)()",

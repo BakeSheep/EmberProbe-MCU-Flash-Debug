@@ -1,6 +1,6 @@
 "use strict";
 const { ConfirmationStore, fingerprint } = require("./confirmationStore");
-const { attachAuthorizationPolicy } = require("./services/agentAuthorizationPolicy");
+const { attachAuthorizationPolicy, requireAgentAccess } = require("./services/agentAuthorizationPolicy");
 
 const KEY = "agent.rttInputTrusted";
 const TRUST_TTL_MS = 24 * 60 * 60 * 1000;
@@ -40,7 +40,7 @@ class RttInputAuthorization {
     }
 
     _evaluate(plan) {
-        return this.policy.evaluate({
+        return requireAgentAccess(this.policy, {
             requiresConnection: true,
             verifiedConnection: !plan.anonymous || plan.verifiedConnection === true,
             hasRememberedGrant: Boolean(plan.trust && this.status(plan.trust).trusted)
@@ -64,6 +64,7 @@ class RttInputAuthorization {
     // Returns the mode that allowed the write. A confirmation ID always wins, so a stale ID is never silently replaced
     // by full access or a remembered permission.
     authorize(plan, id, remember) {
+        if (id) requireAgentAccess(this.policy);
         if (remember && !id) throw invalid("remember needs the confirmation ID the user approved");
         if (remember && !plan.trust)
             throw invalid(

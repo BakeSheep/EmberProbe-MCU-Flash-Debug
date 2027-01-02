@@ -89,13 +89,21 @@ async function saveWorkspaceDocuments(vscode, workspaceRoot, options = {}) {
     const workspace = vscode?.workspace;
     if (!workspace) return { savedDocuments: 0, skippedUntitled: 0 };
     if (typeof workspace.saveWorkspaceDocuments === "function") {
-        const ok = await workspace.saveWorkspaceDocuments(workspaceRoot);
-        if (ok === false) {
+        const summary = await workspace.saveWorkspaceDocuments(workspaceRoot, {
+            skipUntitled: options.skipUntitled === true
+        });
+        if (
+            !Number.isSafeInteger(summary?.savedDocuments) ||
+            summary.savedDocuments < 0 ||
+            !Number.isSafeInteger(summary?.skippedUntitled) ||
+            summary.skippedUntitled < 0 ||
+            (!options.skipUntitled && summary.skippedUntitled)
+        ) {
             throw createBuildError("flash.saveFailed", "Could not save all files before building", undefined, {
                 stage: "save"
             });
         }
-        return { savedDocuments: 0, skippedUntitled: 0 };
+        return { savedDocuments: summary.savedDocuments, skippedUntitled: summary.skippedUntitled };
     }
     if (Array.isArray(workspace.textDocuments) && workspaceRoot) {
         const rootReal = canonicalOrResolved(workspaceRoot);
@@ -149,20 +157,23 @@ function isInsideRoot(target, root) {
     return !leavesDirectory(rel);
 }
 
-function findCmakeBuildDir(elfPath, workspaceFolders = [], deps = {}) {
-    const existsSync = deps.existsSync || fs.existsSync;
-    const roots = (Array.isArray(workspaceFolders) ? workspaceFolders : [])
+function folderRoots(workspaceFolders) {
+    return (Array.isArray(workspaceFolders) ? workspaceFolders : [])
         .map((folder) => (typeof folder === "string" ? folder : folder?.uri?.fsPath))
         .filter(Boolean)
         .map((root) => path.resolve(root));
-
+}
+function elfRoot(roots, elfPath) {
+    return roots.filter((root) => isInsideRoot(path.resolve(elfPath), root)).sort((a, b) => b.length - a.length)[0];
+}
+function findCmakeBuildDir(elfPath, workspaceFolders = [], deps = {}) {
+    const existsSync = deps.existsSync || fs.existsSync;
+    const roots = folderRoots(workspaceFolders);
     let candidateRoots = roots;
     if (elfPath) {
         const resolvedElf = path.resolve(elfPath);
         // In a multi-root workspace another project's successful build says nothing about this ELF.
-        const matchingRoot = roots
-            .filter((root) => isInsideRoot(resolvedElf, root))
-            .sort((a, b) => b.length - a.length)[0];
+        const matchingRoot = elfRoot(roots, resolvedElf);
         if (matchingRoot) candidateRoots = [matchingRoot];
         else if (roots.length > 1) candidateRoots = [];
         let current = path.dirname(resolvedElf);
@@ -330,12 +341,21 @@ async function runPreFlashBuild({ host, vscode, elfPath, context, projectRoot, a
         throw createBuildError("flash.buildBusy", "A build is already running");
     }
     if (host) activeBuilds.set(host, true);
-    const workspaceRoot = vscode?.workspace?.workspaceFolders?.[0]?.uri?.fsPath || "";
     try {
+        const effectiveFolders = projectRoot
+            ? [projectRoot, ...(vscode?.workspace?.workspaceFolders || [])]
+            : vscode?.workspace?.workspaceFolders || [];
+        const roots = [...new Set(folderRoots(effectiveFolders))];
+        const workspaceRoot = (elfPath && elfRoot(roots, elfPath)) || (roots.length === 1 ? roots[0] : "");
+        if (!workspaceRoot && roots.length > 1)
+            throw createBuildError("flash.buildDirNotFound", "Cannot determine workspace for ELF", undefined, {
+                stage: "configure"
+            });
         await saveWorkspaceDocuments(vscode, workspaceRoot);
 
         assertCurrent?.();
-        const cmakeTools = vscode?.extensions?.getExtension?.(CMAKE_TOOLS_EXTENSION_ID);
+        // The global command targets the active CMake project, which can belong to a different workspace root.
+        const cmakeTools = roots.length <= 1 && vscode?.extensions?.getExtension?.(CMAKE_TOOLS_EXTENSION_ID);
         let fallbackToCli = false;
         if (vscode?.workspace?.buildBeforeFlash || (cmakeTools && vscode?.commands?.executeCommand)) {
             if (cmakeTools && !cmakeTools.isActive && typeof cmakeTools.activate === "function") {
@@ -399,9 +419,6 @@ async function runPreFlashBuild({ host, vscode, elfPath, context, projectRoot, a
             }
         }
 
-        const effectiveFolders = projectRoot
-            ? [{ uri: { fsPath: projectRoot } }, ...(vscode?.workspace?.workspaceFolders || [])]
-            : vscode?.workspace?.workspaceFolders || [];
         const buildDir = (deps.findCmakeBuildDir || findCmakeBuildDir)(elfPath, effectiveFolders, deps);
         if (!buildDir) {
             throw createBuildError("flash.buildDirNotFound", "No CMakeCache.txt found", undefined, {

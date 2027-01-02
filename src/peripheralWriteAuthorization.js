@@ -2,7 +2,7 @@
 
 const crypto = require("crypto");
 const { ConfirmationStore } = require("./confirmationStore");
-const { attachAuthorizationPolicy } = require("./services/agentAuthorizationPolicy");
+const { attachAuthorizationPolicy, requireAgentAccess } = require("./services/agentAuthorizationPolicy");
 
 const DEFAULT_TTL_MS = 5 * 60 * 1000;
 
@@ -59,7 +59,7 @@ class PeripheralWriteAuthorization {
     }
 
     request(plan) {
-        const verdict = this.policy.evaluate();
+        const verdict = requireAgentAccess(this.policy);
         if (verdict.decision === "allow") return { confirmationRequired: false, mode: verdict.mode };
         this._prune();
         const { confirmationId, expiresAt } = this.confirmations.request(stableIdentity(plan));
@@ -90,10 +90,8 @@ class PeripheralWriteAuthorization {
     }
 
     authorize(plan, confirmationId) {
-        if (!confirmationId) {
-            const verdict = this.policy.evaluate();
-            if (verdict.decision === "allow") return { authorized: true, mode: verdict.mode };
-        }
+        const verdict = requireAgentAccess(this.policy);
+        if (!confirmationId && verdict.decision === "allow") return { authorized: true, mode: verdict.mode };
         this._prune();
         const id = String(confirmationId || "").trim();
         const pending = this.pending.get(id);

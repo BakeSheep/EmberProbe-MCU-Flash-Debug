@@ -128,7 +128,20 @@ function attachAuthorizationPolicy(target, options = {}) {
     return policy;
 }
 
+function requireAgentAccess(policy, options = {}) {
+    const verdict = policy.evaluate(options);
+    if (verdict.decision === "deny") {
+        const untrusted = verdict.reason === "workspace_untrusted";
+        throw Object.assign(new Error(untrusted ? "Workspace is not trusted" : "Agent access is disabled"), {
+            code: untrusted ? "WORKSPACE_UNTRUSTED" : "AGENT_ACCESS_DISABLED",
+            stage: "authorize"
+        });
+    }
+    return verdict;
+}
+
 module.exports = {
+    requireAgentAccess,
     AgentAuthorizationPolicy,
     evaluateAgentAuthorization,
     resolvePolicy,

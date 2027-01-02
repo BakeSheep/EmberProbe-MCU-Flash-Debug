@@ -414,6 +414,39 @@ function createVscodeStub({
         );
     });
 
+    await scenario("save and build the ELF's innermost workspace, aborting on save failure", async () => {
+        const roots = ["/other", "/firmware", "/firmware/board"].map((p) => path.resolve(p));
+        const { vscode, events } = createVscodeStub({
+            workspaceFolders: roots.map((fsPath) => ({ uri: { fsPath } })),
+            cmakeTools: { isActive: true }
+        });
+        const saved = [];
+        let ok = true;
+        vscode.workspace.textDocuments = roots.map((root) => ({
+            uri: { fsPath: path.join(root, "main.c") },
+            isDirty: true,
+            save: async () => {
+                saved.push(root);
+                return ok;
+            }
+        }));
+        const buildDir = path.join(roots[2], "build");
+        const child = createFakeSpawn();
+        const run = () =>
+            runPreFlashBuild({
+                host: {},
+                vscode,
+                elfPath: path.join(buildDir, "app.elf"),
+                deps: { existsSync: (file) => file === path.join(buildDir, "CMakeCache.txt"), spawn: child.spawnFn }
+            });
+        assert.strictEqual((await run()).buildDir, buildDir);
+        assert.deepStrictEqual(saved, [roots[2]]);
+        assert.ok(!events.some(([kind]) => kind === "cmd"), "an unscoped command can build another active project");
+        ok = false;
+        await assert.rejects(run(), { code: "flash.saveFailed" });
+        assert.strictEqual(child.calls.length, 1);
+    });
+
     await scenario("runDownload runs CMake build before interrupting RTT/sampling and guards concurrency", async () => {
         const events = [];
         let releaseBuild;

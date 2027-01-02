@@ -111,7 +111,7 @@ class RttAgentService {
     constructor(host, { clock } = {}) {
         this.host = host;
         this._clock = clock || null;
-        this._waiters = new Set();
+        this._waiters = new Map();
     }
 
     _getClock() {
@@ -377,7 +377,7 @@ class RttAgentService {
     }
 
     _waitForBytes(params, initial, minBytes, waitMs, watchedChannels, context) {
-        if (this._waiters.size >= MAX_WAITERS) {
+        if ([...watchedChannels].some((channel) => this._waiters.get(channel) >= MAX_WAITERS)) {
             return Promise.reject(
                 Object.assign(new Error(`Too many concurrent rtt_read waiters (max ${MAX_WAITERS})`), {
                     code: "RTT_WAIT_LIMIT_EXCEEDED",
@@ -393,8 +393,7 @@ class RttAgentService {
             let offData = null;
             let offStatus = null;
             let offAbort = null;
-            const waiter = {};
-            this._waiters.add(waiter);
+            for (const channel of watchedChannels) this._waiters.set(channel, (this._waiters.get(channel) || 0) + 1);
 
             const cleanup = () => {
                 if (timer !== null) {
@@ -407,7 +406,11 @@ class RttAgentService {
                 offStatus = null;
                 offAbort?.();
                 offAbort = null;
-                this._waiters.delete(waiter);
+                for (const channel of watchedChannels) {
+                    const left = this._waiters.get(channel) - 1;
+                    if (left) this._waiters.set(channel, left);
+                    else this._waiters.delete(channel);
+                }
             };
 
             const finish = (value, error) => {
@@ -440,23 +443,31 @@ class RttAgentService {
                 }
             };
 
-            if (typeof rtt.subscribeData === "function") {
-                offData = rtt.subscribeData((channel) => {
-                    if (watchedChannels.has(channel)) check(false);
-                });
+            try {
+                if (typeof rtt.subscribeData === "function") {
+                    offData = rtt.subscribeData((channel) => {
+                        if (watchedChannels.has(channel)) check(false);
+                    });
+                }
+                if (typeof rtt.subscribeStatus === "function") {
+                    offStatus = rtt.subscribeStatus((status) => {
+                        if (status?.state !== "running") check(true);
+                        else check(false);
+                    });
+                }
+                if (typeof context?.onAbort === "function") {
+                    offAbort = context.onAbort(() => check(true));
+                }
+                if (settled) {
+                    offAbort?.();
+                    return;
+                }
+                timer = clock.schedule(() => check(true), waitMs);
+                // Re-check immediately in case bytes arrived or state changed before listeners registered.
+                check(false);
+            } catch (error) {
+                finish(null, error);
             }
-            if (typeof rtt.subscribeStatus === "function") {
-                offStatus = rtt.subscribeStatus((status) => {
-                    if (status?.state !== "running") check(true);
-                    else check(false);
-                });
-            }
-            if (typeof context?.onAbort === "function") {
-                offAbort = context.onAbort(() => check(true));
-            }
-            timer = clock.schedule(() => check(true), waitMs);
-            // Re-check immediately in case bytes arrived or state changed before listeners registered.
-            check(false);
         });
     }
 

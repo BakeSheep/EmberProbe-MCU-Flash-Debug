@@ -482,97 +482,109 @@ const { createFixture } = require("./helpers/service-fixture");
         }
     });
 
-    await scenario(
-        "resetWorkspace clears all workspaceState keys and workspace settings while preserving global settings",
-        async () => {
-            const { ConfigurationStore } = require("../src/services/configurationStore");
-            const state = new Map([
-                ["elfPath", "build/app.elf"],
-                ["debugger", "stlink.cfg"],
-                ["mcuCore", "stm32f4x.cfg"],
-                ["svdPath", "chip.svd"],
-                ["mcu.iocPath", "demo.ioc2"],
-                ["emberprobe.agentAccess", "enabled"],
-                ["custom.key", { nested: true }]
-            ]);
-            const values = {
-                global: new Map([["openocdPath", "C:/global/openocd.exe"]]),
-                workspace: new Map([["adapterSpeedKhz", 4000]]),
-                folder: new Map([["rtt.channels", [0, 1]]])
-            };
-            const updated = [];
-            let changed = null;
-            const folderUri = { fsPath: "/ws/fw" };
-            const makeCfg = (isFolder) => ({
-                get: (key, fallback) =>
-                    isFolder && values.folder.has(key)
-                        ? values.folder.get(key)
-                        : values.workspace.has(key)
-                          ? values.workspace.get(key)
-                          : values.global.has(key)
-                            ? values.global.get(key)
-                            : fallback,
-                inspect: (key) => ({
-                    globalValue: values.global.get(key),
-                    workspaceValue: isFolder ? undefined : values.workspace.get(key),
-                    workspaceFolderValue: isFolder ? values.folder.get(key) : undefined
-                }),
-                update: async (key, value, target) => {
-                    updated.push({ key, value, target });
-                    const bucket = target === 1 ? values.global : target === 2 ? values.workspace : values.folder;
-                    if (value === undefined) bucket.delete(key);
-                    else bucket.set(key, value);
+    await scenario("reset only clears configuration and respects probe ownership and access decisions", async () => {
+        const { ConfigurationStore } = require("../src/services/configurationStore");
+        const state = new Map([
+            ["elfPath", "build/app.elf"],
+            ["debugger", "stlink.cfg"],
+            ["mcuCore", "stm32f4x.cfg"],
+            ["svdPath", "chip.svd"],
+            ["mcu.iocPath", "demo.ioc2"],
+            ["emberprobe.agentAccess", "disabled"],
+            ["emberprobe.externalGdbPendingRelease", { cleanupConfirmed: false }],
+            ["watchList", [{ name: "important" }]],
+            ["custom.key", { nested: true }]
+        ]);
+        const values = {
+            global: new Map([["openocdPath", "C:/global/openocd.exe"]]),
+            workspace: new Map([["adapterSpeedKhz", 4000]]),
+            folder: new Map([["rtt.channels", [0, 1]]])
+        };
+        const updated = [];
+        let changed = null;
+        const folderUri = { fsPath: "/ws/fw" };
+        const makeCfg = (isFolder) => ({
+            get: (key, fallback) =>
+                isFolder && values.folder.has(key)
+                    ? values.folder.get(key)
+                    : values.workspace.has(key)
+                      ? values.workspace.get(key)
+                      : values.global.has(key)
+                        ? values.global.get(key)
+                        : fallback,
+            inspect: (key) => ({
+                globalValue: values.global.get(key),
+                workspaceValue: isFolder ? undefined : values.workspace.get(key),
+                workspaceFolderValue: isFolder ? values.folder.get(key) : undefined
+            }),
+            update: async (key, value, target) => {
+                updated.push({ key, value, target });
+                const bucket = target === 1 ? values.global : target === 2 ? values.workspace : values.folder;
+                if (value === undefined) bucket.delete(key);
+                else bucket.set(key, value);
+            }
+        });
+        const store = new ConfigurationStore({
+            vscode: {
+                ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
+                workspace: {
+                    workspaceFolders: [{ name: "fw", uri: folderUri }],
+                    getConfiguration: (_section, uri) => makeCfg(Boolean(uri))
                 }
-            });
-            const store = new ConfigurationStore({
-                vscode: {
-                    ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
-                    workspace: {
-                        workspaceFolders: [{ name: "fw", uri: folderUri }],
-                        getConfiguration: (_section, uri) => makeCfg(Boolean(uri))
+            },
+            context: {
+                workspaceState: {
+                    keys: () => [...state.keys()],
+                    get: (key) => state.get(key),
+                    update: async (key, value) => {
+                        if (value === undefined) state.delete(key);
+                        else state.set(key, value);
                     }
-                },
-                context: {
-                    workspaceState: {
-                        keys: () => [...state.keys()],
-                        get: (key) => state.get(key),
-                        update: async (key, value) => {
-                            if (value === undefined) state.delete(key);
-                            else state.set(key, value);
-                        }
-                    }
-                },
-                cacheKeys: {
-                    elfPath: "elfPath",
-                    debugger: "debugger",
-                    mcuCore: "mcuCore",
-                    svdPath: "svdPath",
-                    iocPath: "mcu.iocPath"
-                },
-                onChanged: async (changes) => {
-                    changed = changes;
                 }
-            });
-            const previousRevision = store.revision;
-            const result = await store.resetWorkspace();
-            assert.strictEqual(state.size, 0);
-            assert.strictEqual(values.workspace.size, 0);
-            assert.strictEqual(values.folder.size, 0);
-            assert.strictEqual(values.global.get("openocdPath"), "C:/global/openocd.exe");
-            assert.ok(result.clearedStateKeys.includes("elfPath"));
-            assert.ok(result.clearedStateKeys.includes("emberprobe.agentAccess"));
-            assert.deepStrictEqual(result.clearedSettings, ["adapterSpeedKhz", "fw:rtt.channels"]);
-            assert.strictEqual(store.revision, previousRevision + 1);
-            assert.deepStrictEqual(changed, {
-                reset: true,
-                elf: "",
-                svd: "",
-                mcu: "",
-                debugger: "",
-                iocPath: ""
-            });
-        }
-    );
+            },
+            cacheKeys: {
+                elfPath: "elfPath",
+                debugger: "debugger",
+                mcuCore: "mcuCore",
+                svdPath: "svdPath",
+                iocPath: "mcu.iocPath",
+                watchList: "watchList"
+            },
+            onChanged: async (changes) => {
+                changed = changes;
+            }
+        });
+        const previousRevision = store.revision;
+        const { ExternalDebugService } = require("../src/services/externalDebugService");
+        const { ProbeCoordinator } = require("../src/probeCoordinator");
+        const coordinator = new ProbeCoordinator();
+        const active = coordinator.acquire("download");
+        store.beforeChange = () => coordinator.assertAvailable("agentRead");
+        await assert.rejects(store.resetWorkspace(), { code: "PROBE_BUSY" });
+        assert.ok(state.has("elfPath"));
+        active.release();
+        const result = await store.resetWorkspace();
+        assert.strictEqual(state.get("emberprobe.agentAccess"), "disabled");
+        assert.ok(state.has("custom.key"));
+        assert.ok(state.has("watchList"));
+        const reloaded = new ExternalDebugService({ state: store.context.workspaceState, coordinator });
+        assert.ok(reloaded.held);
+        assert.strictEqual(values.workspace.size, 0);
+        assert.strictEqual(values.folder.size, 0);
+        assert.strictEqual(values.global.get("openocdPath"), "C:/global/openocd.exe");
+        assert.ok(result.clearedStateKeys.includes("elfPath"));
+        assert.ok(!result.clearedStateKeys.includes("emberprobe.agentAccess"));
+        assert.deepStrictEqual(result.clearedSettings, ["adapterSpeedKhz", "fw:rtt.channels"]);
+        assert.strictEqual(store.revision, previousRevision + 1);
+        assert.deepStrictEqual(changed, {
+            reset: true,
+            elf: "",
+            svd: "",
+            mcu: "",
+            debugger: "",
+            iocPath: ""
+        });
+    });
 
     await scenario("Normalize leading target/ and interface/ prefixes in mcu and debugger config", async () => {
         const { store, state, dispose } = createFixture();

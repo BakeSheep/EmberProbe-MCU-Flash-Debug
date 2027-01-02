@@ -8,6 +8,7 @@ const { scenario } = require("./helpers/scenario");
     await scenario(
         "workspace.status returns compact overview by default, stays lazy, and isolates partial section failures",
         async () => {
+            const gate = Promise.withResolvers();
             let discoverCalls = 0;
             let checkCalls = 0;
             let detectCalls = 0;
@@ -37,7 +38,7 @@ const { scenario } = require("./helpers/scenario");
                     controlSampling: () => ({ running: true }),
                     discoverProject: async () => {
                         discoverCalls++;
-                        await new Promise((resolve) => setTimeout(resolve, 15));
+                        await gate.promise;
                         return { elfs: ["build/app.elf"] };
                     },
                     syncWorkspace: async (params) => ({ synced: true, ...params })
@@ -51,7 +52,7 @@ const { scenario } = require("./helpers/scenario");
                 _cubemxConfiguration: {
                     detect: async () => {
                         detectCalls++;
-                        await new Promise((resolve) => setTimeout(resolve, 15));
+                        await gate.promise;
                         return { path: "cubemx" };
                     }
                 },
@@ -90,9 +91,12 @@ const { scenario } = require("./helpers/scenario");
             host._debugBridge.stopEpoch++;
             assert.strictEqual(routes["debug.status"]({}).paused, true);
 
-            const partial = await routes["workspace.status"]({
+            const pending = routes["workspace.status"]({
                 sections: ["overview", "backend", "discover", "cubemx"]
             });
+            await require("./helpers/wait").waitFor(() => discoverCalls > 0 && detectCalls > 0);
+            gate.resolve();
+            const partial = await pending;
             assert.strictEqual(partial.status, "partial");
             assert.strictEqual(partial.succeeded, 3);
             assert.strictEqual(partial.failed, 1);

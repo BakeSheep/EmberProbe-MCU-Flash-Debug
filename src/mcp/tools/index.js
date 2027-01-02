@@ -43,6 +43,7 @@ const TOOLS = [
 // Tools with native start/count/nextStart pagination (variables_list, peripherals_list, svd_list, debug_inspect)
 // keep a single pagination mechanism to avoid cursor ambiguity.
 const paged = new Set([
+    "elf_analyze",
     "variables_read",
     "rtos_snapshot",
     "cubemx_query",

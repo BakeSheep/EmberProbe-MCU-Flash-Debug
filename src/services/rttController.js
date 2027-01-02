@@ -231,7 +231,12 @@ class RttController {
             yieldedFor: this._yieldOperation,
             retry: this._retry,
             block: this._block
-                ? { source: this._block.source, address: this._block.address, size: this._block.size }
+                ? {
+                      source: this._block.source,
+                      address: this._block.address,
+                      size: this._block.size,
+                      exact: this._block.exact === true
+                  }
                 : null,
             channels: this._publicChannels(),
             missingChannels: this.missingChannels,

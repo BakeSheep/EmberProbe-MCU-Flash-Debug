@@ -242,6 +242,15 @@ class AgentService {
         return this.workspaceFoldersProvider() || [];
     }
 
+    async refreshDiscovery() {
+        if (!this.registry || !this.bridge || !this.descriptor) return;
+        await this.registry.publish({
+            bridge: this.descriptor,
+            workspaceFolders: this.folders(),
+            hasCubeMx: !!this.hasCubeMxProvider()
+        });
+    }
+
     async publishMarker() {
         if (!this.registry || this.bridge) return;
         try {

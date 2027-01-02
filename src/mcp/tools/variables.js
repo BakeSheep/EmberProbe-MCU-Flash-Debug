@@ -53,7 +53,7 @@ const VARIABLE_TOOLS = [
         name: "variables_list",
         title: "Search symbols or layout",
         toolset: "core",
-        description: "Search ELF symbols by query/userOnly, or pass symbol to page its DWARF members.",
+        description: "Search ELF symbols or page DWARF members of symbol.",
         methods: ["variables.list", "variables.describe"],
         inputSchema: object({
             symbol: str("layout only", { minLength: 1, maxLength: 512 }),
@@ -87,7 +87,7 @@ const VARIABLE_TOOLS = [
         name: "variables_read",
         title: "Read or sample variables",
         toolset: "core",
-        description: "Read variables or sample with count>=2. Large scalar batches use rows.",
+        description: "Read or sample (count>=2). Large batches use rows.",
         methods: ["variables.read", "variables.sample"],
         hardware: true,
         cancellable: (args) => (args?.count ?? 1) >= 2,
@@ -154,7 +154,7 @@ const VARIABLE_TOOLS = [
         name: "watch_update",
         title: "Update watch list",
         toolset: "core",
-        description: "Add or remove variables in sidebar, chart, or both.",
+        description: "Edit sidebar and chart watches.",
         methods: ["watch.add", "watch.remove"],
         mutates: true,
         inputSchema: object(
@@ -339,7 +339,7 @@ const VARIABLE_TOOLS = [
         name: "chart_export_csv",
         title: "Export chart CSV",
         toolset: "core",
-        description: "Export chart archive as UTC CSV to workspace-relative outputPath, or inline if ≤32 KiB.",
+        description: "Export UTC CSV to workspace outputPath or inline (≤32 KiB).",
         methods: ["variables.exportCsv"],
         mutates: true,
         inputSchema: object({
@@ -379,10 +379,13 @@ const VARIABLE_TOOLS = [
         name: "chart_history_clear",
         title: "Clear chart history",
         toolset: "core",
-        description: "Clear archived history for panelId, or focused/background history if omitted.",
+        description: "Clear panelId history, or set background=true with no panel open.",
         methods: ["chart.history.clear"],
         destructive: true,
-        inputSchema: object({ panelId }),
+        inputSchema: {
+            ...object({ panelId, background: { type: "boolean", const: true } }),
+            oneOf: [{ required: ["panelId"] }, { required: ["background"] }]
+        },
         resolveMethod: () => "chart.history.clear",
         request: (args) => ({ method: "chart.history.clear", params: args })
     }

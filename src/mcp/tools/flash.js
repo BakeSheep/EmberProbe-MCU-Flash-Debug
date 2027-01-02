@@ -6,7 +6,7 @@ const FLASH_TOOLS = [
         name: "elf_analyze",
         title: "Analyze ELF memory",
         toolset: "core",
-        description: "Report Flash/RAM allocated and span usage by region, sections and top symbols.",
+        description: "Flash/RAM usage by region, section and top symbols.",
         methods: ["elf.analyze"],
         inputSchema: object({ top: int("", 1, 100), mapFile: str(), linkerScript: str() }),
         resolveMethod: () => "elf.analyze",

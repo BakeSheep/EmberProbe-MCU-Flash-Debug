@@ -374,8 +374,13 @@ function createWorkspaceServices(host, context, vscode, fullAccess, agentAuthori
         getBackendRouter: () => host._backendRouter,
         getBackendRegistry: () => host._backendRegistry,
         getMaxFrequencyHz: () => host._sampling?._samplingLimits?.().maxFrequencyHz,
-        beforeChange: (values) => host._assertConnectionEditable(values),
+        beforeChange: (values) => {
+            if (values.reset && require("./services/preFlashBuild").isBuildRunning(host))
+                throw Object.assign(new Error("A build is already running"), { code: "PROBE_CONFIGURATION_BUSY" });
+            host._assertConnectionEditable(values);
+        },
         onChanged: async (changes) => {
+            if (changes?.reset || Object.hasOwn(changes || {}, "iocPath")) await host._agentService?.refreshDiscovery();
             const connectionKeys = new Set([
                 "debugger",
                 "mcu",
@@ -423,7 +428,10 @@ function createWorkspaceServices(host, context, vscode, fullAccess, agentAuthori
     const cubemxConfiguration = new CubeMxConfiguration({
         vscode,
         context,
-        changed: () => host.updateView(),
+        changed: () => {
+            host._agentService?.refreshDiscovery().catch(console.error);
+            return host.updateView();
+        },
         t: (key) => host._t(key)
     });
     const cubemxService = new CubeMxService({

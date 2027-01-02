@@ -1,4 +1,5 @@
 "use strict";
+const { requireAgentAccess } = require("./services/agentAuthorizationPolicy");
 
 const crypto = require("crypto");
 const { ConfirmationStore } = require("./confirmationStore");
@@ -302,13 +303,14 @@ class FlashAuthorization {
         this._prune();
         const id = String(confirmationId || "").trim();
         const remember = !!options.remember;
+        if (id) requireAgentAccess(this.policy);
         if (remember && !this.canRemember(plan))
             throw invalid("This Flash operation or probe supports one-time permission only");
         if (!id) {
             if (remember) throw invalid("--remember requires a valid confirmation ID");
             const canonical = flashIdentity(plan);
             const { backendId: _owner, ...identity } = canonical;
-            const verdict = this.policy.evaluate({
+            const verdict = requireAgentAccess(this.policy, {
                 requiresConnection: true,
                 verifiedConnection: this._connectionVerified(plan),
                 hasRememberedGrant: this.isTrusted(plan)

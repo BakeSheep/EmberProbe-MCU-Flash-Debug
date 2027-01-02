@@ -232,19 +232,19 @@ function dirHasCubeMx(dir) {
     return false;
 }
 
-function workspaceHasCubeMx(folders = [], locatedList = []) {
-    if (locatedList.some((item) => item?.hasCubeMx === true)) return true;
-    for (const folder of folders) {
-        if (dirHasCubeMx(folder)) return true;
-    }
-    return false;
-}
-
-function createToolsetState(rawSpec, server, workspace) {
+function createToolsetState(rawSpec, server, workspace, locate) {
     const config = parseToolsets(rawSpec);
     let active = new Set(config.set);
     let lastTarget = null;
     let lastLocated = null;
+    const scans = new Map();
+    const bindings = new Map();
+
+    function enabled(target, located, scan) {
+        if (located?.hasCubeMx || bindings.get(target)) return true;
+        if (scan && !scans.has(target)) scans.set(target, dirHasCubeMx(target));
+        return scans.get(target) === true;
+    }
 
     function sync(nextSet, notify) {
         const prevKey = [...active].sort().join(",");
@@ -256,15 +256,18 @@ function createToolsetState(rawSpec, server, workspace) {
         }
     }
 
-    async function resolve(extraFolders = [], locatedList = []) {
+    async function resolve() {
         if (config.explicit) return config.set;
+        const folders = lastTarget ? [lastTarget] : await workspace();
+        let located;
+        try {
+            located = lastLocated ? refreshWorkspace(lastLocated) : locate(folders);
+        } catch {
+            // Listing tools also works before an IDE window is available.
+        }
         const set = new Set(DEFAULT_TOOLSETS);
-        const folders = extraFolders.length ? extraFolders : lastTarget ? [lastTarget] : await workspace();
-        const allLocated = locatedList.length ? locatedList : lastLocated ? [lastLocated] : [];
-        const allFolders = [
-            ...new Set([...folders, ...allLocated.map((item) => item?.primaryWorkspace).filter(Boolean)])
-        ];
-        if (workspaceHasCubeMx(allFolders, allLocated)) set.add("cubemx");
+        const roots = located ? [located.primaryWorkspace] : folders;
+        if (roots.some((root) => enabled(root, located, true))) set.add("cubemx");
         return set;
     }
 
@@ -273,7 +276,7 @@ function createToolsetState(rawSpec, server, workspace) {
         lastLocated = located;
         if (config.explicit) return;
         const next = new Set(DEFAULT_TOOLSETS);
-        if (workspaceHasCubeMx(target ? [target] : [], located ? [located] : [])) next.add("cubemx");
+        if (enabled(target, located, false)) next.add("cubemx");
         sync(next, notify);
     }
 
@@ -294,7 +297,7 @@ function createToolsetState(rawSpec, server, workspace) {
         const err = assertExplicit(tool);
         if (err) throw err;
         if (tool.toolset === "cubemx" && !config.explicit) {
-            if (!workspaceHasCubeMx(target ? [target] : [], located ? [located] : [])) {
+            if (!enabled(target, located, true)) {
                 throw Object.assign(
                     new Error(
                         `Tool "${tool.name}" requires an STM32CubeMX (.ioc/.ioc2) workspace or EMBERPROBE_MCP_TOOLSETS=all`
@@ -313,11 +316,17 @@ function createToolsetState(rawSpec, server, workspace) {
         observe,
         assertExplicit,
         assertAllowed,
-        enableCubeMx: () => {
-            if (!config.explicit) sync(new Set([...active, "cubemx"]), true);
+        configured(target, located, iocPath) {
+            if (config.explicit) return;
+            if (!located) bindings.set(target, Boolean(iocPath));
+            scans.delete(target);
+            if (!iocPath) scans.set(target, dirHasCubeMx(target));
+            observe(target, located ? { ...located, hasCubeMx: Boolean(iocPath) } : null);
         },
         resetRoots: () => {
             if (!config.explicit) {
+                scans.clear();
+                bindings.clear();
                 lastTarget = null;
                 lastLocated = null;
                 void resolve()
@@ -523,7 +532,17 @@ function createServer(options = {}) {
         return [options.cwd || process.cwd()];
     }
 
-    const toolsets = createToolsetState(options.toolsets ?? env.EMBERPROBE_MCP_TOOLSETS, server, workspace);
+    const routingOptions = () => ({
+        ...channel(),
+        env: { ...process.env, ...env },
+        explicit: !!env.EMBERPROBE_WORKSPACE
+    });
+    const toolsets = createToolsetState(
+        options.toolsets ?? env.EMBERPROBE_MCP_TOOLSETS,
+        server,
+        workspace,
+        (folders) => (options.call ? null : resolveWorkspace(folders, routingOptions()))
+    );
 
     server.setNotificationHandler(RootsListChangedNotificationSchema, () => {
         roots = null;
@@ -581,7 +600,7 @@ function createServer(options = {}) {
             const { workspaceId, ...args } = input;
             activeMethod = tools.resolveMethod(tool, args);
             const via = channel();
-            const opts = { ...via, env: { ...process.env, ...env }, explicit: !!env.EMBERPROBE_WORKSPACE };
+            const opts = routingOptions();
             if (tool.name === "workspace_list") {
                 return listWindows(opts, bindWindow);
             }
@@ -624,7 +643,10 @@ function createServer(options = {}) {
             track(request.method, "execute");
             const value = await call(request.method, request.params || {}, request.timeoutMs);
             assertBatchResult(value);
-            if (tool.name === "workspace_config" && args.iocPath) toolsets.enableCubeMx();
+            if (tool.name === "workspace_config") {
+                const iocPath = value?.config?.iocPath ?? args.iocPath ?? args.settings?.iocPath;
+                if (iocPath !== undefined) toolsets.configured(target, located, iocPath);
+            }
             const output = project(tool.name, tool.result ? tool.result(value, args, { workspace: target }) : value);
             return results.success(
                 tool.inputSchema.properties.resultCursor ? pages.first(scope, output, request.method) : output
@@ -700,4 +722,4 @@ if (require.main === module)
         process.exit(1);
     });
 
-module.exports = { createServer, INSTRUCTIONS, main, parseToolsets, workspaceHasCubeMx };
+module.exports = { createServer, INSTRUCTIONS, main, parseToolsets };
