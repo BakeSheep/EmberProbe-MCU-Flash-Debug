@@ -8,9 +8,32 @@
 
 ### 怎么用
 
-- **下载**：在侧栏点击下载，或在资源管理器中右键 ELF。展开烧录按钮下方的 **其他** 可开启 **烧录前编译**（默认关闭，对应设置 `emberprobe.flash.buildBeforeFlash`）：开启后先保存 ELF 所属工作区内的修改文件，再执行 CMake 编译。单根工作区优先使用 CMake Tools 的 `cmake.build`。多根工作区或未安装 CMake Tools 时，在对应根目录内查找 `CMakeCache.txt` 并执行 `cmake --build`。如果多个根目录都包含该 ELF，选择路径最长的目录。编译成功后才停止采样并烧录。工作区未受信任、保存或编译失败，或编译期间切换了 ELF、目标、探针或后端时，本次下载会取消，正在运行的采样和 RTT 不受影响。请核对当前选择后重新下载。
+- **下载**：在侧栏点击下载，或在资源管理器中右键 ELF。展开下载按钮下方的 **其他** 可开启 **烧录前编译**（默认关闭，对应设置 `emberprobe.flash.buildBeforeFlash`）：开启后先保存 ELF 所属工作区内的修改文件，再执行编译（默认使用 CMake，单根工作区优先调用 CMake Tools 的 `cmake.build`，多根工作区或未安装 CMake Tools 时在对应根目录内查找 `CMakeCache.txt` 并执行 `cmake --build`；若配置了 `emberprobe.flash.make` 则改用 GNU Make）。如果多个根目录都包含该 ELF，选择路径最长的目录。编译成功后才停止采样并烧录。工作区未受信任、保存或编译失败，或编译期间切换了 ELF、目标、探针或后端时，本次下载会取消，正在运行的采样和 RTT 不受影响。请核对当前选择后重新下载。
 - **调试**：启动 `launch` 配置时自动下载固件，再停在入口处。
 - **Agent**：通过 MCP 的 `flash_program` 工具烧录，需要在对话中确认，见 [Agent 权限](agent.md#agent-权限)。
+
+### Makefile 工程的烧录前编译
+
+在 VS Code 中，先确认工程可信，扩展宿主的 `PATH` 中有 GNU Make（`make`）和交叉编译器。以 `firmware/Makefile` 为例，先在 `firmware` 中运行一次 `make all`，在侧栏选中生成的 `firmware/build/app.elf`。在该工作区文件夹的 `.vscode/settings.json` 中添加以下设置，再开启 **烧录前编译** 并点击 **下载**。
+
+```json
+{
+    "emberprobe.flash.make": {
+        "cwd": "firmware",
+        "target": "all",
+        "elf": "build/app.elf"
+    }
+}
+```
+
+- `cwd` 相对于所选 ELF 所在的工作区文件夹，根目录填 `.`。该目录须有 `GNUmakefile`、`makefile` 或 `Makefile`。
+- `target` 只填写一个编译目标，省略或留空使用默认目标。Makefile 可以执行命令，请确认该目标只构建需要的固件，不会自行烧录或清理。
+- `elf` 相对于 `cwd`，必须位于该目录内且与侧栏所选文件一致。请确保目标依赖这个 ELF。增量编译可能不改写已有文件，插件无法判断一个成功返回的目标是否更新了它。
+- 可在 EmberProbe 终端查看输出，编译中关闭终端可取消。编译失败、取消或产物缺失、无效时停止下载。普通调试启动和 Agent 烧录不会触发此编译步骤。
+
+删除 `emberprobe.flash.make` 或设为 `null` 后，VS Code 继续优先使用 CMake Tools 的 `cmake.build`，否则查找 `CMakeCache.txt` 并执行 `cmake --build`。仅检测到 Makefile 不会切换构建方式。
+
+CLion 的烧录前编译只支持工程内单配置 Ninja 的 CMake 构建，按所选 ELF 确定目标。使用普通 Makefile 时，请先自行编译，选中生成的 ELF，并保持 **烧录前编译** 关闭。CLion 不读取上述 VS Code 设置。
 
 ### 下载行为
 

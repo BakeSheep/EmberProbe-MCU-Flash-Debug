@@ -20,9 +20,16 @@ const { createFixture } = require("./helpers/service-fixture");
             "probeRsChip",
             "probeRsNativePath",
             "probeRsTargetDescription",
-            "trustedExternalFlash"
+            "trustedExternalFlash",
+            "flash.buildBeforeFlash",
+            "flash.make"
         ])
             await rejectsCode(store.update({ [key]: "untrusted" }), "CONFIG_KEY_FORBIDDEN");
+        const { SETTING_SCHEMAS } = require("../src/workspaceSettings");
+        assert.strictEqual(
+            SETTING_SCHEMAS["flash.make"].properties.target.pattern,
+            "^([A-Za-z0-9_./+][A-Za-z0-9_./+-]*)?$"
+        );
         await scenario("Resolve the executable from User settings even when workspace settings also specify it", () => {
             const original = fixture.vscode.workspace.getConfiguration;
             const userPath = path.join(temp, "user-helper");

@@ -102,7 +102,7 @@ Agent 烧录与校验和侧栏共用扩展宿主的运行时选择。Skill 与 M
 ### 烧录、后端与调试协同不变量
 
 - **部署选择**：首次读取有效配置时记住首个方案 ID。`deployment.activeProfileId` 为空字符串表示显式关闭，`:pending` 表示已开启但尚未选定方案。后者与合法 ID 的语法互斥。侧栏按宿主返回的 `enabled` 呈现开关。待配置或 ID 失效时，下载预检和默认调试启动均中止，直到用户选定方案或关闭开关。侧栏合并相邻的物理加载段，在烧录提示卡片中报告首个与 Bootloader 分区重叠的连续地址区间，实际下载仍由部署计划和扇区检查把关。
-- **编译前静态预检**：`flashCommand.js` 在 `buildBeforeFlash` 的 CMake 构建之前先执行 `preflightForFlash`，配置错误或未信任加载器立即中止，避免无效编译。
+- **编译前静态预检**：`flashCommand.js` 在 `buildBeforeFlash` 的 CMake 或 Make 构建之前先执行 `preflightForFlash`，配置错误或未信任加载器立即中止，避免无效编译。
 - **RTT 与实时查看自动让出**：部署下载复用 `probeCoordinator.assertAvailable("download", ["rtt", "liveWatch"])`，自动暂停并恢复 RTT 和实时采样，不拒绝并发请求。
 - **分层确认与单次 Bootloader 开关**：`includeBootloader` 默认关闭，仅存在于内存并在下载成功后自动复位为关闭；勾选覆盖 Bootloader、存在构建漂移或首次执行时强制弹出模态确认，常规仅更新应用支持选择「本会话自动确认」（变更配置、加载器或后端时自动失效）。
 - **后端隔离与 SPI 能力声明**：`src/backends/contract.js` 与 `src/backends/router.js` 将多镜像能力拆分为 `flashDeployment`（门禁 `hasFlashDeploymentFacet`：`download` + `prepareDeploymentIdentity`）与 `externalFlash`（门禁 `hasExternalFlashFacet`：额外要求 `supportsExternalDeployment: true` + `checkExternalLoader`）。`openocd` 两项均为 `available`，`probe-rs` 仅片内 `flashDeployment` 可用（`externalFlash` 返回 `unsupported`），`near-dap`、`xrdap`、`external-gdb` 两项均为 `unsupported`。`src/services/`、`src/controllers/` 与 `src/webview/` 不出现后端 ID 字面量，仅消费 `BackendRouter` / `backendStatus.capabilities`；各芯片系列支持明细见 [OpenOCD 分系列表](debug-openocd.md#bootloader-与片外-stldr-支持)。

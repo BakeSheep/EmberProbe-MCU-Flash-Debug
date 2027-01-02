@@ -23,7 +23,7 @@ function settingSchema(definition) {
     if (schema.oneOf) schema.oneOf = schema.oneOf.map(settingSchema);
     if (schema.type === "string" && !schema.enum) {
         schema.maxLength = 4096;
-        schema.pattern = "^[^\\u0000-\\u001f\\u007f\\u202a-\\u202e\\u2066-\\u2069]*$";
+        if (!schema.pattern) schema.pattern = "^[^\\u0000-\\u001f\\u007f\\u202a-\\u202e\\u2066-\\u2069]*$";
     }
     if (schema.type === "object" && schema.additionalProperties === undefined) schema.additionalProperties = false;
     return schema;
@@ -61,7 +61,9 @@ const AGENT_FORBIDDEN_KEYS = new Set([
     "probeRsChip",
     "probeRsNativePath",
     "probeRsTargetDescription",
-    "trustedExternalFlash"
+    "trustedExternalFlash",
+    "flash.buildBeforeFlash",
+    "flash.make"
 ]);
 
 module.exports = { SETTINGS, SETTING_SCHEMAS, HOST_CONFIRMATION_KEYS, AGENT_FORBIDDEN_KEYS };

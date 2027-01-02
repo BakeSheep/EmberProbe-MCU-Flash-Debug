@@ -1,7 +1,8 @@
 "use strict";
 const fs = require("fs/promises");
 const path = require("path");
-const { spawn, execFile } = require("child_process");
+const { spawn } = require("child_process");
+const { killTree } = require("./processTree");
 const { failure } = require("./cubemxEnvironment");
 const { runCli, cubeEnvironment } = require("./cubemx2Cli");
 
@@ -138,27 +139,6 @@ async function startBackend(bundle, options = {}) {
         }
     };
     return session;
-}
-
-function killTree(pid, platform, options = {}) {
-    if (!pid) return Promise.resolve();
-    if (platform === "win32")
-        return /** @type {Promise<void>} */ (
-            new Promise((resolve) =>
-                (options.execFile || execFile)(
-                    "taskkill",
-                    ["/PID", String(pid), "/T", "/F"],
-                    { windowsHide: true },
-                    () => resolve()
-                )
-            )
-        );
-    try {
-        (options.kill || process.kill)(-pid, "SIGKILL");
-    } catch {
-        // Already gone.
-    }
-    return Promise.resolve();
 }
 
 // The backend keeps per-project scratch state in a working area named after the project's workingAreaId.

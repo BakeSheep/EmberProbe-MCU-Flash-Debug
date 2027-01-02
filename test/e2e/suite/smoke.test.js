@@ -224,7 +224,8 @@ async function run() {
     const settings = extension.packageJSON.contributes.configuration.flatMap((group) =>
         Object.entries(group.properties)
     );
-    assert.strictEqual(settings.length, 45);
+    assert.strictEqual(settings.length, 46);
+    assert.strictEqual(config.get("flash.make"), null);
     assert.deepStrictEqual(config.get("trustedExternalFlash"), []);
     assert.strictEqual(config.get("dapPowerDownOnExit"), false);
     assert.strictEqual(config.get("openocdFlashPreset"), "");

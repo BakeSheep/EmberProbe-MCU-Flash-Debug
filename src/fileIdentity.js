@@ -25,13 +25,17 @@ function leavesDirectory(relative, pathModule = path) {
     return relative === ".." || /^\.\.[\\/]/.test(relative) || pathModule.isAbsolute(relative);
 }
 
+function realpathSyncNative(file) {
+    return fs.realpathSync.native ? fs.realpathSync.native(file) : fs.realpathSync(file);
+}
+
 // Resolve an output file the caller asked for: a relative path that stays inside the workspace, also after
 // following symlinks in its existing ancestors. The file itself may not exist yet.
 function workspaceOutputPath(workspace, requested, option = "--output") {
     const outside = (message) => Object.assign(new Error(`${option} ${message}`), { code: "PATH_OUTSIDE_WORKSPACE" });
     const raw = String(requested || "").trim();
     if (!raw || path.isAbsolute(raw)) throw outside("must be a relative path inside the workspace");
-    const root = fs.realpathSync(path.resolve(workspace));
+    const root = realpathSyncNative(path.resolve(workspace));
     const output = path.resolve(root, raw);
     const relative = path.relative(root, output);
     if (!relative || leavesDirectory(relative)) throw outside("must be a relative path inside the workspace");
@@ -41,7 +45,7 @@ function workspaceOutputPath(workspace, requested, option = "--output") {
         if (parent === ancestor) break;
         ancestor = parent;
     }
-    if (leavesDirectory(path.relative(root, fs.realpathSync(ancestor))))
+    if (leavesDirectory(path.relative(root, realpathSyncNative(ancestor))))
         throw outside("resolves through a symlink outside the workspace");
     return output;
 }

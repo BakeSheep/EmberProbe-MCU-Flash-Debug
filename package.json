@@ -657,8 +657,40 @@
           "emberprobe.flash.buildBeforeFlash": {
             "type": "boolean",
             "default": false,
-            "description": "烧录前先运行 CMake 编译。优先调用 CMake Tools 的 cmake.build，否则查找 CMakeCache.txt 并执行 cmake --build。编译失败或工作区未受信任时取消烧录。 / Run a CMake build before flashing. Prefers CMake Tools cmake.build; otherwise locates CMakeCache.txt and runs cmake --build. Aborts flashing if the build fails or the workspace is untrusted.",
+            "description": "下载前保存文件并编译。默认使用 CMake，配置 emberprobe.flash.make 后使用 GNU Make。仅在受信任的工作区运行。 / Save and build before downloading in a trusted workspace. Uses CMake unless emberprobe.flash.make is configured.",
             "order": 1
+          },
+          "emberprobe.flash.make": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "default": null,
+            "scope": "resource",
+            "description": "烧录前编译使用 GNU Make。请在工程设置中指定目录和所选 ELF，仅使用可信的 Makefile。留空使用 CMake。 / Use GNU Make for build before flash. Set the directory and selected ELF in project settings. Only use trusted Makefiles. Leave null for CMake.",
+            "additionalProperties": false,
+            "required": [
+              "cwd",
+              "elf"
+            ],
+            "properties": {
+              "cwd": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Makefile 所在目录，相对于工作区文件夹。 / Makefile directory relative to the workspace folder."
+              },
+              "target": {
+                "type": "string",
+                "pattern": "^([A-Za-z0-9_./+][A-Za-z0-9_./+-]*)?$",
+                "description": "单个构建目标。留空使用默认目标。 / A single build target. Leave empty for the default goal."
+              },
+              "elf": {
+                "type": "string",
+                "minLength": 1,
+                "description": "所选 ELF 相对于上述目录的路径。 / Path to the selected ELF relative to the Makefile directory."
+              }
+            },
+            "order": 2
           },
           "emberprobe.trustedExternalFlash": {
             "type": "array",
@@ -697,7 +729,7 @@
                 }
               }
             },
-            "order": 2
+            "order": 3
           }
         }
       }

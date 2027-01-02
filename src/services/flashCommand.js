@@ -5,7 +5,7 @@ const { cleanWindowsPath } = require("../validation");
 const { CACHE_KEYS } = require("../cacheKeys");
 const { COMMAND_FAILURE_TITLES } = require("./noticeService");
 const { toUiError } = require("./errorEnvelope");
-const { isBuildBeforeFlashEnabled, isBuildRunning, runPreFlashBuild } = require("./preFlashBuild");
+const { isBuildBeforeFlashEnabled, isBuildRunning, makeBuildSettings, runPreFlashBuild } = require("./preFlashBuild");
 const { ACTIVE_PROFILE_KEY } = require("./deploymentController");
 
 function checkDownloadBusy(host, notify, warn) {
@@ -59,6 +59,7 @@ function buildSelection(host, vscode) {
         : state.get(CACHE_KEYS.nearDapSelection);
     return JSON.stringify([
         state.get(CACHE_KEYS.elfPath),
+        makeBuildSettings(vscode, cleanWindowsPath(state.get(CACHE_KEYS.elfPath) || "")),
         state.get(CACHE_KEYS.mcuCore),
         state.get(CACHE_KEYS.debugger),
         backendSelection,
@@ -100,7 +101,7 @@ async function runDownload(host, vscode, resource) {
     }
     if (checkDownloadBusy(host, notify, warn)) return false;
 
-    // Cheap static deployment preflight BEFORE pre-flash CMake build, so config errors or untrusted
+    // Cheap static deployment preflight BEFORE pre-flash build, so config errors or untrusted
     // external loaders fail fast instead of wasting a full compile cycle.
     let deploymentPreflight = null;
     if (host._deploymentController) {
