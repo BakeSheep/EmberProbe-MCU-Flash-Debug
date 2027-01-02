@@ -61,11 +61,12 @@ function createStubVscode(configMap = {}) {
     };
 }
 
-function createStubHost(overrides = {}) {
+function createStubHost(overrides = {}, nearDapSelection = null) {
     const store = new Map([
         [CACHE_KEYS.debugger, "cmsis-dap.cfg"],
         [CACHE_KEYS.mcuCore, "stm32h7x.cfg"]
     ]);
+    if (nearDapSelection) store.set(CACHE_KEYS.nearDapSelection, { ...nearDapSelection });
     return {
         _context: {
             workspaceState: {
@@ -174,26 +175,14 @@ function sendTcpDap(socket, req) {
         "near-dap",
         (host, modules) => createNearDapBackend(host, { ...modules, isSerialAvailable: () => true }),
         {
-            host: createStubHost(),
+            host: createStubHost({}, { port: "COM17", mode: "sle" }),
             modules: {
                 vscode: createStubVscode({
-                    backend: "near-dap",
-                    "nearDap.port": "COM17",
-                    "nearDap.mode": "sle"
+                    backend: "near-dap"
                 })
             },
             sampleEndpoints: [{ transportKind: "serial", path: "COM17", baudRate: 2000000, discoverySource: "serial" }],
             sampleConnection: { mode: "sle", port: "COM17", target: "stm32h7x.cfg" },
-            invalidSettings: [
-                { settings: { "nearDap.mode": "bluetooth" }, code: "INVALID_CONFIG_VALUE" },
-                { settings: { "nearDap.port": "\\\\.\\PhysicalDrive0" }, code: "INVALID_CONFIG_VALUE" },
-                { settings: { "nearDap.peer": "NOT_A_MAC" }, code: "NEARDAP_PEER_INVALID" },
-                { settings: { "nearDap.wifiHost": "not a valid host" }, code: "NEARDAP_WIFI_HOST_INVALID" },
-                { settings: { "nearDap.baudrate": 9600 }, code: "INVALID_CONFIG_VALUE" },
-                { settings: { "nearDap.sleInterval": 1 }, code: "INVALID_CONFIG_VALUE" },
-                { settings: { "nearDap.unlimitedFrequencyHz": 0 }, code: "INVALID_CONFIG_VALUE" },
-                { settings: { "nearDap.memoryAp": 300 }, code: "INVALID_CONFIG_VALUE" }
-            ],
             workerFactoryId: "near-dap",
             createMockWorkerSession: (_options, handlers) => ({
                 capabilities: { batchedFrames: true, drainOnStop: true, rtt: false, write: true },
@@ -217,9 +206,11 @@ function sendTcpDap(socket, req) {
     await scenario(
         "Near-DAP is workspace-selected, isolates OpenOCD/probe-rs, and reports blocked setup actions cleanly",
         async () => {
-            const cfg = { backend: "openocd", "nearDap.port": "", "nearDap.mode": "sle" };
+            const cfg = { backend: "openocd" };
             const vscode = createStubVscode(cfg);
             const host = createStubHost();
+            const setSelection = (selection) =>
+                host._context.workspaceState.update(CACHE_KEYS.nearDapSelection, selection);
             const registry = createDefaultBackendRegistry(host, {
                 vscode,
                 discoverProbes: async () => [],
@@ -237,8 +228,8 @@ function sendTcpDap(socket, req) {
                 getConfig: () => vscode.workspace.getConfiguration("emberprobe")
             });
 
-            // OpenOCD remains untouched when backend === "openocd" even if nearDap.port is set.
-            cfg["nearDap.port"] = "COM17";
+            // OpenOCD remains untouched when backend === "openocd" even if workspaceState has a Near-DAP selection.
+            await setSelection({ port: "COM17", mode: "sle" });
             assert.strictEqual(router.activeBackend().id, "openocd");
             assert.strictEqual(router.resolveSamplingBackend({}, []).backend.id, "openocd");
             assert.strictEqual(router.samplingLimits().maxFrequencyHz, 100000);
@@ -246,7 +237,7 @@ function sendTcpDap(socket, req) {
             // Switch to near-dap with empty port -> capabilities blocked in config area with quickConfig action,
             // while targetScan remains available so the user can scan boards.
             cfg.backend = "near-dap";
-            cfg["nearDap.port"] = "";
+            await setSelection({ port: "", mode: "sle" });
             const blocked = router.status();
             assertFields(blocked, { backend: "near-dap", hideDebuggerRow: true });
             assert.strictEqual(blocked.capabilities.sampling.state, "blocked");
@@ -266,8 +257,7 @@ function sendTcpDap(socket, req) {
 
             // Configure COM17 -> Near-DAP activates 100 kHz limits, bridged debug/flash/rtt, and XR-DAP never hijacks it.
             // Connection setup lives in Connected Probes cards rather than a duplicate configFields row.
-            cfg["nearDap.port"] = "COM17";
-            cfg["nearDap.baudrate"] = 2000000;
+            await setSelection({ port: "COM17", mode: "sle" });
             const ready = router.status();
             assert.strictEqual(ready.configFields.length, 1);
             assert.strictEqual(ready.configFields[0].id, "mcu");
@@ -298,7 +288,7 @@ function sendTcpDap(socket, req) {
     await scenario(
         "LiveWatchController batches Near-DAP frames, augments generic telemetry, and updates speed control UI",
         async () => {
-            const cfg = { backend: "near-dap", "nearDap.port": "COM17", "nearDap.mode": "sle" };
+            const cfg = { backend: "near-dap" };
             const vscode = createStubVscode(cfg);
             const archiveRows = [];
             const historyBatches = [];
@@ -341,51 +331,54 @@ function sendTcpDap(socket, req) {
                 stop: async () => true
             };
 
-            const host = createStubHost({
-                _probeCoordinator: new ProbeCoordinator(),
-                _samplingCoordinator: new SamplingCoordinator(),
-                _debugBridge: { hasSession: false, hasAnySession: false, setIntent() {}, status: () => ({}) },
-                _agentOps: { readRunning: false },
-                debugLaunch: { managedServer: null, liveSession: () => null },
-                _livePanels: new Map([
-                    [
-                        1,
-                        {
-                            ready: true,
-                            watchKey: CACHE_KEYS.watchList,
-                            latestSamples: new Map(),
-                            historySignature: "sig",
-                            post() {}
-                        }
-                    ]
-                ]),
-                _chartHistory: { options: { maxBytes: 512 * 1024 * 1024 }, request: async () => ({}) },
-                _historyFeed: {
-                    resetWarnings() {},
-                    configure() {},
-                    queueAppend: (_e, batch) => historyBatches.push(batch),
-                    flushPending: async () => {}
+            const host = createStubHost(
+                {
+                    _probeCoordinator: new ProbeCoordinator(),
+                    _samplingCoordinator: new SamplingCoordinator(),
+                    _debugBridge: { hasSession: false, hasAnySession: false, setIntent() {}, status: () => ({}) },
+                    _agentOps: { readRunning: false },
+                    debugLaunch: { managedServer: null, liveSession: () => null },
+                    _livePanels: new Map([
+                        [
+                            1,
+                            {
+                                ready: true,
+                                watchKey: CACHE_KEYS.watchList,
+                                latestSamples: new Map(),
+                                historySignature: "sig",
+                                post() {}
+                            }
+                        ]
+                    ]),
+                    _chartHistory: { options: { maxBytes: 512 * 1024 * 1024 }, request: async () => ({}) },
+                    _historyFeed: {
+                        resetWarnings() {},
+                        configure() {},
+                        queueAppend: (_e, batch) => historyBatches.push(batch),
+                        flushPending: async () => {}
+                    },
+                    _samplingArchive: {
+                        append() {},
+                        appendFrames: (rows) => archiveRows.push(...rows)
+                    },
+                    _samplingArchiveBudget: () => null,
+                    _debugSamplingScope: () => "scope",
+                    _liveWatchService: {
+                        decodeConsumerSamples: (samples, t) => ({
+                            scalarSamples: samples.map((s) => ({ name: s.name, value: s.bytes.readUInt32LE(0), t })),
+                            compositeSamples: []
+                        }),
+                        decodeHistorySamples: (_raw, _t, _items, scalars) => scalars
+                    },
+                    _scalarWatchList: () => [{ name: "x", address: 0x20000000, size: 4, type: "uint32_t" }],
+                    _runtimeExpansions: () => ({}),
+                    readElfSymbols: () => ({ elf: { sha256: "abc" }, symbols: [], memory: { sections: [] } }),
+                    _postConsumerStatuses() {},
+                    _postProbeOperationStatus() {},
+                    _postLive() {}
                 },
-                _samplingArchive: {
-                    append() {},
-                    appendFrames: (rows) => archiveRows.push(...rows)
-                },
-                _samplingArchiveBudget: () => null,
-                _debugSamplingScope: () => "scope",
-                _liveWatchService: {
-                    decodeConsumerSamples: (samples, t) => ({
-                        scalarSamples: samples.map((s) => ({ name: s.name, value: s.bytes.readUInt32LE(0), t })),
-                        compositeSamples: []
-                    }),
-                    decodeHistorySamples: (_raw, _t, _items, scalars) => scalars
-                },
-                _scalarWatchList: () => [{ name: "x", address: 0x20000000, size: 4, type: "uint32_t" }],
-                _runtimeExpansions: () => ({}),
-                readElfSymbols: () => ({ elf: { sha256: "abc" }, symbols: [], memory: { sections: [] } }),
-                _postConsumerStatuses() {},
-                _postProbeOperationStatus() {},
-                _postLive() {}
-            });
+                { port: "COM17", mode: "sle" }
+            );
 
             const nearDap = createNearDapBackend(host, { vscode, isSerialAvailable: () => true });
             nearDap.facets.sampling.createSession = (_opts, handlers) => {
@@ -427,10 +420,6 @@ function sendTcpDap(socket, req) {
         async () => {
             const cfg = {
                 backend: "near-dap",
-                "nearDap.port": "COM17",
-                "nearDap.mode": "sle",
-                "nearDap.sleInterval": 32,
-                "nearDap.baudrate": 2000000,
                 adapterSpeedKhz: 0
             };
             const vscode = createStubVscode(cfg);
@@ -466,6 +455,7 @@ function sendTcpDap(socket, req) {
                 }
             });
             await host._context.workspaceState.update(CACHE_KEYS.elfPath, "build/app.elf");
+            await host._context.workspaceState.update(CACHE_KEYS.nearDapSelection, { port: "COM17", mode: "sle" });
 
             const nearDap = createNearDapBackend(host, {
                 vscode,
@@ -539,7 +529,7 @@ function sendTcpDap(socket, req) {
             assert.strictEqual(recordedFirmware?.sha256, "deadbeef");
 
             // 2. Wired mode with explicit adapterSpeedKhz override
-            cfg["nearDap.mode"] = "wired";
+            await host._context.workspaceState.update(CACHE_KEYS.nearDapSelection, { port: "COM17", mode: "wired" });
             cfg.adapterSpeedKhz = 2000;
             assert.strictEqual(await runDownload(host, vscode), true);
             assertFields(transportOptsSeen[1], { wireless: false, profile: "default" });
@@ -550,8 +540,10 @@ function sendTcpDap(socket, req) {
             assert.strictEqual(bridgeStopCount, 2);
 
             // 3. Wi-Fi mode connects directly without opening serial transport or local bridge
-            cfg["nearDap.mode"] = "wifi";
-            cfg["nearDap.wifiHost"] = "192.168.1.50:4441";
+            await host._context.workspaceState.update(CACHE_KEYS.nearDapSelection, {
+                mode: "wifi",
+                wifiHost: "192.168.1.50:4441"
+            });
             cfg.adapterSpeedKhz = 0;
             assert.strictEqual(await runDownload(host, vscode), true);
             assert.strictEqual(openCount, 2, "Wi-Fi flash must not open serial transport");
@@ -568,7 +560,7 @@ function sendTcpDap(socket, req) {
     await scenario(
         "Sidebar download pauses active Near-DAP sampling, preserves intent to restart on success, and clears intent on failure",
         async () => {
-            const cfg = { backend: "near-dap", "nearDap.port": "COM17", "nearDap.mode": "sle" };
+            const cfg = { backend: "near-dap" };
             const vscode = createStubVscode(cfg);
             const coordinator = new ProbeCoordinator();
             const order = [];
@@ -619,6 +611,7 @@ function sendTcpDap(socket, req) {
                 }
             });
             await host._context.workspaceState.update(CACHE_KEYS.elfPath, "build/app.elf");
+            await host._context.workspaceState.update(CACHE_KEYS.nearDapSelection, { port: "COM17", mode: "sle" });
             const nearDap = createNearDapBackend(host, {
                 vscode,
                 isSerialAvailable: () => true,
@@ -675,14 +668,10 @@ function sendTcpDap(socket, req) {
                 const elfSha256 = crypto.createHash("sha256").update(elfBytes).digest("hex");
 
                 const cfg = {
-                    backend: "near-dap",
-                    "nearDap.port": "COM17",
-                    "nearDap.mode": "sle",
-                    "nearDap.peer": "E2826BF1714E",
-                    "nearDap.sleInterval": 32
+                    backend: "near-dap"
                 };
                 const vscode = createStubVscode(cfg);
-                const host = createStubHost();
+                const host = createStubHost({}, { port: "COM17", mode: "sle", peer: "E2826BF1714E" });
                 let transportClosed = 0;
                 let observedPeerMac = "E2826BF1714E";
                 const nearDap = createNearDapBackend(host, {
@@ -789,7 +778,11 @@ function sendTcpDap(socket, req) {
 
                 // 4. Changing Near-DAP port after confirmation rejects execution
                 const staleAuth = await service.authorize({ elf, elfSha256 });
-                cfg["nearDap.port"] = "COM18";
+                await host._context.workspaceState.update(CACHE_KEYS.nearDapSelection, {
+                    port: "COM18",
+                    mode: "sle",
+                    peer: "E2826BF1714E"
+                });
                 await rejectsCode(
                     service.execute({ elf, elfSha256, confirmationId: staleAuth.confirmationId }),
                     "FLASH_CONFIRMATION_INVALID"
@@ -803,7 +796,7 @@ function sendTcpDap(socket, req) {
     await scenario(
         "Near-DAP ChipInfo read + control match deterministic connection identity and Fault reads directly over SWD",
         async () => {
-            const cfg = { backend: "near-dap", "nearDap.port": "COM17", "nearDap.mode": "sle" };
+            const cfg = { backend: "near-dap" };
             const vscode = createStubVscode(cfg);
             const calls = [];
             class FakeDirectSession {
@@ -830,11 +823,14 @@ function sendTcpDap(socket, req) {
                     return true;
                 }
             }
-            const host = createStubHost({
-                _faultService: {
-                    read: async (_opts, _fn, reader) => ({ fault: await reader() })
-                }
-            });
+            const host = createStubHost(
+                {
+                    _faultService: {
+                        read: async (_opts, _fn, reader) => ({ fault: await reader() })
+                    }
+                },
+                { port: "COM17", mode: "sle" }
+            );
             const nearDap = createNearDapBackend(host, {
                 vscode,
                 isSerialAvailable: () => true,
@@ -865,7 +861,7 @@ function sendTcpDap(socket, req) {
             assert.strictEqual(ctrlResult.mcu, "STM32H750");
 
             // Changing serial port invalidates cached chip info identity for control
-            cfg["nearDap.port"] = "COM18";
+            await host._context.workspaceState.update(CACHE_KEYS.nearDapSelection, { port: "COM18", mode: "sle" });
             await rejectsCode(chipService.control("continue", true), "CHIP_INFO_STALE");
 
             // Fault facet reads directly over SWD
@@ -880,9 +876,9 @@ function sendTcpDap(socket, req) {
     await scenario(
         "Near-DAP bridged Debug and RTT keep serialPort separate from Tcl port, pass allowHighRtt, and stop incompatible Near-DAP sampling for RTT",
         async () => {
-            const cfg = { backend: "near-dap", "nearDap.port": "COM17", "nearDap.mode": "sle" };
+            const cfg = { backend: "near-dap" };
             const vscode = createStubVscode(cfg);
-            const host = createStubHost();
+            const host = createStubHost({}, { port: "COM17", mode: "sle" });
             host._resolveOpenOcdPath = async () => "/usr/bin/openocd";
             host._resolveTclPort = async () => 6677;
 
@@ -1447,8 +1443,7 @@ function sendTcpDap(socket, req) {
             result = await scan();
             assert.equal(result.length, 1);
             assert.equal(result[0].id, "neardap:setup");
-            cfg["nearDap.mode"] = "sle";
-            cfg["nearDap.port"] = "auto";
+            await state.update("mcu.nearDapSelection", { mode: "sle", port: "auto" });
             serial = [{ ...b, pinnedMac: "", peerMac: "000000000000" }];
             wifi = [];
             result = await scan();
@@ -1467,8 +1462,9 @@ function sendTcpDap(socket, req) {
             assert.match(result[0].tooltip, /-49/);
             assert.match(result[0].detail, /chooseBoard/);
             await rejectsCode(discovery.prepareConnection(), "NEARDAP_AMBIGUOUS_PORT");
-            cfg["nearDap.port"] = "COM1";
+            cfg.backend = "openocd";
             await rejectsCode(discovery.selectProbe(result[0]), "PROBE_CONFIGURATION_CHANGED");
+            delete cfg.backend;
             wifi = [{ mac: "A4C138001122", endpoint: other }];
             assert.equal((await scan()).length, 3);
             assert.equal((await discovery.discoverEndpoints()).length, 3);
@@ -1479,13 +1475,13 @@ function sendTcpDap(socket, req) {
         "Wi-Fi replaces the USB card of the same MAC without nesting, duplicating, or synthesizing ghost cards",
         async () => {
             const cfg = {
-                backend: "near-dap",
-                "nearDap.mode": "wifi",
-                "nearDap.wifiHost": "192.168.1.50:4441",
-                "nearDap.port": "COM17"
+                backend: "near-dap"
             };
-            const host = createStubHost({ _t: (key, params) => params?.mac || key });
-            const endpoint = cfg["nearDap.wifiHost"];
+            const endpoint = "192.168.1.50:4441";
+            const host = createStubHost(
+                { _t: (key, params) => params?.mac || key },
+                { mode: "wifi", wifiHost: endpoint, port: "COM17" }
+            );
             const options = {
                 vscode: createStubVscode(cfg),
                 isSerialAvailable: () => true,
@@ -1546,10 +1542,18 @@ function sendTcpDap(socket, req) {
 
             // Switching to SLE or another backend never synthesizes an undiscovered saved wifiHost.
             host._sampling = null;
-            cfg["nearDap.mode"] = "sle";
+            await host._context.workspaceState.update(CACHE_KEYS.nearDapSelection, {
+                mode: "sle",
+                wifiHost: endpoint,
+                port: "COM17"
+            });
             const idle = createNearDapBackend(host, options).facets.discovery;
             assert.strictEqual(wifi(await list(idle)), undefined);
-            cfg["nearDap.mode"] = "wifi";
+            await host._context.workspaceState.update(CACHE_KEYS.nearDapSelection, {
+                mode: "wifi",
+                wifiHost: endpoint,
+                port: "COM17"
+            });
             const inactiveCards = await idle.listPassiveProbes({ activeBackendId: "openocd" });
             assert.strictEqual(wifi(inactiveCards), undefined);
         }
@@ -1643,7 +1647,7 @@ function sendTcpDap(socket, req) {
     await scenario(
         "Near-DAP passive cards, card actions, scanTargets, selectProbe, and assertSessionCurrent cover full adapter lifecycle",
         async () => {
-            const cfg = { backend: "near-dap", "nearDap.port": "", "nearDap.mode": "sle" };
+            const cfg = { backend: "near-dap" };
             const vscode = createStubVscode(cfg);
             let refreshed = 0;
             const host = createStubHost({
@@ -1705,9 +1709,8 @@ function sendTcpDap(socket, req) {
             assertColumn(serialCard.cardActions, "id", ["configure"]);
             assert.ok(afterScan.cards.some((c) => c.id === "neardap:mac:A4C138001122" && c.icon === "wifi"));
 
-            // Card icon follows the board's true firmware boardMode (not a cached setting override).
-            cfg["nearDap.mode"] = "wired";
-            cfg["nearDap.port"] = "COM17";
+            // Card icon follows the board's true firmware boardMode (not a cached selection override).
+            await host._context.workspaceState.update(CACHE_KEYS.nearDapSelection, { mode: "wired", port: "COM17" });
             const stillSle = await nearDap.facets.discovery.listPassiveProbes({ activeBackendId: "near-dap" });
             assert.ok(stillSle.cards.some((c) => c.id === "neardap:mac:E2BB006329A6" && c.icon === "wireless"));
             serialBoardMode = "WIRED";
@@ -1716,17 +1719,12 @@ function sendTcpDap(socket, req) {
             assert.ok(wiredAfterScan.cards.some((c) => c.id === "neardap:mac:E2BB006329A6" && c.icon === "usb"));
             serialBoardMode = "SLE";
             await nearDap.facets.discovery.refreshDiscovery();
-            cfg["nearDap.mode"] = "sle";
 
             // 3. selectProbe stores selection in workspaceState (never writes settings.json), without serialModes cache
-            delete cfg["nearDap.mode"];
-            delete cfg["nearDap.port"];
-            delete cfg["nearDap.wifiHost"];
+            await host._context.workspaceState.update(CACHE_KEYS.nearDapSelection, undefined);
             delete cfg.backend;
             await nearDap.facets.discovery.selectProbe({ id: "neardap:mac:E2BB006329A6" });
             assert.strictEqual(cfg.backend, undefined);
-            assert.strictEqual(cfg["nearDap.port"], undefined);
-            assert.strictEqual(cfg["nearDap.mode"], undefined);
             assert.strictEqual(host._context.workspaceState.get("mcu.backend"), "near-dap");
             assert.deepStrictEqual(host._context.workspaceState.get("mcu.nearDapSelection"), {
                 mode: "sle",
@@ -1736,8 +1734,6 @@ function sendTcpDap(socket, req) {
 
             await nearDap.facets.discovery.selectProbe({ id: "neardap:mac:A4C138001122" });
             assert.strictEqual(cfg.backend, undefined);
-            assert.strictEqual(cfg["nearDap.wifiHost"], undefined);
-            assert.strictEqual(cfg["nearDap.mode"], undefined);
             assert.deepStrictEqual(host._context.workspaceState.get("mcu.nearDapSelection"), {
                 mode: "wifi",
                 serialMac: "E2BB006329A6",
@@ -1758,12 +1754,15 @@ function sendTcpDap(socket, req) {
             assert.deepStrictEqual(scanRes.readings, []);
             assert.strictEqual(await nearDap.facets.discovery.refreshDiscovery(), true);
 
-            // 5. assertSessionCurrent rejects missing or stale sessions, and explicit settings.json overrides workspaceState
+            // 5. assertSessionCurrent rejects missing or stale sessions when workspaceState selection changes
             throwsCode(() => nearDap.assertSessionCurrent(null), "PROBE_SESSION_MISSING");
             const wifiOpts = await nearDap.facets.sampling.prepareOptions({});
             assert.strictEqual(wifiOpts.wifiHost, "192.168.1.50");
             assert.doesNotThrow(() => nearDap.assertSessionCurrent({ options: wifiOpts }));
-            cfg["nearDap.wifiHost"] = "192.168.1.99:4441";
+            await host._context.workspaceState.update(CACHE_KEYS.nearDapSelection, {
+                mode: "wifi",
+                wifiHost: "192.168.1.99:4441"
+            });
             throwsCode(() => nearDap.assertSessionCurrent({ options: wifiOpts }), "PROBE_CONFIGURATION_CHANGED");
 
             // 6. listWorkspaceScripts & discoverProject
@@ -1778,12 +1777,7 @@ function sendTcpDap(socket, req) {
     await scenario(
         "Near-DAP debug sessions with mode='debug' stay current and preserve transport mode across wired, SLE, and Wi-Fi",
         async () => {
-            const cfg = {
-                backend: "near-dap",
-                "nearDap.port": "COM17",
-                "nearDap.mode": "wired",
-                "nearDap.wifiHost": "192.168.1.50:4441"
-            };
+            const cfg = { backend: "near-dap" };
             const vscode = createStubVscode(cfg);
             const host = createStubHost();
             const nearDap = createNearDapBackend(host, {
@@ -1792,7 +1786,11 @@ function sendTcpDap(socket, req) {
             });
 
             for (const mode of ["wired", "sle", "wifi"]) {
-                cfg["nearDap.mode"] = mode;
+                await host._context.workspaceState.update(CACHE_KEYS.nearDapSelection, {
+                    port: "COM17",
+                    mode,
+                    wifiHost: "192.168.1.50:4441"
+                });
                 const prepared = await nearDap.facets.debug.prepareConnection({});
                 assert.strictEqual(prepared.nearDapMode, mode);
                 // DebugLaunch sets mode: "debug" on ManagedOpenOcdSession / BridgedOpenOcdWrapper options.
@@ -1806,7 +1804,11 @@ function sendTcpDap(socket, req) {
                 assert.strictEqual(id.settingsFingerprint.mode, mode, `identity must keep ${mode}, not "debug"`);
 
                 // Switching configured transport mode invalidates the debug session.
-                cfg["nearDap.mode"] = mode === "wired" ? "sle" : "wired";
+                await host._context.workspaceState.update(CACHE_KEYS.nearDapSelection, {
+                    port: "COM17",
+                    mode: mode === "wired" ? "sle" : "wired",
+                    wifiHost: "192.168.1.50:4441"
+                });
                 throwsCode(() => nearDap.assertSessionCurrent(debugSession), "PROBE_CONFIGURATION_CHANGED");
                 assert.strictEqual(nearDap.facets.sampling.canKeepSession({ session: debugSession }), false);
             }
@@ -1968,11 +1970,14 @@ function sendTcpDap(socket, req) {
             const { waitFor } = require("./helpers/wait");
             const clock = new FakeClock();
             let refreshed = 0;
-            const host = createStubHost({
-                _t: (k, p) => (p?.mac ? `${k}:${p.mac}` : k),
-                _connectedProbes: { refresh: async () => refreshed++ }
-            });
-            const cfg = { backend: "near-dap", "nearDap.port": "/dev/ttyUSB0", "nearDap.mode": "wired" };
+            const host = createStubHost(
+                {
+                    _t: (k, p) => (p?.mac ? `${k}:${p.mac}` : k),
+                    _connectedProbes: { refresh: async () => refreshed++ }
+                },
+                { port: "/dev/ttyUSB0", mode: "wired" }
+            );
+            const cfg = { backend: "near-dap" };
             let probeCalls = 0;
             let nextMode = "IDLE";
             const discovery = createNearDapBackend(host, {
@@ -2157,20 +2162,20 @@ function sendTcpDap(socket, req) {
         "Direct runner reuses parked AT handle across chipInfo, controlAndRead and fault reads with one IO retry",
         async () => {
             const cfg = {
-                backend: "near-dap",
-                "nearDap.port": "/dev/ttyUSB1",
-                "nearDap.mode": "sle",
-                "nearDap.flashKeepAliveMs": 30000
+                backend: "near-dap"
             };
             const vscode = createStubVscode(cfg);
             const coordinator = new ProbeCoordinator();
-            const host = createStubHost({
-                _probeCoordinator: coordinator,
-                _backendRouter: { generation: 1 },
-                _faultService: {
-                    read: async (_opts, _fn, reader) => ({ fault: await reader() })
-                }
-            });
+            const host = createStubHost(
+                {
+                    _probeCoordinator: coordinator,
+                    _backendRouter: { generation: 1 },
+                    _faultService: {
+                        read: async (_opts, _fn, reader) => ({ fault: await reader() })
+                    }
+                },
+                { port: "/dev/ttyUSB1", mode: "sle" }
+            );
             const startArgs = [];
             const stopArgs = [];
             const seenOptions = [];
@@ -2325,6 +2330,50 @@ function sendTcpDap(socket, req) {
             const faultFallback = await readFaultInfo(memory, false, { probeLabel: "Near-DAP" });
             assert.strictEqual(faultFallback.values.cfsr, 0x00000400);
             assert.ok(singleCalls.length > beforeFaultSingle);
+        }
+    );
+
+    await scenario(
+        "Non-forced Near-DAP discovery awaits async idle keep-alive release before probing serial",
+        async () => {
+            const coordinator = new ProbeCoordinator();
+            const order = [];
+            let finishIdle;
+            const liveLease = coordinator.acquire("liveWatch");
+            coordinator.retainIdle("liveWatch", () => {
+                order.push("idle-release-start");
+                return new Promise((resolve) => {
+                    finishIdle = () => {
+                        order.push("idle-release-done");
+                        resolve();
+                    };
+                });
+            });
+            liveLease.release();
+
+            const host = {
+                _context: { workspaceState: { get: () => ({ mode: "sle", port: "COM17" }), update: async () => {} } },
+                _probeCoordinator: coordinator,
+                _backendRouter: { activeBackend: () => ({ id: "near-dap" }), generation: 1 }
+            };
+            const vscode = { workspace: { getConfiguration: () => ({ get: (_k, f) => f }) } };
+            const nearDap = createNearDapBackend(host, {
+                vscode,
+                isSerialAvailable: () => true,
+                discoverProbes: async () => {
+                    order.push("discover-probes");
+                    return [];
+                },
+                discoverWifiProbes: async () => []
+            });
+
+            const detectPromise = nearDap.facets.discovery.detectConnectedHardware({ timeoutMs: 200 });
+            await Promise.resolve();
+            assert.deepStrictEqual(order, ["idle-release-start"]);
+            finishIdle();
+            assert.strictEqual(await detectPromise, false);
+            assert.deepStrictEqual(order, ["idle-release-start", "idle-release-done", "discover-probes"]);
+            assert.strictEqual(coordinator.anyActive(), false);
         }
     );
 

@@ -493,7 +493,12 @@ class SamplingConfiguration {
         const models = ioc ? await cubeMxChipModels(ioc).catch(() => []) : [];
         const model = models.length === 1 && models[0].length <= 128 ? models[0] : "";
         if (!this.isCurrentChipChoice(settings)) return null;
-        const chips = model ? await this.host._nativeSamplingService.listChips(settings.cwd) : [];
+        const listTargets = this.host?._backendRouter?.activeBackend?.()?.facets?.discovery?.listTargets;
+        const chips = model
+            ? await (typeof listTargets === "function"
+                  ? listTargets({ cwd: settings.cwd })
+                  : this.host._nativeSamplingService.listChips(settings.cwd))
+            : [];
         const matches = matchingProbeRsChips(model, chips);
         const [match] = matches;
         // The saved canonical name must also resolve to one catalog entry.
@@ -573,7 +578,10 @@ class SamplingConfiguration {
         this.canEditChip(true);
         const config = frontendConfiguration(this.vscode);
         const settings = this.chipChoiceSettings(config);
-        const chips = await this.host._nativeSamplingService.listChips(settings.cwd);
+        const listTargets = this.host?._backendRouter?.activeBackend?.()?.facets?.discovery?.listTargets;
+        const chips = await (typeof listTargets === "function"
+            ? listTargets({ cwd: settings.cwd })
+            : this.host._nativeSamplingService.listChips(settings.cwd));
         this.canEditChip(true);
         const unique = new Map(chips.map((chip) => [chip.name, chip]));
         const options = [...unique.values()].map((chip) => ({

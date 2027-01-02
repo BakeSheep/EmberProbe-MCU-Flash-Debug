@@ -112,6 +112,12 @@ class ProbeCoordinator {
         return lease;
     }
 
+    tryAcquire(name) {
+        this._validate(name);
+        if (this.closed || this.anyActive()) return null;
+        return this.acquire(name);
+    }
+
     // Rejects as acquire(name) would once the `yielding` holders have released, without taking anything: a caller
     // checks this before it asks a holder to give up the probe for an operation that cannot start anyway.
     assertAvailable(name, yielding = []) {

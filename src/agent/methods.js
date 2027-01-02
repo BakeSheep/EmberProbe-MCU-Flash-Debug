@@ -10,6 +10,7 @@ const READ_ONLY_METHODS = new Set([
     "variables.describe",
     "chart.fft",
     "deployment.list",
+    "flash.plan",
     "probe.list",
     "elf.analyze",
     "svd.list",

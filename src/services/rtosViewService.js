@@ -12,7 +12,11 @@ class RtosViewService {
         this.pending = null;
     }
     unsupportedByBackend(session = this.bridge.activeSession) {
-        return session ? session.configuration?.__emberprobeNativeDebug === true : !!this.isBackendUnsupported();
+        if (!session) return !!this.isBackendUnsupported();
+        if (typeof session.configuration?.__emberprobeCapabilities?.rtos === "boolean") {
+            return session.configuration.__emberprobeCapabilities.rtos === false;
+        }
+        return session.configuration?.__emberprobeNativeDebug === true;
     }
     status() {
         const status = this.bridge.agentStatus();
@@ -35,7 +39,7 @@ class RtosViewService {
     }
     async refresh(includeStackUsage = true, task = undefined) {
         if (this.unsupportedByBackend())
-            throw Object.assign(new Error("RTOS task inspection is unavailable with probe-rs"), {
+            throw Object.assign(new Error("RTOS task inspection is unavailable with the active debug backend"), {
                 code: "BACKEND_UNSUPPORTED",
                 i18nKey: "backend.rtos"
             });
@@ -46,7 +50,7 @@ class RtosViewService {
             });
         const session = this.bridge.assertUniqueSession();
         if (this.unsupportedByBackend(session))
-            throw Object.assign(new Error("RTOS task inspection is unavailable with probe-rs"), {
+            throw Object.assign(new Error("RTOS task inspection is unavailable with the active debug backend"), {
                 code: "BACKEND_UNSUPPORTED",
                 i18nKey: "backend.rtos"
             });

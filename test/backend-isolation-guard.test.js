@@ -1700,6 +1700,11 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                 ['require("../xrdapControllerHelper");', "private xrdap helper require"],
                 ['require("../probeRsSession");', "private probe-rs session require"],
                 ['require("./xrdapTargetSession");', "private xrdap service require in core"],
+                ['require("./nativeSamplingService");', "private native sampling service require in core"],
+                ['require("./externalDebugService");', "private external debug service require in core"],
+                ["if (facet.usesOpenOcdFlow) {}", "forbidden usesOpenOcdFlow bypass flag"],
+                ["const f = { usesPassiveInventoryForAgent: true };", "forbidden usesPassiveInventoryForAgent flag"],
+                ["const d = { usesNativeDebugFlow: true };", "forbidden usesNativeDebugFlow flag"],
                 ["new ManagedOpenOcdSession(opts);", "direct ManagedOpenOcdSession construction"],
                 ["new this._OpenOcdDebugController(opts);", "member OpenOcdDebugController construction"],
                 ["new ProbeRsSamplingSession(opts);", "direct ProbeRsSamplingSession construction"],
@@ -1740,8 +1745,12 @@ function createMockBridgedBackend(host, vscode, tracker, policy = {}) {
                 assert.deepStrictEqual(messages, [], `Unexpected violation for ${label}: ${snippet}`);
             }
 
-            // Composition root may wire internal services, while core services may not.
-            assert.deepStrictEqual(verify('require("./xrdapTargetSession");', "src/composition.js"), []);
+            // Composition root may wire internal host services, but never xrdapTargetSession directly.
+            assert.ok(
+                verify('require("./xrdapTargetSession");', "src/composition.js").some((m) => m.messageId === "coupled")
+            );
+            assert.deepStrictEqual(verify('require("./services/nativeSamplingService");', "src/composition.js"), []);
+            assert.deepStrictEqual(verify('require("./services/externalDebugService");', "src/composition.js"), []);
 
             // Matching legacy exception suppresses once; unused exception fails with obsolete.
             assert.deepStrictEqual(

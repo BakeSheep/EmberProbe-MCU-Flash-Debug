@@ -2,11 +2,11 @@
 
 const { EventEmitter } = require("events");
 const assert = require("assert");
-const { assertFields, throwsCode } = require("./helpers/assertions");
+const { assertFields } = require("./helpers/assertions");
 const { FakeClock } = require("./helpers/fake-clock");
 const { scenario } = require("./helpers/scenario");
 const { ProbeCoordinator } = require("../src/probeCoordinator");
-const { readNearDapSettings, validateNearDapSettings } = require("../src/backends/nearDap");
+const { readNearDapSettings } = require("../src/backends/nearDap");
 const {
     createFlashKeepAlive,
     createDirectKeepAlive,
@@ -26,19 +26,12 @@ function fixture() {
 }
 
 async function main() {
-    await scenario("The flash keep-alive duration is bounded and zero disables it", () => {
-        const read = (value) =>
-            readNearDapSettings({ get: (key, fallback) => (key === "nearDap.flashKeepAliveMs" ? value : fallback) })
-                .flashKeepAliveMs;
-        assert.strictEqual(read(undefined), 30000);
-        for (const value of [0, 120000]) {
-            validateNearDapSettings({ "nearDap.flashKeepAliveMs": value });
-            assert.strictEqual(read(value), value);
-        }
-        for (const value of [-1, 1.5, "30000", 120001]) {
-            throwsCode(() => validateNearDapSettings({ "nearDap.flashKeepAliveMs": value }), "INVALID_CONFIG_VALUE");
-            assert.strictEqual(read(value), 0);
-        }
+    await scenario("The flash keep-alive duration uses the built-in default and ignores legacy settings", () => {
+        assert.strictEqual(
+            readNearDapSettings({ get: (key, fallback) => (key === "nearDap.flashKeepAliveMs" ? 0 : fallback) })
+                .flashKeepAliveMs,
+            30000
+        );
     });
 
     await scenario(

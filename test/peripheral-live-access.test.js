@@ -127,24 +127,23 @@ async function fixture(state) {
         }
     });
     await scenario("Changing a probe setting invalidates the peripheral generation", () => {
-        const key = (config) => peripheralConfigurationKey(config, "/ws", null);
+        const key = (config, nearDapSelection = null) =>
+            peripheralConfigurationKey(config, "/ws", null, nearDapSelection);
         const settings = {
             probeRsChip: "STM32F407VG",
             probeRsTargetDescription: "custom.yaml",
             probeRsNativePath: "/tools/probe-rs",
             "xrdap.spec": "serial:COM7",
-            "nearDap.port": "COM18",
-            "nearDap.mode": "wired",
-            "nearDap.peer": "E2826BF1714E",
-            "nearDap.peerSave": true,
-            "nearDap.wifiHost": "192.168.1.50:4441",
-            "nearDap.baudrate": 921600,
-            "nearDap.sleInterval": 12,
-            "nearDap.memoryAp": 1,
             cmsisDapQuirk: "disable"
         };
         for (const [name, value] of Object.entries(settings))
             assert.notDeepStrictEqual(key({ [name]: value }), key({}), name);
+        for (const selection of [
+            { mode: "wired", port: "COM18" },
+            { mode: "sle", port: "COM18", peer: "E2826BF1714E" },
+            { mode: "wifi", wifiHost: "192.168.1.50:4441" }
+        ])
+            assert.notDeepStrictEqual(key({}, selection), key({}), selection.mode);
     });
     await scenario("native read-only sessions cannot expose peripheral access", async () => {
         const f = await fixture("none");

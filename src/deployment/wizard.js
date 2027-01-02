@@ -560,7 +560,9 @@ async function runDeploymentWizard(host, vscode, options = {}) {
         chosenMode = modePick.mode;
     }
 
-    const currentTarget = host._configurationStore?.snapshot?.()?.probeRsChip || "";
+    const snapshot = host._configurationStore?.snapshot?.() || {};
+    const activeBackend = host._backendRouter?.activeBackend?.();
+    const currentTarget = activeBackend?.agentTarget?.(snapshot)?.target || snapshot.probeRsChip || snapshot.mcu || "";
     const result =
         chosenMode === "external"
             ? await runExternalWizard(root, vscode, t, discovered, currentTarget)

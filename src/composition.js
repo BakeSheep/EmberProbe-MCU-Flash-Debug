@@ -19,6 +19,8 @@ const { RttInputAuthorization } = require("./rttInputAuthorization");
 const { ProbeCoordinator } = require("./probeCoordinator");
 const { CACHE_KEYS } = require("./cacheKeys");
 const { inspectElf } = require("./elfFile");
+const { isBuildBeforeFlashEnabled } = require("./services/preFlashBuild");
+const { SOURCE_KEY: MEMORY_ANALYSIS_SOURCE_KEY } = require("./services/memoryAnalysisController");
 const { ExternalDebugService } = require("./services/externalDebugService");
 const { CubeMxService } = require("./services/cubemxService");
 const { CubeMxConfiguration } = require("./services/cubemxConfiguration");
@@ -41,7 +43,6 @@ const { McpRegistration } = require("./services/mcpRegistration");
 const { ChipInfoService } = require("./services/chipInfoService");
 const { ProbeConnectionService } = require("./services/probeConnectionService");
 const { ProbeDriverService } = require("./services/probeDriverService");
-const { waitForJlinkReady } = require("./services/jlinkProbeReady");
 const { toUiError } = require("./services/errorEnvelope");
 const { LiveWatchService, writableRamSectionRanges } = require("./services/liveWatchService");
 const { RuntimeSampleHold } = require("./services/runtimeSampleHold");
@@ -53,7 +54,6 @@ const { SvdManager } = require("./services/svdManager");
 const { PeripheralAccessService, peripheralConfigurationKey } = require("./services/peripheralAccessService");
 const { assertWriteIdentity } = require("./hardware/probeConnection");
 const { observedTargetIdentity } = require("./chip/targetIdentity");
-const { withXrDapTarget } = require("./services/xrdapTargetSession");
 const { SvdPeripheralService } = require("./services/svdPeripheralService");
 const { PeripheralViewService } = require("./services/peripheralViewService");
 const { RtosViewService } = require("./services/rtosViewService");
@@ -152,13 +152,13 @@ function createProbeServices(host, context, vscode) {
     const probeDriverService = new ProbeDriverService({
         extensionPath: context.extensionPath,
         verifyReady: async (connection) => {
-            const configured = frontendConfiguration(vscode).get("openocdPath", "openocd");
-            const executable = await host._resolveOpenOcdPath(configured);
-            if (!executable)
-                throw Object.assign(new Error("OpenOCD is required to verify that J-Link is ready"), {
-                    i18nKey: "notice.openocdRequired"
+            const driverFacet = host._backendRouter?.resolveFacet?.("driver", { allowOverlay: false })?.facet;
+            if (!driverFacet?.verifyReady) {
+                throw Object.assign(new Error("USB driver verification is not supported by the active backend"), {
+                    code: "BACKEND_UNSUPPORTED"
                 });
-            await waitForJlinkReady(executable, connection.probeSerial);
+            }
+            await driverFacet.verifyReady(connection);
         },
         onStatus: (status) => host._connectedProbes.notifyDriverStatus(status),
         log: (message) => {
@@ -178,7 +178,11 @@ function createProbeServices(host, context, vscode) {
             host.updateView();
         },
         driverService: probeDriverService,
-        identifyTarget: (request) => host._probeConnectionService.readTargetIdentity(request),
+        identifyTarget: (request) => {
+            const discovery = host._backendRouter?.activeBackend?.()?.facets?.discovery;
+            if (typeof discovery?.readTargetIdentity === "function") return discovery.readTargetIdentity(request);
+            return host._probeConnectionService.readTargetIdentity(request);
+        },
         onTargetStateChanged: () =>
             host._connectedProbes
                 .refresh()
@@ -216,8 +220,6 @@ function createProbeServices(host, context, vscode) {
         t: (key, params) => host._t(key, params),
         resolveExecutable: (executable) => host._resolveOpenOcdPath(executable),
         prepareConnection: (options, interactive) => host._probeConnectionService.prepare(options, interactive),
-        withTarget: (options, cfg, native, fallback, guards) =>
-            withXrDapTarget(options, cfg, host._probeConnectionService, native, fallback, guards),
         resolveProbe: () => host._probeConnectionService.resolveProbe(),
         recordSuccess: (connection) => host._probeConnectionService.recordSuccess(connection),
         commandContext: () => host._commandContext(),
@@ -380,6 +382,20 @@ function createWorkspaceServices(host, context, vscode, fullAccess, agentAuthori
             host._assertConnectionEditable(values);
         },
         onChanged: async (changes) => {
+            if (changes?.reset) {
+                host._chipInfoService?.clear?.();
+                host._chipOutput?.clear?.();
+                await host._connectedProbes?.clearWorkspaceState?.();
+                await host._svdManager?.clearWorkspaceBindings?.();
+                host._svdPeripheralService?.cache?.clear?.();
+                await host._firmwareRecord?.forget?.();
+                if (host._memoryAnalysisController) await host._memoryAnalysisController.resetWorkspace();
+                else if (context.workspaceState.get(MEMORY_ANALYSIS_SOURCE_KEY) !== undefined)
+                    await context.workspaceState.update(MEMORY_ANALYSIS_SOURCE_KEY, undefined);
+                await host._deploymentController?.clearWorkspaceState?.();
+                await host._sampling?.resetWorkspaceOptions?.();
+                host._notices?.clearAll?.();
+            }
             if (changes?.reset || Object.hasOwn(changes || {}, "iocPath")) await host._agentService?.refreshDiscovery();
             const connectionKeys = new Set([
                 "debugger",
@@ -391,7 +407,6 @@ function createWorkspaceServices(host, context, vscode, fullAccess, agentAuthori
                 "cmsisDapQuirk",
                 "dapPowerDownOnExit",
                 "openocdFlashPreset",
-                "xrdap.spec",
                 ...(host._backendRegistry?.allSettingKeys?.() || [])
             ]);
             connectionKeys.delete("samplingAdapterSpeedKhz");
@@ -409,7 +424,26 @@ function createWorkspaceServices(host, context, vscode, fullAccess, agentAuthori
                 const missingElf = error?.code === "ENOENT" || error?.code === "ELF_READ_FAILED";
                 if (elfChanged || !missingElf) throw error;
             }
-            host.updateView();
+            await host.updateView?.();
+            if (changes?.reset) {
+                await host._deploymentController?.refresh?.();
+                host._webviewView?.webview.postMessage({
+                    type: "buildBeforeFlashStatus",
+                    enabled: isBuildBeforeFlashEnabled(vscode)
+                });
+                host._rttTerminals?.postStatus?.();
+                host._postPeripheralDebugStatus?.();
+                host.samplingFrequencyConfigurationChanged?.();
+                host.samplingArchiveConfigurationChanged?.();
+                if (!host._samplingConfiguration || host._usesOpenOcdEnvironment?.())
+                    host.refreshOpenOcdStatus?.(false);
+                else host._openOcdStatusService?.suppress?.();
+                if (!host._connectedProbes?.monitor && host._webviewView && host._sidebarReady) {
+                    await host._connectedProbes
+                        .refresh()
+                        .catch((error) => console.error("Probe inventory check failed:", error.message));
+                }
+            }
             for (const entry of host._livePanels.values()) host._syncGraphTarget(entry);
         }
     });
@@ -511,7 +545,14 @@ function createWorkspaceServices(host, context, vscode, fullAccess, agentAuthori
 function createAgentServices(host, context, vscode, { probeCoordinator, flashAuthorization, nativeFlash }) {
     const agentFlashService = new AgentFlashService({
         getConfig: () => host._configurationStore.snapshot(),
+        getSnapshot: () => host._configurationSnapshot(),
         getSelectedProbe: () => host._connectedProbes.selection().get(),
+        listProbes: async (query = {}) => {
+            const passive = await host._connectedProbes.scan();
+            const family = query?.family || "all";
+            const devices = (passive.devices || []).filter((device) => family === "all" || device.family === family);
+            return { ...passive, devices };
+        },
         resolveExecutable: (executable) => host._resolveOpenOcdPath(executable),
         coordinator: probeCoordinator,
         authorization: flashAuthorization,
@@ -615,7 +656,9 @@ function createServices(host, context, { vscode }) {
             peripheralConfigurationKey(
                 host._probeConnectionService.getConfig(),
                 host._commandContext().cwd,
-                host._probeConnectionService.getSuccessfulConnection()
+                host._probeConnectionService.getSuccessfulConnection(),
+                host._backendRouter?.activeBackend?.()?.selectionFingerprint?.() ?? null,
+                host._backendRegistry?.allSettingKeys?.() || null
             ),
         supportsRunning: () =>
             !!(

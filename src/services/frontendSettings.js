@@ -60,4 +60,14 @@ async function savePreference(vscode, key, value) {
     }
     if (checkPreference(vscode, key, value)) await states.get(vscode.workspace).update("mcu.preference." + key, value);
 }
-module.exports = { explicit, bindFrontendSettings, frontendConfiguration, checkPreference, savePreference };
+const FRONTEND_PREFERENCE_PREFIX = "mcu.preference.";
+const FRONTEND_PREFERENCE_KEYS = Object.freeze([...keys]);
+module.exports = {
+    FRONTEND_PREFERENCE_PREFIX,
+    FRONTEND_PREFERENCE_KEYS,
+    explicit,
+    bindFrontendSettings,
+    frontendConfiguration,
+    checkPreference,
+    savePreference
+};

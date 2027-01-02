@@ -38,6 +38,12 @@ const LEGACY_EXCEPTIONS = Object.freeze({
             expression: 'config.get("samplingBackend", "") === "probe-rs"',
             reason: "Compat layer probe-rs-sampling-backend-setting (scripts/compat-layers.js, removeIn 1.0.0)"
         }
+    ],
+    "src/hardware/flashCommon.js": [
+        {
+            expression: 'config?.backend === "probe-rs"',
+            reason: "Compat layer mcp-legacy-preflight-without-flash-plan (scripts/compat-layers.js, removeIn 1.1.0)"
+        }
     ]
 });
 
@@ -45,8 +51,16 @@ const BUILTIN_BACKENDS = new Set(["openocd", "probe-rs", "external-gdb", "xrdap"
 const BACKEND_KEY_NAME = /^(?:backend(?:Id)?|[a-z][A-Za-z0-9]*Backend(?:Id)?|providerId)$/;
 const BACKEND_CALL_NAME = /^(?:(?:get|active|configured|resolve|effective)[A-Za-z0-9]*Backend(?:Id)?|backend(?:Id)?)$/;
 const PRIVATE_MODULE =
-    /(?:^|\/)(?:backends\/[^/]+\/|backends\/(?!index$|router$|registry$|contract$|workerRegistry$)|xrdapControllerHelper$|xrdapSession$|xrdapPlan$|xrdapRtt$|xrdapFrames$|xrdapNative$|nearDap(?:Protocol|Transport|WifiTransport|Plan|StreamOps|Session|Discovery|Control|Flash)$|probeRsSession$|probeRsProcess$|probeRsPeripheral$|probeRsRtt$|probeRsReadPlan$|probeRsProtocol$|probeRsRuntimeRead$)/;
-const NON_COMPOSITION_PRIVATE_SERVICE = /(?:^|\/)xrdapTargetSession$/;
+    /(?:^|\/)(?:backends\/[^/]+\/|backends\/(?!index$|router$|registry$|contract$|workerRegistry$)|xrdapTargetSession$|xrdapControllerHelper$|xrdapSession$|xrdapPlan$|xrdapRtt$|xrdapFrames$|xrdapNative$|nearDap(?:Protocol|Transport|WifiTransport|Plan|StreamOps|Session|Discovery|Control|Flash)$|probeRsSession$|probeRsProcess$|probeRsPeripheral$|probeRsRtt$|probeRsReadPlan$|probeRsProtocol$|probeRsRuntimeRead$)/;
+const NON_COMPOSITION_BACKEND_SERVICE =
+    /(?:^|\/)(?:nativeSamplingService|nativeFlashService|nativeDebug|nativeRttStream|openocdStatusService)$/;
+const NON_PROTOCOL_EXTERNAL_DEBUG = /(?:^|\/)externalDebugService$/;
+const EXTERNAL_DEBUG_PROTOCOL_FILES = new Set([
+    "src/composition.js",
+    "src/services/debugConfiguration.js",
+    "src/debug/session.js"
+]);
+const FORBIDDEN_BYPASS_PROPS = new Set(["usesOpenOcdFlow", "usesPassiveInventoryForAgent", "usesNativeDebugFlow"]);
 const CONCRETE_SESSION =
     /^(?:ManagedOpenOcdSession|OpenOcdDebugController|ProbeRsSamplingSession|XrDapSamplingSession|NearDapSamplingSession|NativeDebugSession|OpenOcdRttTransport|NativeRttTransport|XrDapRttTransport|ProbeRsProcess)$/;
 
@@ -256,7 +270,8 @@ function create(context) {
                 if (
                     stripped &&
                     (PRIVATE_MODULE.test(stripped) ||
-                        (file !== "src/composition.js" && NON_COMPOSITION_PRIVATE_SERVICE.test(stripped)))
+                        (file !== "src/composition.js" && NON_COMPOSITION_BACKEND_SERVICE.test(stripped)) ||
+                        (!EXTERNAL_DEBUG_PROTOCOL_FILES.has(file) && NON_PROTOCOL_EXTERNAL_DEBUG.test(stripped)))
                 ) {
                     report(node);
                 }
@@ -267,6 +282,14 @@ function create(context) {
             if (!["includes", "indexOf", "has"].includes(method)) return;
             const elements = extractCollectionElements(callee.object);
             if (elements && elements.some((entry) => entry && comparesIdentity(entry, arg))) report(node);
+        },
+        MemberExpression(node) {
+            const prop = staticPropertyName(node);
+            if (prop && FORBIDDEN_BYPASS_PROPS.has(prop)) report(node);
+        },
+        Property(node) {
+            const key = node.computed ? singleStringValue(node.key) : node.key?.name || node.key?.value;
+            if (key && FORBIDDEN_BYPASS_PROPS.has(key)) report(node);
         },
         NewExpression(node) {
             if (CONCRETE_SESSION.test(constructorName(node.callee))) report(node.callee);
@@ -309,6 +332,10 @@ module.exports = {
         "src/services/**/*.js",
         "src/controllers/**/*.js",
         "src/webview/**/*.js",
+        "src/debug/**/*.js",
+        "src/mcp/**/*.js",
+        "src/deployment/**/*.js",
+        "src/hardware/flashCommon.js",
         "src/backends/{router,contract}.js",
         "src/flashAuthorization.js",
         "src/{composition,extension,mainViewProvider,modernView,samplingSession,samplingWorker}.js"

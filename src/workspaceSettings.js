@@ -52,13 +52,7 @@ const HOST_CONFIRMATION_KEYS = new Set([
     "experimental.externalGdb.enabled",
     "experimental.externalGdb.target",
     "experimental.externalGdb.connectionMode",
-    "xrdap.spec",
-    "nearDap.mode",
-    "nearDap.port",
-    "nearDap.peer",
-    "nearDap.peerSave",
-    "nearDap.wifiHost",
-    "nearDap.memoryAp"
+    "xrdap.spec"
 ]);
 
 const AGENT_FORBIDDEN_KEYS = new Set([

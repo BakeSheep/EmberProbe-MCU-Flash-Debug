@@ -173,11 +173,66 @@ class FlashService {
     }
 
     async download(vscode, options, onProgress) {
+        if (this.native?.supportsDownload?.(options)) {
+            return this.downloadNative(vscode, options, onProgress);
+        }
+        return this.downloadOpenOcd(vscode, options, onProgress);
+    }
+
+    async downloadNative(vscode, options, onProgress) {
+        const directory = await fs.mkdtemp(path.join(os.tmpdir(), "emberprobe-ui-flash-"));
+        try {
+            const { prepare: _prepare, onDownloaded, deployment, ...request } = options;
+            if (deployment) {
+                return await this._downloadDeploymentNative(vscode, directory, {
+                    deployment,
+                    onDownloaded,
+                    request,
+                    onProgress
+                });
+            }
+            const snapshot = path.join(directory, "firmware.elf");
+            const elf = await inspectElf(options.elf, { snapshot });
+            const displayElfPath = sanitizeTerminalText(elf.path.replace(/\\/g, "/"));
+            const logger = createNativeTerminalLogger(vscode, this.runner, displayElfPath, onProgress);
+            onProgress?.({ level: "info", key: "backend.flashWorking" });
+            try {
+                const { result, identity } = await this.native.withPlan(
+                    {
+                        cwd: request.cwd,
+                        elf: snapshot,
+                        elfSha256: elf.sha256,
+                        assertActive: request.assertActive,
+                        signal: logger.signal,
+                        onProgress: (event) => logger.onProgress(event)
+                    },
+                    async (plan, attach) => {
+                        logger.onPlan(plan);
+                        const { identity, perform } = await attach();
+                        logger.onAttached(identity);
+                        return { result: await perform(false), identity };
+                    }
+                );
+                logger.onSuccess(identity, result);
+                await Promise.resolve()
+                    .then(() => onDownloaded?.({ elf: elf.path, sha256: elf.sha256, connection: identity }))
+                    .catch(() => {});
+                return result;
+            } catch (error) {
+                logger.onError(error);
+                throw error;
+            }
+        } finally {
+            await fs.rm(directory, { recursive: true, force: true });
+        }
+    }
+
+    async downloadOpenOcd(vscode, options, onProgress) {
         const directory = await fs.mkdtemp(path.join(os.tmpdir(), "emberprobe-ui-flash-"));
         try {
             const { prepare, onDownloaded, deployment, ...request } = options;
             if (deployment) {
-                return await this._downloadDeployment(vscode, directory, {
+                return await this._downloadDeploymentOpenOcd(vscode, directory, {
                     deployment,
                     prepare,
                     onDownloaded,
@@ -187,37 +242,6 @@ class FlashService {
             }
             const snapshot = path.join(directory, "firmware.elf");
             const elf = await inspectElf(options.elf, { snapshot });
-            if (this.native?.supportsDownload?.(request)) {
-                const displayElfPath = sanitizeTerminalText(elf.path.replace(/\\/g, "/"));
-                const logger = createNativeTerminalLogger(vscode, this.runner, displayElfPath, onProgress);
-                onProgress?.({ level: "info", key: "backend.flashWorking" });
-                try {
-                    const { result, identity } = await this.native.withPlan(
-                        {
-                            cwd: request.cwd,
-                            elf: snapshot,
-                            elfSha256: elf.sha256,
-                            assertActive: request.assertActive,
-                            signal: logger.signal,
-                            onProgress: (event) => logger.onProgress(event)
-                        },
-                        async (plan, attach) => {
-                            logger.onPlan(plan);
-                            const { identity, perform } = await attach();
-                            logger.onAttached(identity);
-                            return { result: await perform(false), identity };
-                        }
-                    );
-                    logger.onSuccess(identity, result);
-                    await Promise.resolve()
-                        .then(() => onDownloaded?.({ elf: elf.path, sha256: elf.sha256, connection: identity }))
-                        .catch(() => {});
-                    return result;
-                } catch (error) {
-                    logger.onError(error);
-                    throw error;
-                }
-            }
             request.assertActive?.();
             const connection = prepare ? await prepare() : {};
             request.assertActive?.();
@@ -250,58 +274,65 @@ class FlashService {
         }
     }
 
-    async _downloadDeployment(vscode, directory, { deployment, prepare, onDownloaded, request, onProgress }) {
+    async _downloadDeploymentNative(vscode, directory, { deployment, onDownloaded, request, onProgress }) {
         deployment.assertCurrent?.();
         const staged = await deployment.stage(directory);
         deployment.assertCurrent?.();
         const displayName = sanitizeTerminalText(
             deployment.displayName || deployment.plan?.profile?.name || "deployment"
         );
-        if (this.native?.supportsDownload?.(request)) {
-            if (staged.external) throw deploymentError("deployment.externalBackend");
-            if (!staged.internalElf) throw deploymentError("deployment.empty");
-            const stagedElf = await inspectElf(staged.internalElf);
-            const logger = createNativeTerminalLogger(vscode, this.runner, displayName, onProgress);
-            onProgress?.({ level: "info", key: "backend.flashWorking" });
-            try {
-                const { result, identity } = await this.native.withPlan(
-                    {
-                        cwd: request.cwd,
-                        elf: staged.internalElf,
-                        elfSha256: stagedElf.sha256,
-                        expectedImageBytes: deployment.expectedBytes,
-                        assertActive: () => {
-                            request.assertActive?.();
-                            deployment.assertCurrent?.();
-                        },
-                        signal: logger.signal,
-                        onProgress: (event) => logger.onProgress(event)
+        if (staged.external) throw deploymentError("deployment.externalBackend");
+        if (!staged.internalElf) throw deploymentError("deployment.empty");
+        const stagedElf = await inspectElf(staged.internalElf);
+        const logger = createNativeTerminalLogger(vscode, this.runner, displayName, onProgress);
+        onProgress?.({ level: "info", key: "backend.flashWorking" });
+        try {
+            const { result, identity } = await this.native.withPlan(
+                {
+                    cwd: request.cwd,
+                    elf: staged.internalElf,
+                    elfSha256: stagedElf.sha256,
+                    expectedImageBytes: deployment.expectedBytes,
+                    assertActive: () => {
+                        request.assertActive?.();
+                        deployment.assertCurrent?.();
                     },
-                    async (plan, attach) => {
-                        assertDeploymentIdentity(deployment.identity, plan, request.cwd);
-                        logger.onPlan(plan);
-                        const { identity, perform } = await attach();
-                        logger.onAttached(identity);
-                        return { result: await perform(false), identity };
-                    }
-                );
-                logger.onSuccess(identity, result);
-                await Promise.resolve()
-                    .then(() =>
-                        onDownloaded?.({
-                            elf: deployment.plan?.symbols?.path || staged.internalElf,
-                            sha256: deployment.plan?.symbols?.sha256 || stagedElf.sha256,
-                            connection: identity,
-                            deployment
-                        })
-                    )
-                    .catch(() => {});
-                return result;
-            } catch (error) {
-                logger.onError(error);
-                throw error;
-            }
+                    signal: logger.signal,
+                    onProgress: (event) => logger.onProgress(event)
+                },
+                async (plan, attach) => {
+                    assertDeploymentIdentity(deployment.identity, plan, request.cwd);
+                    logger.onPlan(plan);
+                    const { identity, perform } = await attach();
+                    logger.onAttached(identity);
+                    return { result: await perform(false), identity };
+                }
+            );
+            logger.onSuccess(identity, result);
+            await Promise.resolve()
+                .then(() =>
+                    onDownloaded?.({
+                        elf: deployment.plan?.symbols?.path || staged.internalElf,
+                        sha256: deployment.plan?.symbols?.sha256 || stagedElf.sha256,
+                        connection: identity,
+                        deployment
+                    })
+                )
+                .catch(() => {});
+            return result;
+        } catch (error) {
+            logger.onError(error);
+            throw error;
         }
+    }
+
+    async _downloadDeploymentOpenOcd(vscode, directory, { deployment, prepare, onDownloaded, request, onProgress }) {
+        deployment.assertCurrent?.();
+        const staged = await deployment.stage(directory);
+        deployment.assertCurrent?.();
+        const displayName = sanitizeTerminalText(
+            deployment.displayName || deployment.plan?.profile?.name || "deployment"
+        );
         request.assertActive?.();
         const connection = prepare ? await prepare() : {};
         request.assertActive?.();

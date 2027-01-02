@@ -30,6 +30,7 @@
 | | `probeRsNativePath` | 在用户设置中指定 probe-rs 程序的绝对路径，留空使用随附程序 |
 | | `chartHistoryMaxMiB` | 波形历史的内存预算 |
 | | `samplingArchiveMaxMiB` | 采样归档的磁盘上限 |
+| | `xrdap.spec` | 可选的 XR-DAP 连接规格；留空自动识别已选探针 |
 | RTT 日志 | `rtt.channels` | 读取的 up 通道及其模式、格式、编码、down 通道 |
 | | `rtt.autoStart` | 调试或采样开始时自动附加 RTT |
 | | `rtt.controlBlockAddress` | 控制块地址；未设置时自动定位 |
@@ -58,7 +59,7 @@
 
 使用支持星闪配对和 Wi-Fi 推流的 Near-DAP 统一固件。修改硬件后端或连接方式前，先结束正在运行的采样或调试会话。星闪无线与 USB 有线串口连接目前支持 Windows 和 Linux；macOS 可使用 Wi-Fi 无线连接。
 
-在侧栏 **MCU 配置 → 硬件后端** 中选择 **Near-DAP**，然后展开 **已连接调试器** 点击 Near-DAP 卡片上的 **配置** 按钮（也可点击配置提示卡的 **配置** 按钮，或从命令面板运行 **EmberProbe: 配置 Near-DAP 连接（星闪 / USB 有线 / Wi-Fi）**），按需要选择连接方式：
+在侧栏 **MCU 配置 → 硬件后端** 中选择 **Near-DAP**，然后展开 **已连接调试器** 点击 Near-DAP 卡片上的 **配置** 按钮（也可点击配置提示卡的 **配置** 按钮），按需要选择连接方式：
 
 - **星闪无线连接**：主机端板卡插电脑 USB，目标端板卡接芯片 SWD，两块板卡通过星闪无线通信。
 - **USB 有线直连**：单块板卡同时连接电脑 USB 和目标芯片 SWD，不经过无线转发，无需配对。
@@ -74,33 +75,22 @@
 
 部分板卡会在打开串口时重启，扫描时可能需要约 10 秒等待 Wi-Fi 重新连接。USB 保持连接时，侧栏会保留板卡上次报告的 Wi-Fi 地址。地址可供尝试连接，实际网络状态以连接结果为准。
 
-**星闪配对。** 多组板卡同时使用时，在连接配置中选择 **星闪目标板配对与绑定**（或从命令面板运行 **EmberProbe: Near-DAP 星闪目标板配对**），扫描并选择目标板。两块板都通过 USB 接入电脑时，选择 **双向绑定** 可同时设置主机和目标端角色。选择 **永久保存** 后，重启时只连接指定对端。卡片上的“已绑定”表示本板已指定对端，“已连接”表示无线链路就绪。
+**星闪配对。** 多组板卡同时使用时，在连接配置中选择 **星闪目标板配对与绑定**，扫描并选择目标板。两块板都通过 USB 接入电脑时，选择 **双向绑定** 可同时设置主机和目标端角色。选择 **永久保存** 后，重启时只连接指定对端。卡片上的“已绑定”表示本板已指定对端，“已连接”表示无线链路就绪。
 
 **Wi-Fi 配网。** 新固件允许任何能访问 TCP 4441 端口的设备读写、烧录和调试芯片，旧配置中的电脑 IP 限制也会失效。仅在可信网络使用。跨网段时可手动输入板卡 IP。首次配网需将目标端板卡临时接到电脑 USB，从电脑扫描到的 2.4 GHz 网络中选择 Wi-Fi 并输入密码（隐藏网络可手动输入名称，无法扫描时自动转为手动输入），并可选择仅本次生效（凭据仅保存在板卡内存，断电清除）或保存到板卡（断电重启后自动重连）。配网成功后插件自动将工作区后端切换为 Near-DAP 并启用 Wi-Fi 连接，目标板独立供电时即可拔掉 USB 线。切换到有线或星闪时，板卡暂停 Wi-Fi 并保留网络配置。切回 Wi-Fi 可选择 **使用板卡上的 Wi-Fi 配置重连**。
 
 星闪无线、USB 有线和 Wi-Fi 模式均支持免 USB/IP 直连：包括独立高速实时采样（板端硬件定时推流最多 48 项，超出部分自动由主机轮询）、提速烧录（默认自动尝试 8 MHz 快速 SWD，失败时自动降回原时钟重烧），以及通过本机 CMSIS-DAP TCP 桥（已识别 MAC 的 Wi-Fi 连接复用经过身份核对的 TCP 会话，未知身份的手动地址直连板端 TCP）直接进行 GDB 调试和 RTT 日志。数据断点与多核调试暂不由 Near-DAP 提供，需要时请切换到 OpenOCD 或 probe-rs。
 
-| 设置 | 用途 |
-| --- | --- |
-| `backend` | 设为 `near-dap` 启用 Near-DAP 工作区硬件后端 |
-| `nearDap.mode` | 连接方式：`sle` 为星闪无线，`wired` 为 USB 有线直连，`wifi` 为 Wi-Fi 无线 |
-| `nearDap.port` | 星闪无线或 USB 有线模式使用的串口。填 `auto` 自动识别唯一串口，多块板卡时选择具体串口 |
-| `nearDap.wifiHost` | Wi-Fi 模式下目标板的局域网地址，可省略默认端口 `4441` |
-| `nearDap.peer` | 星闪无线模式的目标板 MAC。留空沿用板端绑定，填 `ANY` 解除本次连接的限制 |
-| `nearDap.peerSave` | 将 `nearDap.peer` 指定的绑定永久写入板卡 |
-| `nearDap.unlimitedFrequencyHz` | 不限速采样时板端硬件定时器的目标采样率（Hz） |
-| `nearDap.baudrate` | 星闪无线与 USB 有线模式下的高速串口波特率 |
-| `nearDap.sleInterval` | 星闪无线模式的连接间隔（单位 0.125 ms） |
-| `nearDap.flashKeepAliveMs` | 星闪烧录成功后保持串口打开的毫秒数。默认 30000，最大 120000，设为 0 可立即释放。保活期间其他程序无法使用该串口。仅在指定串口时生效，`auto` 不保活 |
-| `nearDap.memoryAp` | 目标 Cortex-M 芯片的 MEM-AP 索引 |
-
-通过 MCP 更改连接与目标相关设置时，需在 VS Code 中逐次确认。
+Near-DAP 连接方式、串口与 Wi-Fi 地址保存在工作区状态中，不再作为 VS Code 设置项暴露；可通过侧栏 **MCU 配置 → 硬件后端** 选择 **Near-DAP**（或在设置中将 `emberprobe.backend` 设为 `near-dap`），再通过侧栏 **已连接调试器** 卡片完成切换、配对与配网。
 
 ## 已移除的设置
 
 | 旧设置 | 现在的做法 |
 | --- | --- |
 | `probeSerial` | 在侧栏“已连接调试器”中选择设备。旧设置不再锁定或覆盖侧栏选择 |
+| `xrdap.unlimitedPeriodUs` | XR-DAP 不限速档固定使用默认 200 µs（5 kHz），需要更高频率时直接在波形窗口输入最高 100 kHz 目标采样率 |
+| `nearDap.mode`、`nearDap.port`、`nearDap.wifiHost`、`nearDap.peer`、`nearDap.peerSave` | 在侧栏“已连接调试器”的 Near-DAP 卡片点击 **配置** 切换模式、配对和配网；旧设置不再覆盖或锁定侧栏选择 |
+| `nearDap.unlimitedFrequencyHz`、`nearDap.baudrate`、`nearDap.sleInterval`、`nearDap.flashKeepAliveMs`、`nearDap.memoryAp` | 使用内置默认值（不限速 25 kHz、串口 2 Mbaud、星闪间隔 32、烧录保活 30 s、MEM-AP 0）；需要指定采样率时直接在波形窗口输入最高 100 kHz |
 | `sampleIntervalMs` | 用 `sampleFrequencyHz` 设置频率 |
 | `maxSamples` | 波形历史保留最近 30 分钟，并受内存和磁盘预算约束 |
 | `enablePrettyPrinting` | 用 `prettyPrintingMode: "raw"` 查看原始字段 |

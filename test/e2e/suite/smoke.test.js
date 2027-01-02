@@ -221,19 +221,17 @@ async function run() {
     const config = vscode.workspace.getConfiguration("emberprobe");
     assert.strictEqual(config.get("tclPort"), 6666);
     assert.strictEqual(config.get("sampleFrequencyHz"), 30);
-    assert.strictEqual(config.get("xrdap.spec"), "");
-    assert.strictEqual(config.get("xrdap.unlimitedPeriodUs"), 200);
     const settings = extension.packageJSON.contributes.configuration.flatMap((group) =>
         Object.entries(group.properties)
     );
-    assert.strictEqual(settings.length, 56);
+    assert.strictEqual(settings.length, 45);
     assert.deepStrictEqual(config.get("trustedExternalFlash"), []);
     assert.strictEqual(config.get("dapPowerDownOnExit"), false);
     assert.strictEqual(config.get("openocdFlashPreset"), "");
-    assert.strictEqual(config.get("nearDap.flashKeepAliveMs"), 30000);
     assert.strictEqual(config.get("backend"), "openocd");
     assert.strictEqual(config.get("probeRsChip"), "");
     assert.strictEqual(config.get("probeRsNativePath"), "");
+    assert.strictEqual(config.get("xrdap.spec"), "");
     for (const [key, setting] of settings)
         assert.deepStrictEqual(
             vscode.workspace.getConfiguration().inspect(key)?.defaultValue,
@@ -248,7 +246,18 @@ async function run() {
         "prettyPrinterPath",
         "chartBackgroundIcon.enabled",
         "memory.regionKinds",
-        "mcp.toolsets"
+        "mcp.toolsets",
+        "xrdap.unlimitedPeriodUs",
+        "nearDap.mode",
+        "nearDap.port",
+        "nearDap.wifiHost",
+        "nearDap.peer",
+        "nearDap.peerSave",
+        "nearDap.unlimitedFrequencyHz",
+        "nearDap.baudrate",
+        "nearDap.sleInterval",
+        "nearDap.flashKeepAliveMs",
+        "nearDap.memoryAp"
     ])
         assert.strictEqual(config.inspect(key)?.defaultValue, undefined, `${key} must no longer be registered`);
     assert.strictEqual(config.get("cmsisDapQuirk"), "auto");
@@ -675,12 +684,14 @@ async function run() {
         assert.deepStrictEqual(provider._chartBackgroundState().icon, icon);
         await sendGraph({ type: "setChartBackgroundEnabled", enabled: false });
         assert.equal(provider._chartBackgroundState().enabled, false);
+        assert.equal(provider._chartBackgroundState().hasIcon, true);
         assert.equal(provider._chartBackgroundState().icon, null);
         assert.deepStrictEqual(controller.store.read(), icon, "disabling keeps the imported shape");
         await sendGraph({ type: "setChartBackgroundEnabled", enabled: true });
         assert.deepStrictEqual(provider._chartBackgroundState().icon, icon);
-        await vscode.commands.executeCommand("mcu-vscode.removeChartBackgroundIcon");
+        await sendGraph({ type: "removeChartBackgroundIcon" });
         assert.equal(provider._chartBackgroundState().icon, null);
+        assert.equal(provider._chartBackgroundState().hasIcon, false);
     } finally {
         controller.vscode = originalVscode;
         await controller.store.setEnabled(previousVisibility);

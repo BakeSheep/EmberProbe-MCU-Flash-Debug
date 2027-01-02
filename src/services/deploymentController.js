@@ -110,6 +110,19 @@ class DeploymentController {
         void this.refresh();
     }
 
+    async clearWorkspaceState() {
+        this._includeBootloader = false;
+        this._sessionApproved.clear();
+        this._loaderCache.clear();
+        this._watchApplication("");
+        const state = this._stateStorage();
+        if (state) {
+            for (const key of [ACTIVE_PROFILE_KEY, LAST_PROFILE_BY_MODE_KEY, LAST_MODE_KEY, DEBUG_STRATEGY_KEY]) {
+                if (state.get(key) !== undefined) await state.update(key, undefined);
+            }
+        }
+    }
+
     _activeFolder(resource = undefined) {
         if (this._vscode?.workspace?.isTrusted !== true) return null;
         const folder = this.host._commandContext?.(resource)?.folder;
@@ -177,6 +190,10 @@ class DeploymentController {
             (service.infoGeneration !== undefined && service.infoGeneration !== router?.currentGeneration?.())
         )
             return "";
+        const flashFacet = router?.activeBackend?.()?.facets?.flash;
+        if (typeof flashFacet?.knownChipUid === "function") {
+            return flashFacet.knownChipUid({ chipInfoService: service, identity }) || "";
+        }
         const connection = this.host._probeConnectionService;
         const current = connection?.getConfig?.();
         const selected = identity || connection?.getSuccessfulConnection?.();

@@ -109,6 +109,9 @@ class NoticeService {
         if (!this.notices.delete(area + "\n" + id)) return;
         this._post({ type: "noticeClear", area, id });
     }
+    clearAll() {
+        for (const { area, id } of [...this.notices.values()]) this.clear(area, id);
+    }
     // The user closed it in the sidebar; forget it so a rebuilt sidebar does not show it again.
     dismiss(area, id) {
         this.notices.delete(String(area) + "\n" + String(id));

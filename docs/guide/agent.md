@@ -14,7 +14,7 @@ Agent 读取芯片信息、变量和外设不需要逐次确认。烧录、写�
 - **MCP 服务器**：逐个客户端安装、升级或移除，也可检测服务器连通性，见 [MCP 服务器](#mcp-服务器)。
 - **完全允许 Agent 操作**：免去操作确认，见[下文](#完全允许-agent-操作)。
 
-Agent 访问按工作区开启，工作区必须受信任。在侧栏“Agent 配置”中打开“工作区 Agent 访问”开关，或运行命令 `EmberProbe: 为此工作区启用 Agent 访问`。未打开工作区或工作区不受信任时，开关不可用。停用后 Agent 无法连接这个工作区，优先于其他条件。
+Agent 访问按工作区开启，工作区必须受信任。在侧栏“Agent 配置”中打开“工作区 Agent 访问”开关。未打开工作区或工作区不受信任时，开关不可用。停用后 Agent 无法连接这个工作区，优先于其他条件。
 
 在 VS Code 中接受 EmberProbe MCP 服务器的信任提示，也可为当前窗口启用连接。
 
@@ -135,8 +135,6 @@ EmberProbe 随扩展提供 MCP 服务器，让支持 MCP 的 Agent 客户端直�
 | ZCode                  | `~/.zcode/cli/config.json`                                                                                       |
 | Qoder CLI              | `~/.qoder/settings.json` 或国内版 `~/.qoder-cn/settings.json`，支持 `QODER_CONFIG_DIR` / `QODERCN_CONFIG_DIR`    |
 | 其他客户端             | 复制通用 JSON，自行合并                                                                                          |
-
-也可以运行命令 `EmberProbe: 安装 MCP 服务器到客户端`，在对话框中预览配置，或使用客户端 CLI、复制配置。
 
 客户端的具体用法：
 

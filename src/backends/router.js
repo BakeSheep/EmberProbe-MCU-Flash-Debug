@@ -772,12 +772,136 @@ class BackendRouter {
     }
 
     /**
+     * Runs a prepared target operation (e.g. chipInfo or fault) through eligible auto-overlay
+     * backends in priority order, falling back to the primary backend's callback when no overlay applies.
+     * @param {string} facetName
+     * @param {any} primary
+     * @param {Record<string, any>} preparedOptions
+     * @param {{ task?: Function, fallback: Function, requireWrite?: boolean, assertLease?: Function, activeOperations?: string[], allowOverlay?: boolean }} handlers
+     */
+    async runWithPreparedTargetOverlay(facetName, primary, preparedOptions, handlers) {
+        const { task, fallback, requireWrite = false, assertLease = () => {}, allowOverlay = true } = handlers;
+        if (allowOverlay === false) return fallback();
+        const activeOps = new Set(handlers.activeOperations || this.getActiveOperations());
+        const overlays = this.registry
+            .listByActivationMode("auto-overlay")
+            .filter(
+                (backend) =>
+                    typeof backend.facets?.[facetName]?.tryWithPreparedTarget === "function" &&
+                    this._isOverlayAllowedForPrimary(backend, primary) &&
+                    this._isOverlayCompatible(backend, activeOps)
+            );
+        if (!overlays.length) return fallback();
+        let chain = () => fallback();
+        for (let i = overlays.length - 1; i >= 0; i--) {
+            const overlay = overlays[i];
+            const next = chain;
+            chain = () =>
+                overlay.facets[facetName].tryWithPreparedTarget(preparedOptions, {
+                    task,
+                    fallback: next,
+                    requireWrite,
+                    assertLease
+                });
+        }
+        return chain();
+    }
+
+    /**
+     * Lets eligible auto-overlay backends refine a prepared temporary write connection identity
+     * without coupling the primary backend directly to overlay implementations.
+     * @param {any} primary
+     * @param {Record<string, any>} preparedOptions
+     * @param {Record<string, any>} [context]
+     */
+    async resolveTemporaryWriteOverlay(primary, preparedOptions, context = {}) {
+        if (context.allowOverlay === false) return null;
+        const activeOps = new Set(context.activeOperations || this.getActiveOperations());
+        const overlays = this.registry
+            .listByActivationMode("auto-overlay")
+            .filter(
+                (backend) =>
+                    typeof backend.facets?.sampling?.adoptTemporaryWriteConnection === "function" &&
+                    this._isOverlayAllowedForPrimary(backend, primary) &&
+                    this._isOverlayCompatible(backend, activeOps)
+            );
+        for (const overlay of overlays) {
+            const adopted = await overlay.facets.sampling.adoptTemporaryWriteConnection(
+                preparedOptions,
+                context,
+                primary
+            );
+            if (adopted) return adopted;
+        }
+        return null;
+    }
+
+    /**
+     * Checks whether a prepared write connection identity was refined by an active/allowed overlay
+     * and therefore requires a temporary probe session to resolve runtime identity before confirmation.
+     * @param {any} identity
+     * @param {Record<string, any>} [context]
+     */
+    isOverlayWriteIdentity(identity, context = {}) {
+        if (!identity || typeof identity !== "object") return false;
+        const primary = this.activeBackend();
+        const activeOps = new Set(context.activeOperations || this.getActiveOperations());
+        const overlays = this.registry
+            .listByActivationMode("auto-overlay")
+            .filter(
+                (backend) =>
+                    typeof backend.facets?.sampling?.isOverlayWriteIdentity === "function" &&
+                    this._isOverlayAllowedForPrimary(backend, primary) &&
+                    this._isOverlayCompatible(backend, activeOps)
+            );
+        return overlays.some((overlay) => overlay.facets.sampling.isOverlayWriteIdentity(identity) === true);
+    }
+
+    /**
      * @param {string} [id]
      */
     resolveExternalBackend(id = "external-gdb") {
         const backend = this.registry.get(id);
         if (!backend || backend.activationMode !== "explicit-external") return null;
         return backend;
+    }
+
+    /**
+     * Finds the explicit-external backend matching a launch/attach debug configuration.
+     * @param {Record<string, any> | null | undefined} config
+     */
+    findExternalBackendForConfiguration(config) {
+        if (!config || typeof config !== "object") return null;
+        for (const backend of this.registry.listByActivationMode("explicit-external")) {
+            if (backend.facets?.debug?.matchesConfiguration?.(config) === true) return backend;
+        }
+        return null;
+    }
+
+    /**
+     * Finds the explicit-external backend owning an active VS Code debug session.
+     * @param {any} session
+     */
+    findExternalBackendForSession(session) {
+        if (!session) return null;
+        for (const backend of this.registry.listByActivationMode("explicit-external")) {
+            if (backend.facets?.debug?.matchesSession?.(session) === true) return backend;
+        }
+        return null;
+    }
+
+    /**
+     * Checks whether a given feature is available on the matching explicit-external backend.
+     * @param {string} feature
+     * @param {{ session?: any, folder?: any, backendId?: string }} [context]
+     */
+    externalFeatureAvailable(feature, context = {}) {
+        const backend =
+            (context.session ? this.findExternalBackendForSession(context.session) : null) ||
+            this.resolveExternalBackend(context.backendId);
+        if (!backend) return false;
+        const caps = backend.resolveCapabilities?.(context) || {};
+        return caps[feature]?.state === "available";
     }
 
     /**
@@ -917,6 +1041,36 @@ class BackendRouter {
             ...base,
             cards: Object.freeze(extra)
         };
+    }
+
+    /**
+     * Triggers explicit contributor discovery refreshes (e.g. user clicked sidebar Refresh)
+     * through BackendRouter while respecting busy state, pending backend switches, and timeouts.
+     * @param {{ contributorTimeoutMs?: number }} [context]
+     */
+    async refreshContributorDiscovery(context = {}) {
+        const generation = this.observeConfiguration();
+        const primary = this.activeBackend();
+        if (this.isBusy() || this.requestedBackendId !== primary.id) return false;
+        const activeOps = new Set(this.getActiveOperations());
+        const contributors = this.registry.listWithFacet("discovery").filter((backend) => {
+            if (backend.id === primary.id) return false;
+            if (
+                backend.activationMode === "auto-overlay" &&
+                (!this._isOverlayAllowedForPrimary(backend, primary) || !this._isOverlayCompatible(backend, activeOps))
+            ) {
+                return false;
+            }
+            return typeof backend.facets?.discovery?.refreshDiscovery === "function";
+        });
+        if (!contributors.length) return false;
+        const results = await Promise.all(
+            contributors.map((backend) =>
+                this._boundedDiscovery(backend, "refreshDiscovery", context, context.contributorTimeoutMs)
+            )
+        );
+        if (generation !== this.currentGeneration() || primary !== this.activeBackend()) return false;
+        return results.some((item) => item === true);
     }
 
     /**

@@ -1265,13 +1265,15 @@ function startMockWifiNearDapServer({ serialText = "NEARDAP-E2826BF1714E" } = {}
             }
         });
 
+        // Explicit emberprobe.backend setting conflicts with Near-DAP selection; legacy nearDap.* settings are ignored.
+        fixture.settings.set("backend", "openocd");
         await rejectsCode(
             actions._applySymmetricBind("COM17", serialBoards[0], serialBoards, "E2826BF1714E"),
             "PROBE_CONFIGURATION_CHANGED"
         );
         assert.deepStrictEqual(peerCalls, []);
         assert.strictEqual(fixture.state.get("mcu.nearDapSelection"), undefined);
-        fixture.settings.delete("nearDap.peer");
+        fixture.settings.delete("backend");
         const initialSettings = new Map(fixture.settings);
         // 1. Scan & Symmetric Mutual Bind (COM17 <-> COM18) — zero persist/role prompts!
         quickPickQueue.push(

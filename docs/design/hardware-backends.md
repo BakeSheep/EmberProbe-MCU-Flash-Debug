@@ -102,7 +102,10 @@ flowchart TD
 - **发现聚合与被动发现隔离**：
   - `BackendRouter.discoverEndpoints(ctx)` 只查询当前主后端、允许叠加的后端和明确声明 `discovery.staticEndpoints: true` 的外部配置。各查询并发执行，逐项归一化。单个端点查询或非活动卡片提供方超时后，本轮丢弃其结果，原任务结束前跳过同一提供方的同一查询。路由器无法强制中止任意适配器内部的 I/O。
   - 工作区自动检测优先调用 `discovery.autoDetectWorkspace`。OpenOCD 通过 `listWorkspaceScripts` 接入脚本检测。两者均未实现时只尝试识别 ELF，不枚举 OpenOCD 接口或写入其目标配置。
-  - `BackendRouter.listPassiveProbes(ctx)` 将**主后端物理库存（`devices`、`available`、`error`）**与**非活动后端展示卡片（`cards`）**严格隔离：主后端独占 `devices` 与错误语义（例如 `probe-rs` helper 缺失时保留 `PROBE_RS_NOT_INSTALLED`、`available: false` 与空 `devices`，绝不由非活动系统 USB 快照补回）；非活动提供方只接收冻结的只读快照，且对其同步抛错、异步拒绝与超时独立隔离。
+  - `BackendRouter.listPassiveProbes(ctx)` 将**主后端物理库存（`devices`、`available`、`error`）**与**非活动后端展示卡片（`cards`）**严格隔离：主后端独占 `devices` 与错误语义（例如 `probe-rs` helper 缺失时保留 `PROBE_RS_NOT_INSTALLED`、`available: false` 与空 `devices`，绝不由非活动系统 USB 快照补回）；非活动提供方只接收冻结的只读快照，且对其同步抛错、异步拒绝与超时独立隔离。Agent `probe.list` 统一经由被动库存路由并剥离侧栏专属卡片与动作数据。
+  - `BackendRouter.refreshContributorDiscovery(ctx)` 在显式刷新场景统一编排非活动贡献方刷新并遵守忙状态、待切换拦截与并发/超时边界；任何主动硬件探测（含 `refreshDiscovery`、热插拔串口握手与硬件在位检测）必须先经由 `ProbeCoordinator.tryAcquire("targetScan")` 获取物理租约，避免在未持租约状态下打开串口或释放他人空闲句柄；被动 Wi-Fi 广播监听按需惰性启动。
+  - `BackendRouter.runWithPreparedTargetOverlay(facetName, primary, preparedOptions, handlers)` 与 `resolveTemporaryWriteOverlay(...)` 统一编排 `chipInfo`、`fault` 与临时写连接上的 `auto-overlay` 动态接管（受 `overlayTargets` 与 `exclusivity` 约束），主后端与组合根不直接导入具体叠加层实现；`facets.driver` 统一承接 Windows 驱动支持判定、库存对账与驱动切换；`resolveExternalBackend` / `findExternalBackendForConfiguration` / `findExternalBackendForSession` 统一承接外部 GDB 调试配置归一化、会话识别与能力判定。
+  - MCP `flash_plan` / `flash_program` / `flash_verify` 在线统一经由只读 Bridge 路由 `flash.plan` → `BackendRouter` → `facets.flash.planAgentFlash()` 完成预检，避免绕过 SPI 误触本地 OpenOCD 或 USB 探测；健康检查状态与动作统一经由 `BackendRouter.healthStatus()` 与 `handleHealthAction()` 派发。
   - `ConnectedProbes` 先基于物理 `devices` 完成选择、别名、驱动和目标校验，再附加展示 `cards`；卡片动作经 `probeCardAction` 提交后端、设备和动作标识，由宿主按最新快照校验来源、白名单、忙状态与租约，拒绝伪造或陈旧请求。
 - **可复用 OpenOCD 执行器与桥接分面工厂（`src/hardware/openocdFlashExec.js`、`src/backends/openocd/bridgedFacets.js`）**：
   - `openocdRunner.js`、`openocd/index.js` 与 `bridgedFacets.js` 共用 `src/hardware/openocdFlashExec.js` 的命令生成、verify Tcl、时钟跟踪与结果判定，以及 `src/hardware/openocdDiagnostics.js` 的逐运行实例 `createTcpPeekDrainFilter`。
@@ -120,7 +123,7 @@ flowchart TD
   - `NearDapSamplingSession` 通过共享 `StreamLivenessWatchdog`（`src/sampling/streamWatchdog.js`）独立监测保活状态与实际 `STREAM_DATA` 到达时间（静默阈值 `>= 2500 ms`），在 `30 s` 滑动窗口内执行最多 3 次有限自动恢复（含最长 `4 s` SLE 链路等待与 `neardap_stream_recovered` gap 上报），耗尽后通过 `NEARDAP_STREAM_STALLED` / `NEARDAP_SLE_LINK` 明确断线，防止永久卡死在 `0 Hz`。
   - 混合模式宿主轮询（含静态溢出项与指针/C++ `RuntimeObjectReader` 对象）在固件声明 `FW_FEAT_STREAM_MEM_BATCH` 时优先走不停流内联批量读（`executeInlineHybridPoll`），仅在固件拒绝或忙时回退 `_withSwdBus`。
   - 内置 OpenOCD 的 CMSIS-DAP TCP 驱动支持可选的 [DAPP v1 协商](openocd-build.md#dapp)。星闪烧录时，`withNearDapFlashEndpoint` 直接向 `CmsisDapTcpBridge` 透传固件 54 字节状态中计算好的 `recommendedPipeline`（受 `negotiatedLimit` 上限约束），由固件基于 `hostReady`、4M PHY、2 Mbaud、1024 B、RX DMA、`0x0C` 间隔与 RSSI 统一裁决流水线深度。
-  - 指定串口的星闪烧录成功后，扩展先停止 TCP 桥、确认 `EXIT_BIN`（固件同步解冻速率并恢复临时 HOST 角色）并排空串口 I/O，再独占保留处于 AT 模式的串口句柄。这样可避免 CH34x 再次打开时重置 WS63。空闲期不访问 SWD，也不发送心跳。`emberprobe.nearDap.flashKeepAliveMs` 默认为 30000 毫秒，范围为 0 至 120000，0 表示立即释放。外部串口工具需要等到释放后才能连接。自动选择端口、有线和 Wi-Fi 不保留句柄。
+  - 指定串口的星闪烧录成功后，扩展先停止 TCP 桥、确认 `EXIT_BIN`（固件同步解冻速率并恢复临时 HOST 角色）并排空串口 I/O，再独占保留处于 AT 模式的串口句柄。这样可避免 CH34x 再次打开时重置 WS63。空闲期不访问 SWD，也不发送心跳。默认保活 30000 毫秒，外部串口工具需要等到释放后才能连接。自动选择端口、有线和 Wi-Fi 不保留句柄。
   - 后续烧录仍需获取 `download` 租约，重新握手、创建二进制会话并验证设备身份。切换配置或操作、保活到期、扩展关闭时立即释放空闲句柄。复用句柄时遇到串口 I/O 错误或设备无法进入二进制模式，只在调用烧录任务前重开一次串口。身份不匹配和写入失败不重试。
 
 ## 核心不变量与安全边界
@@ -175,6 +178,6 @@ Webview 不再按后端名称做 `if/else` 分支，而是消费宿主推送的�
 
 ## 验证边界
 
-- **静态架构边界门禁（`scripts/backend-boundaries.js`）**：接入 `eslint.config.js`，禁止核心服务、控制器、`router.js`、`composition.js`、`extension.js`、`mainViewProvider.js`、`modernView.js` 与通用 Webview 出现后端 ID 分支（含未知后端名）、私有适配器模块导入或具体会话类直接构造；所有非兼容层遗留例外已清零（仅保留 `scripts/compat-layers.js` 登记的 4 处升级兼容层），任何过期例外直接导致 lint 失败。
+- **静态架构边界门禁（`scripts/backend-boundaries.js`）**：接入 `eslint.config.js`，覆盖核心服务、控制器、`router.js`、`composition.js`、`extension.js`、`mainViewProvider.js`、`modernView.js`、`src/debug/`、`src/mcp/`、`src/deployment/`、`src/hardware/flashCommon.js` 与通用 Webview，禁止后端 ID 分支（含未知后端名）、私有适配器与具体后端服务模块直连、具体会话类直接构造以及绕过标志（`usesOpenOcdFlow` / `usesPassiveInventoryForAgent` / `usesNativeDebugFlow`）；所有非兼容层遗留例外已清零，任何过期例外直接导致 lint 失败。
 - **软件测试（CI 必跑，不依赖硬件）**：覆盖契约归一化、路由仲裁、主后端忙时挂起、配置代次清空授权、叠加层作用域与回退、真实 `worker_threads` 工厂分发与 `drainOnStop`、RTT 传输与 OpenOCD 12 组 USB 基线（`test/openocd-entrypoints.test.js`）、全套契约一致性与被动发现零 I/O 守卫（`test/hardware-backends.test.js`、`test/helpers/backend-contract-suite.js`），以及真实组合根 + 模拟无线后端全链路零干扰与反向生命周期验收（`test/backend-isolation-guard.test.js`）。
 - **真机验证（HIL / 手工验证，不由软件测试替代）**：具体 USB / Wi-Fi / SLE 物理探针吞吐、无线丢包恢复、特定芯片 Flash 算法、J-Link 驱动切换、非 Windows 平台与最低支持版 VS Code 必须在真实硬件/平台环境单独验证并记录。
