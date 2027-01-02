@@ -232,13 +232,23 @@
             const direct = state.symbols.get(item.name);
             if (direct?.isPointer) return direct;
             const symbol = layoutSymbol(item.name);
+            if (!symbol?.compositeLayout) return item;
+            const base = baseName(item.name);
             return (
                 runtime
-                    .displayLayoutLeaves(symbol, symbol?.compositeLayout, baseName(item.name), symbol?.address, {
+                    .displayLayoutLeaves(symbol, symbol.compositeLayout, base, symbol.address, {
                         showRaw: true,
                         includePointers: true
                     })
-                    .find((leaf) => leaf.path === item.name) || item
+                    .find((leaf) => leaf.path === item.name) ||
+                runtime
+                    .displayLayoutLeaves(symbol, symbol.compositeLayout, base, symbol.address, {
+                        showRaw: false,
+                        includePointers: true,
+                        targetPath: item.name.toLowerCase()
+                    })
+                    .find((leaf) => leaf.path === item.name || leaf.displayPath === item.name) ||
+                item
             );
         }
         function displayInfo(item) {
@@ -618,8 +628,8 @@
             runtime.createVariableNotices(body, t);
             draw(body, materialized);
         }
-        function renderNest(container, layout, fieldName, path, baseAddr, offset, displayPath) {
-            renderNested(container, fieldName, layout.typeName, path, displayPath, (body, showRows) =>
+        function renderNest(container, layout, fieldName, path, baseAddr, offset, displayPath, typeName) {
+            renderNested(container, fieldName, typeName || layout.typeName, path, displayPath, (body, showRows) =>
                 renderLayout(body, layout, path, baseAddr, offset, null, displayPath, showRows)
             );
         }
@@ -630,7 +640,7 @@
             const raw = showRaw(path);
             const promoted = !raw && runtime.summaryRow(layout, path, offset);
             if (promoted) {
-                renderSummary(container, promoted, baseAddr, path, undefined, showRows);
+                renderSummary(container, promoted, baseAddr, path, layout.typeName, showRows);
                 return;
             }
             const symbol = layoutSymbol(path);
@@ -785,7 +795,16 @@
                     false
                 );
             else if (layout)
-                renderNest(container, layout, label, summary.path, baseAddr, summary.offset, summary.displayPath);
+                renderNest(
+                    container,
+                    layout,
+                    label,
+                    summary.path,
+                    baseAddr,
+                    summary.offset,
+                    summary.displayPath,
+                    typeName || layout.typeName
+                );
             else if (showRows)
                 renderLeaf(
                     container,
@@ -1046,7 +1065,11 @@
             const references = runtime.runtimeContainsReference(runtime.runtimeGraph(symbol));
             return entries.concat(
                 statics.filter(
-                    (leaf) => !leaf.isReference && !listed.has(leaf.path) && (leaf.layoutExpanded || references)
+                    (leaf) =>
+                        !leaf.isReference &&
+                        !listed.has(leaf.path) &&
+                        !(leaf.displayPath && listed.has(leaf.displayPath)) &&
+                        (leaf.layoutExpanded || references)
                 )
             );
         }

@@ -1183,6 +1183,26 @@ async function worker() {
 }
 
 (async () => {
+    scenario("Batched history enforces the same per-series time order as individual appends", () => {
+        const store = new ChartHistoryStore();
+        store.configure("p", [
+            { name: "x", type: "u32" },
+            { name: "y", type: "u32" }
+        ]);
+        store.append(
+            "p",
+            [
+                { name: "x", t: 5, value: 1 },
+                { name: "y", t: 1, value: 2 },
+                { name: "x", t: 2, value: 3 },
+                { name: "x", t: 5, value: 4 }
+            ],
+            5
+        );
+        const view = store.viewport("p", ["x", "y"], { min: 0, max: 10 }, 100);
+        assertColumn(view.series[0].arr, "v", [1, 4]);
+        assertColumn(view.series[1].arr, "v", [2]);
+    });
     await scenario("Block growth, shared-budget eviction, atomic degradation, snapshots and archive restore", capacity);
     await scenario("Viewport summaries match a point-by-point reference", summaries);
     await scenario("Pixel envelope keeps opposite transient extrema in a dense flat trace", () => {

@@ -5,7 +5,7 @@
     <description><![CDATA[
         Agent-friendly modern Cortex-M and RISC-V debugging plugin for CLion.<br/>
         Agent友好的现代化Cortex-M与RISC-V调试插件<br/>
-        Windows and Linux include modified OpenOCD (GPLv3). Download
+        Windows x64, Linux x64 and macOS ARM64 include modified OpenOCD (GPLv3). Download
         <a href="https://github.com/BakeSheep/EmberProbe-MCU-Flash-Debug/releases">emberprobe-openocd-source.tar.gz</a>
         from the matching release (omit the OS and architecture suffix), or use the direct link in the change notes.
     ]]></description>

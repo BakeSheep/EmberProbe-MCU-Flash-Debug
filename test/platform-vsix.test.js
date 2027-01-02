@@ -14,6 +14,7 @@ const identity = { name: "emberprobe", publisher: "BakeSheep", version: "1.2.3" 
 const sourceUrl =
     "https://github.com/BakeSheep/EmberProbe-MCU-Flash-Debug/releases/download/v1.2.3/emberprobe-openocd-source.tar.gz";
 const files = [
+    ["resources/openocd-darwin-arm64.tar.gz", "darwin-arm64"],
     ["resources/openocd-win32-x64.tar.gz", "win32-x64"],
     ["resources/openocd-linux-x64.tar.gz", "linux-x64"],
     ["resources/probe-rs/linux-x64/emberprobe-probe-rs", "linux-x64"],
@@ -58,6 +59,7 @@ async function run() {
             stagePackage(manifest, stage);
             assert.deepStrictEqual(fs.readdirSync(stage).sort(), ["LICENSE", "package.json", "resources"]);
             assert.deepStrictEqual(fs.readdirSync(path.join(stage, "resources")).sort(), [
+                "openocd-darwin-arm64.tar.gz",
                 "openocd-linux-x64.tar.gz",
                 "openocd-win32-x64.tar.gz"
             ]);

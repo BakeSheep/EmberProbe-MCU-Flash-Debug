@@ -390,6 +390,8 @@ function mockSession(options, overrides = {}) {
         async () => {
             const port = createFakeWorkerPort();
             const startSerials = [];
+            const plans = [];
+            const pauseReasons = [];
             const closedHandles = [];
             const handlersBySession = [];
             let failFirstReattachedStart = false;
@@ -400,6 +402,12 @@ function mockSession(options, overrides = {}) {
                 handlersBySession.push(handlers);
                 return {
                     capabilities: { drainOnStop: true },
+                    setSamplingPlan(plan, delivery) {
+                        plans.push([idx, plan, delivery.generation]);
+                    },
+                    setPauseReason(...callArgs) {
+                        pauseReasons.push([idx, ...callArgs]);
+                    },
                     async start(idleSerial = null) {
                         startSerials.push({ idx, idleSerial });
                         if (idleSerial && failFirstReattachedStart) {
@@ -442,8 +450,19 @@ function mockSession(options, overrides = {}) {
             await new Promise((r) => setImmediate(r));
             failFirstReattachedStart = true;
             port.emitHost({ reattach: true, options: { backendId: "mock-park", port: "/dev/ttyUSB1" } });
+            const plan = { graphItems: [{ name: "counter", address: 0x20000000, size: 4 }] };
+            port.emitHost({ id: 40, method: "setSamplingPlan", args: [plan], generation: 1 });
+            port.emitHost({ id: 41, method: "setPauseReason", args: ["debug"] });
             port.emitHost({ id: 5, method: "start", args: [] });
             await new Promise((r) => setImmediate(r));
+            assert.deepStrictEqual(plans, [
+                [3, plan, 1],
+                [4, plan, 1]
+            ]);
+            assert.deepStrictEqual(pauseReasons, [
+                [3, "debug"],
+                [4, "debug"]
+            ]);
             assert.strictEqual(startSerials[2].idx, 3);
             assert.strictEqual(startSerials[2].idleSerial?.id, 2);
             assertFields(startSerials[3], { idx: 4, idleSerial: null });
@@ -454,6 +473,18 @@ function mockSession(options, overrides = {}) {
             assert.deepStrictEqual(closedHandles, []);
             port.emitHost({ releaseIdle: true });
             assert.deepStrictEqual(closedHandles, [4]);
+
+            // Stop arrives before the stale handle's rejected START resumes.
+            port.emitHost({ reattach: true, options: {} });
+            port.emitHost({ id: 7, method: "stop", args: [{ parkIdle: true }] });
+            await new Promise((r) => setImmediate(r));
+            failFirstReattachedStart = true;
+            port.emitHost({ reattach: true, options: {} });
+            port.emitHost({ id: 8, method: "start", args: [] });
+            port.emitHost({ id: 9, method: "stop", args: [{ discardPending: true }] });
+            await new Promise((r) => setImmediate(r));
+            assert.strictEqual(startSerials.length, 5, "cancelled retry must not open another connection");
+            assert.strictEqual(port.sent.find((m) => m.id === 8).error.code, "NEARDAP_IO");
         }
     );
 

@@ -177,9 +177,12 @@ function invoke(op, request = null, binary = null) {
             });
         }
         if (isRuntimeTrap) {
+            // Rust allocation aborts can surface as "unreachable". A high-water mark
+            // alone says nothing about a specific trap such as an out-of-bounds access.
+            const message = String(error.message || "");
             const isOom =
-                memBytes >= WASM_OOM_THRESHOLD_BYTES ||
-                /out of memory|memory allocation|cannot allocate|allocation failed/i.test(String(error.message || ""));
+                (memBytes >= WASM_OOM_THRESHOLD_BYTES && /\bunreachable\b/i.test(message)) ||
+                /out of memory|memory allocation|cannot allocate|allocation failed/i.test(message);
             if (isOom) {
                 throw Object.assign(new Error("DWARF parser memory budget exceeded"), {
                     code: "DWARF_BUDGET_EXCEEDED",

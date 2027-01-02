@@ -8,6 +8,7 @@ const elf = require("../src/elfSymbols");
 const { ElfService } = require("../src/services/elfService");
 const runtime = require("../src/webview/runtime");
 const { render } = require("./helpers/render-webview");
+const { scenario } = require("./helpers/scenario");
 const { getModernWebviewContent } = require("../src/modernView");
 const { getLiveWatchContent } = require("../src/liveWatchView");
 const fixture = require("./fixtures/pointer-classes/elf.json");
@@ -617,6 +618,205 @@ assert.deepStrictEqual(
     ["partial.visible"]
 );
 assert.strictEqual(runtime.displayUnavailableRows(partial, "partial", 64, null, true).length, 2);
+
+scenario("runtime std::array member paths and types", () => {
+    // Runtime std::array summary keeps semantic paths (without ._M_elems) and preserves outer typeName on branches.
+    const rtArrayLayout = {
+        kind: "class",
+        typeName: "struct SampleState",
+        byteSize: 32,
+        members: [
+            {
+                name: "channels",
+                offset: 0,
+                byteSize: 32,
+                typeName: "struct std::array<SensorReading, 2>",
+                kind: "struct",
+                compositeLayout: {
+                    kind: "struct",
+                    typeName: "struct std::array<SensorReading, 2>",
+                    byteSize: 32,
+                    stdSummary: { kind: "value", targets: ["_M_elems"] },
+                    members: [
+                        {
+                            name: "_M_elems",
+                            offset: 0,
+                            byteSize: 32,
+                            typeName: "_Type",
+                            kind: "array",
+                            memberRole: "internal",
+                            compositeLayout: {
+                                kind: "array",
+                                typeName: "_Type",
+                                byteSize: 32,
+                                totalElements: 2,
+                                elementType: {
+                                    kind: "struct",
+                                    typeName: "struct SensorReading",
+                                    byteSize: 16,
+                                    compositeLayout: {
+                                        kind: "struct",
+                                        typeName: "struct SensorReading",
+                                        byteSize: 16,
+                                        members: [
+                                            {
+                                                name: "value",
+                                                offset: 0,
+                                                byteSize: 4,
+                                                typeName: "float",
+                                                watchType: "f32",
+                                                kind: "scalar"
+                                            }
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    };
+    const rtArraySymbol = {
+        name: "rtArray",
+        address: 0x24000000,
+        size: 32,
+        isComposite: true,
+        compositeLayout: rtArrayLayout,
+        runtimeLayout: {
+            root: 0,
+            types: [
+                {
+                    kind: "class",
+                    typeName: "SampleState",
+                    byteSize: 32,
+                    fields: [{ name: "channels", type: 1, offset: 0 }]
+                },
+                {
+                    kind: "class",
+                    typeName: "std::array<SensorReading, 2>",
+                    byteSize: 32,
+                    stl: "array",
+                    args: [4],
+                    fields: [{ name: "_M_elems", type: 2, offset: 0, memberRole: "internal" }]
+                },
+                { kind: "alias", typeName: "_Type", byteSize: 32, target: 3 },
+                { kind: "array", typeName: "SensorReading[2]", byteSize: 32, count: 2, target: 4 },
+                {
+                    kind: "class",
+                    typeName: "SensorReading",
+                    byteSize: 16,
+                    fields: [{ name: "value", type: 5, offset: 0 }]
+                },
+                { kind: "scalar", typeName: "float", byteSize: 4, watchType: "f32" }
+            ]
+        }
+    };
+    const rtBranches = new Map();
+    const rtLeaves = runtime.displayLayoutLeaves(rtArraySymbol, rtArrayLayout, "rtArray", rtArraySymbol.address, {
+        onBranch: (path, typeName) => rtBranches.set(path, typeName)
+    });
+    assert.deepStrictEqual(
+        rtLeaves.map((leaf) => leaf.path),
+        ["rtArray.channels[0].value", "rtArray.channels[1].value"]
+    );
+    assert.strictEqual(rtBranches.get("rtArray.channels"), "struct std::array<SensorReading, 2>");
+    const normalizedRtLeaves = require("../src/validation").normalizeWatchList(
+        rtLeaves.map((leaf) => ({ name: leaf.path, type: leaf.type })),
+        [rtArraySymbol],
+        { allowDynamicLeaf: true }
+    );
+    assert.strictEqual(normalizedRtLeaves.length, 2);
+    assert.strictEqual(normalizedRtLeaves[1].name, "rtArray.channels[1].value");
+    assert.deepStrictEqual(
+        rtLeaves.map((leaf) => leaf.address),
+        [rtArraySymbol.address, rtArraySymbol.address + 16]
+    );
+    assert.strictEqual(rtBranches.get("rtArray.channels[0]"), "struct SensorReading");
+    assert.deepStrictEqual(
+        runtime
+            .displayLayoutLeaves(rtArraySymbol, rtArrayLayout, "rtArray", rtArraySymbol.address, { showRaw: true })
+            .map((leaf) => leaf.path),
+        ["rtArray.channels._M_elems[0].value", "rtArray.channels._M_elems[1].value"]
+    );
+    for (const sidebar of [false, true]) {
+        const view = setup(sidebar, "en");
+        try {
+            view.watch([rtArraySymbol]);
+            view.variables([rtArraySymbol]);
+            const collected = view.collect(rtArraySymbol, { targetPath: "rtarray.channels[1]" });
+            assert.deepStrictEqual(
+                collected.map((leaf) => leaf.path),
+                ["rtArray.channels[1].value"]
+            );
+            // Selected semantic scalar watch retains its C++ typeName instead of falling back to f32.
+            view.watch([normalizedRtLeaves[1]]);
+            view.expandWatchBranches();
+            const typeCell = view
+                .row("rtArray.channels[1].value")
+                ?.querySelector(sidebar ? ".sb-mtype" : ".member-type");
+            assert.strictEqual(typeCell?.textContent, "float");
+            view.assertHealthy();
+        } finally {
+            view.close();
+        }
+    }
+
+    // Detached layoutExpansions inside a runtime std::array stay keyed by concrete storage path (._M_elems)
+    // so both layoutBranch lookup and normalizeWatchList (resolveLeafPath) succeed while preserving clean labels.
+    const deepLayout = clone(rtArrayLayout);
+    deepLayout.expansionGeneration = 1;
+    const expandedSensor = clone(
+        deepLayout.members[0].compositeLayout.members[0].compositeLayout.elementType.compositeLayout
+    );
+    expandedSensor.expansionGeneration = 1;
+    deepLayout.members[0].compositeLayout.members[0].compositeLayout.elementType = {
+        kind: "struct",
+        typeName: "struct SensorReading",
+        byteSize: 16,
+        unobservable: "depth-limit",
+        expansionHandle: "h0"
+    };
+    const deepSymbol = {
+        ...rtArraySymbol,
+        compositeLayout: deepLayout,
+        layoutExpansionGeneration: 1,
+        layoutExpansions: null
+    };
+    const unavailable = runtime.displayUnavailableRows(deepLayout, "rtArray", 64, deepSymbol, false);
+    assert.deepStrictEqual(
+        unavailable.map((entry) => entry.path),
+        ["rtArray.channels._M_elems[0]", "rtArray.channels._M_elems[1]"]
+    );
+    deepSymbol.layoutExpansions = { "rtArray.channels._M_elems[0]": expandedSensor };
+    const expandedLeaves = runtime.displayLayoutLeaves(deepSymbol, deepLayout, "rtArray", deepSymbol.address);
+    assert.deepStrictEqual(
+        expandedLeaves.map((leaf) => ({
+            path: leaf.path,
+            displayPath: leaf.displayPath,
+            address: leaf.address,
+            layoutExpanded: leaf.layoutExpanded,
+            staticRuntimeStorage: leaf.staticRuntimeStorage
+        })),
+        [
+            {
+                path: "rtArray.channels._M_elems[0].value",
+                displayPath: "rtArray.channels[0].value",
+                address: deepSymbol.address,
+                layoutExpanded: true,
+                staticRuntimeStorage: true
+            }
+        ]
+    );
+    const normalizedExpanded = require("../src/validation").normalizeWatchList(
+        [{ name: expandedLeaves[0].path, type: expandedLeaves[0].type }],
+        [deepSymbol]
+    );
+    assert.strictEqual(normalizedExpanded.length, 1);
+    assert.strictEqual(normalizedExpanded[0].name, "rtArray.channels._M_elems[0].value");
+    assert.strictEqual(normalizedExpanded[0].address, deepSymbol.address);
+    assert.strictEqual(normalizedExpanded[0].layoutExpanded, true);
+});
 
 console.log(
     "Pointer display, summaries, raw state, chart exclusion and saved paths passed / both webviews, DWARF 4 and 5"

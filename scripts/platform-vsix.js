@@ -10,8 +10,7 @@ const RELEASE_VSIX_PATHS = RELEASE_VSIX_TARGETS.map((target) => `dist/emberprobe
 const TIMER_ROOT = "dist/sampling-timer/node_modules/";
 
 function includesPlatformFile(file, target) {
-    if (/^resources\/openocd-[^/]+\.tar\.gz$/.test(file))
-        return target !== "darwin-arm64" && file === `resources/openocd-${target}.tar.gz`;
+    if (/^resources\/openocd-[^/]+\.tar\.gz$/.test(file)) return file === `resources/openocd-${target}.tar.gz`;
     if (file.startsWith("resources/probe-rs/")) return file.startsWith(`resources/probe-rs/${target}/`);
     if (file.startsWith("resources/driver-helper/"))
         return target === "win32-x64" && file.startsWith("resources/driver-helper/win32-x64/");

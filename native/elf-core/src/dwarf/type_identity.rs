@@ -425,9 +425,18 @@ pub fn normalize_type_declarations_bounded(
     graph: &mut DwarfGraph,
     check_budget: &mut dyn FnMut(usize) -> bool,
 ) -> bool {
+    type Scopes = HashMap<String, Vec<u64>>;
     struct DefGroup {
         shared: Vec<u64>,
-        units: HashMap<Option<usize>, HashMap<String, Vec<u64>>>,
+        units: HashMap<Option<usize>, Scopes>,
+    }
+
+    // Track allocated slots, including spare capacity, without rescanning every
+    // scope and candidate vector after each definition.
+    fn push_ref(refs: &mut Vec<u64>, r: u64, bytes: &mut usize) {
+        let old = refs.capacity();
+        refs.push(r);
+        *bytes += (refs.capacity() - old) * size_of::<u64>();
     }
 
     // Collect declaration-only type DIEs and their base names first.
@@ -442,6 +451,11 @@ pub fn normalize_type_declarations_bounded(
             } else if graph.qualified_type_names.contains_key(&r) {
                 decl_refs.push(r);
                 has_unnamed_qualified_decl = true;
+            } else {
+                continue;
+            }
+            if !check_budget(decl_refs.capacity() * 8 + decl_names.capacity() * 8) {
+                return false;
             }
         }
     }
@@ -451,29 +465,19 @@ pub fn normalize_type_declarations_bounded(
 
     let mut definitions: HashMap<(u16, String), DefGroup> = HashMap::new();
     let mut specifications: HashMap<u64, Vec<u64>> = HashMap::new();
-    let mut temp_str_bytes: usize = 0;
+    let mut nested_bytes: usize = 0;
 
     let estimate = |decl_refs: &Vec<u64>,
                     decl_names: &HashSet<StrId>,
                     definitions: &HashMap<(u16, String), DefGroup>,
                     specifications: &HashMap<u64, Vec<u64>>,
-                    temp_str_bytes: usize| {
+                    nested_bytes: usize| {
         decl_refs.capacity() * 8
             + decl_names.capacity() * 8
-            + definitions.capacity() * 80
+            + definitions.capacity() * size_of::<((u16, String), DefGroup)>()
             + specifications.capacity() * 32
-            + temp_str_bytes
+            + nested_bytes
     };
-
-    if !check_budget(estimate(
-        &decl_refs,
-        &decl_names,
-        &definitions,
-        &specifications,
-        temp_str_bytes,
-    )) {
-        return false;
-    }
 
     for &(r, ref die) in &graph.dies {
         if !is_type_tag(die.tag) || die.is_decl() {
@@ -503,21 +507,24 @@ pub fn normalize_type_declarations_bounded(
             let key = (type_family(die.tag), qname.into_owned());
             let inserted_key = !definitions.contains_key(&key);
             if inserted_key {
-                temp_str_bytes = temp_str_bytes.saturating_add(key.1.capacity() + 64);
+                nested_bytes += key.1.capacity();
             }
             let group = definitions.entry(key).or_insert_with(|| DefGroup {
                 shared: Vec::new(),
                 units: HashMap::new(),
             });
-            let unit_map = group.units.entry(die.unit_id_opt()).or_default();
-            if !unit_map.contains_key(&scope_str) {
-                temp_str_bytes = temp_str_bytes.saturating_add(scope_str.capacity() + 48);
+            let old_units = group.units.capacity();
+            let scopes = group.units.entry(die.unit_id_opt()).or_default();
+            let old_scopes = scopes.capacity();
+            if !scopes.contains_key(&scope_str) {
+                nested_bytes += scope_str.capacity();
             }
-            unit_map.entry(scope_str).or_default().push(r);
-            temp_str_bytes = temp_str_bytes.saturating_add(8);
+            push_ref(scopes.entry(scope_str).or_default(), r, &mut nested_bytes);
+            nested_bytes += (scopes.capacity() - old_scopes) * size_of::<(String, Vec<u64>)>();
+            nested_bytes +=
+                (group.units.capacity() - old_units) * size_of::<(Option<usize>, Scopes)>();
             if !is_cu_local {
-                group.shared.push(r);
-                temp_str_bytes = temp_str_bytes.saturating_add(8);
+                push_ref(&mut group.shared, r, &mut nested_bytes);
             }
         }
 
@@ -530,8 +537,11 @@ pub fn normalize_type_declarations_bounded(
                 && (!(spec_local || is_cu_local) || decl.unit_id_opt() == die.unit_id_opt())
             {
                 mutated = true;
-                specifications.entry(sref).or_default().push(r);
-                temp_str_bytes = temp_str_bytes.saturating_add(8);
+                push_ref(
+                    specifications.entry(sref).or_default(),
+                    r,
+                    &mut nested_bytes,
+                );
             }
         }
 
@@ -541,7 +551,7 @@ pub fn normalize_type_declarations_bounded(
                 &decl_names,
                 &definitions,
                 &specifications,
-                temp_str_bytes,
+                nested_bytes,
             ))
         {
             return false;
@@ -591,7 +601,7 @@ pub fn normalize_type_declarations_bounded(
         } else {
             let opt_refs: Vec<Option<u64>> = cands.iter().copied().map(Some).collect();
             let res = choose_equivalent_type(&opt_refs, graph, &mut comparer).flatten();
-            temp_str_bytes = temp_str_bytes.saturating_add(cands.len() * 8 + 48);
+            nested_bytes += cands.len() * 8;
             choices.insert(cands.clone(), res);
             res
         };
@@ -603,9 +613,11 @@ pub fn normalize_type_declarations_bounded(
             &decl_names,
             &definitions,
             &specifications,
-            temp_str_bytes,
+            nested_bytes,
         ) + redirects.capacity() * 24
-            + choices.capacity() * 48;
+            + choices.capacity() * 48
+            + comparer.recent.capacity() * size_of::<((Option<u64>, Option<u64>), CachedCompare)>()
+            + comparer.recent_order.capacity() * size_of::<(Option<u64>, Option<u64>)>();
         if !check_budget(total) {
             return false;
         }

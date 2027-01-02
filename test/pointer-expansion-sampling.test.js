@@ -229,13 +229,28 @@ const member = (tree, name) => tree.members.find((entry) => entry.name === name)
         { name: "g.node.value.inner.x", type: "i32", address: base, runtimeOwner: "g.node.value" }
     ]);
     assert.strictEqual(merged.find((item) => item.name === "g.node.value.inner.x").runtimeOwner, "g.node.value");
-    assert.deepStrictEqual(
-        buildChartHistoryItems([watches[1]], elf, [
-            { name: "g.node.value.a", type: "i32", runtimeOwner: "g.node.value" }
-        ]),
-        [watches[1]],
-        "leaves of a removed runtime object are dropped"
-    );
+    await scenario("chart history keeps scalar identity without acquisition layouts", () => {
+        const item = { ...watches[1], layoutExpansions: [".inner"] };
+        const { runtimeLayout, compositeLayout, layoutExpansions, ...descriptor } = item;
+        assert.ok(runtimeLayout);
+        assert.strictEqual(compositeLayout, null);
+        assert.deepStrictEqual(layoutExpansions, [".inner"]);
+        const leaf = { name: item.name, type: item.type, address: item.address, runtimeOwner: watches[0].name };
+        assert.deepStrictEqual(
+            buildChartHistoryItems([watches[0], item], elf, [leaf]),
+            [{ ...leaf, ...descriptor }],
+            "merging a sampled member retains its runtime owner and scalar descriptor"
+        );
+        assert.deepStrictEqual(
+            buildChartHistoryItems([item], elf, [
+                leaf,
+                { name: "g.node.value.a", type: "i32", runtimeOwner: watches[0].name }
+            ]),
+            [descriptor],
+            "explicit scalar survives removal of its runtime owner, without the acquisition layout"
+        );
+        assert.strictEqual(item.runtimeLayout, runtimeLayout, "history projection does not mutate the watch");
+    });
 
     // Host: expanded-only records opened parts; off records everything parsed; both reach the archive.
     const Provider = loadProvider({});
@@ -279,6 +294,10 @@ const member = (tree, name) => tree.members.find((entry) => entry.name === name)
     panelWatches = watches;
     p._historyFeed.configure(entry, 2000);
     assert.strictEqual(entry.historyItems.find((item) => item.name === "g.node.value.inner.x").historyFromMs, 1010);
+    const explicitHistory = entry.historyItems.find((item) => item.name === "g.node.value.inner.x");
+    assert.strictEqual(explicitHistory.runtimeLayout, undefined, "history configuration excludes the runtime graph");
+    assert.strictEqual(explicitHistory.compositeLayout, undefined);
+    assert.ok(watches[1].runtimeLayout, "the acquisition watch retains its runtime graph");
     assert.strictEqual(store.scopes.get("w").series.get("g.node.value.inner.x").count, 2);
     panelWatches = [];
     p._historyFeed.configure(entry, 3000);

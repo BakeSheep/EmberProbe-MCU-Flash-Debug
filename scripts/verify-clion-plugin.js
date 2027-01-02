@@ -121,7 +121,15 @@ async function buildExpectedEntries(
     for (const archive of openOcdManifest.archives) {
         if (archive.platform === target) addFile(`resources/${archive.file}`);
     }
-    for (const file of [...PATCHES, "README.md", "build-lock.json", "build.sh", "prepare-build.js", "rebuild.sh"]) {
+    for (const file of [
+        ...PATCHES,
+        "README.md",
+        "build-lock.json",
+        "build.sh",
+        "build-darwin.sh",
+        "prepare-build.js",
+        "rebuild.sh"
+    ]) {
         addFile(`native/openocd/${file}`);
     }
     addFile("native/vendor/libwdi/COPYING");

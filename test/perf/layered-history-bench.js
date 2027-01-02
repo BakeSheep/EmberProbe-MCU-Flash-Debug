@@ -115,7 +115,9 @@ function run(w, state, Store, transport, channels, seconds) {
                     key: w.chartHistoryConfig().configKey,
                     span: span * 1000,
                     time: w.chartState.x.max,
-                    dataMax: range.max,
+                    // Pin both draws to this step. Wall time during a slow draw must not
+                    // advance the display clock past the next scripted 20 ms translation.
+                    dataMax: w.chartState.x.max,
                     interval: 80,
                     committedAt: w.performance.now(),
                     frameAt: w.performance.now()

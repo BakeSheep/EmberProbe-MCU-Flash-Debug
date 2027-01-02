@@ -22,7 +22,7 @@ CI 在 Windows x64、Linux x64 和 macOS ARM64 上构建及测试。Release 汇�
 
 本地用 `npm run package` 生成 `dist/emberprobe.vsix`。它先运行一次 bundle，再按 `package.json` 的 `files` 清单把文件复制到临时目录，保留本机已有的各平台资源。VSCE 只扫描暂存目录，仍执行敏感信息检查。新增运行时文件时要更新清单。打包结束后自动清理临时目录。
 
-每份发布包提供对应平台的 probe-rs helper。Windows 和 Linux 包还包含各自的 OpenOCD、XR-DAP 和采样计时器，Windows 包包含 libwdi 与驱动 helper。macOS ARM64 使用系统安装的 OpenOCD。其他平台可自行构建开发包。
+每份发布包提供对应平台的 probe-rs helper 和内置 OpenOCD。Windows 和 Linux 包还包含各自的 XR-DAP 和采样计时器，Windows 包另包含 libwdi 与驱动 helper。其他平台可自行构建开发包。
 CI 在各平台用隔离的 VS Code 配置安装开发 VSIX，验证扩展启动、helper 协议版本、完整性拒绝和缺包诊断。可用 `node test/e2e/runPackaged.js dist/emberprobe.vsix` 复跑。验证分平台包时传入文件和平台，例如 `node test/e2e/runPackaged.js dist/emberprobe-win32-x64.vsix win32-x64`。Linux 无桌面环境使用 `xvfb-run -a`。实板结果单独记录。
 
 本地运行 `npm run test:e2e` 或 `node test/e2e/runPackaged.js` 时，测试优先使用已安装的 VS Code，并隔离用户配置和扩展目录。Windows 会从 PATH 中的 `bin/code.cmd` 和常见安装目录查找，macOS 和 Linux 会检查常见安装目录。找不到时下载 CI 使用的 1.147.0。各工作区按版本和平台共用 `~/.cache/emberprobe/vscode`。本地可设置 `EMBERPROBE_VSCODE_VERSION=1.85.2` 等完整版本号来测试指定版本，取消该变量即可恢复自动选择。CI 始终使用固定版本。
@@ -79,10 +79,10 @@ git add package.json package-lock.json
 
 ### 内置 OpenOCD 资源
 
-Windows/Linux x64 随包使用 EmberProbe scatter 补丁构建。更新补丁、构建锁或构建配方后，按
-[`native/openocd/README.md`](../../native/openocd/README.md) 在固定 Debian 10 XBB 镜像中重新生成双平台资源和对应源码；
+Windows x64、Linux x64 和 macOS ARM64 随包使用 EmberProbe scatter 补丁构建。更新补丁、构建锁或构建配方后，按
+[`docs/design/openocd-build.md`](../design/openocd-build.md) 与 [`native/openocd/README.md`](../../native/openocd/README.md) 在固定 Debian 10 XBB 镜像和 Apple Silicon 上重新生成三平台资源和对应源码；
 用 `npm run openocd:package -- --input test-results/openocd-scatter-release` 暂存校验后整体更新并审查提交。
-普通发布不重新编译 OpenOCD。CI 在 Windows/Linux 执行 `npm run check:openocd-bundle` 的无硬件检查，
+普通发布不重新编译 OpenOCD。CI 在 Windows/Linux/macOS 执行 `npm run check:openocd-bundle` 的无硬件检查并在 Apple Silicon 上实测解压后的双包，
 `npm run package:platforms` 检查三个发布包内的 OpenOCD 资源、构建来源和许可证。
 
 `native/openocd/emberprobe-openocd-source.tar.gz` 必须与运行时资源和清单一起维护。

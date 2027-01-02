@@ -61,6 +61,9 @@ const HOST_POLL_HYBRID_BUDGET_MS = 180;
 const HOST_POLL_HYBRID_INTERVAL_MS = 500;
 const HOST_POLL_INITIAL_HYBRID_DELAY_MS = 25;
 const HOST_POLL_WRITE_YIELD_MS = 25;
+// TCP and serial parsers can dispatch an entire read before the START promise resumes.
+// Bound this short-lived queue even if unsolicited data arrives without a reply.
+const MAX_START_BATCHES = 2048;
 const DRAIN_FINAL_TIMEOUT_MS = 120;
 const WIRED_HYBRID_DRAIN_TIMEOUT_MS = 40;
 const STOP_DELIVERY_CUTOFF_MS = 300;
@@ -74,6 +77,25 @@ function nearDapSwdError(code, message, extra = {}) {
               ? `NEARDAP_${code.slice(4)}`
               : code || "NEARDAP_STATUS";
     return nearDapError(mapped, message, { retryable: false, ...extra });
+}
+
+// Keep the compiled plan's identity for reconfiguration and SWD resume checks.
+function streamDecodePlan(plan, startRsp) {
+    if (plan.autoMaxRate && startRsp?.actualRateHz > 0) {
+        const actualHz = startRsp.actualRateHz;
+        const sidebarHz = 1000 / SIDEBAR_INTERVAL_MS;
+        const nextSidebarDiv = Math.max(1, Math.round(actualHz / sidebarHz));
+        return {
+            ...plan,
+            periodMs: 1000 / actualHz,
+            reads: plan.reads.map((read) => ({
+                ...read,
+                sidebarDiv: read.inSidebar ? nextSidebarDiv : 0
+            }))
+        };
+    }
+
+    return plan;
 }
 
 const NEAR_DAP_SAMPLING_LIMITS = normalizeSamplingLimits({
@@ -152,6 +174,8 @@ class NearDapSamplingSession {
         this._planError = null;
         this._delivery = null;
         this._stream = null;
+        this._startingBatches = null;
+        this._discardPending = false;
         this._hostPollTimer = null;
         this._hostPolling = null;
         this._runtimePlans = new Map();
@@ -341,7 +365,7 @@ class NearDapSamplingSession {
     stats() {
         const unlimited = this._plan?.unlimited === true;
         const unlimitedActive = this.unlimitedActive;
-        const compiled = this._stream?.plan || this._compiled;
+        const compiled = this._stream?.decodePlan || this._compiled;
         const periodMs = compiled
             ? compiled.graphNames.length
                 ? compiled.periodMs
@@ -507,6 +531,7 @@ class NearDapSamplingSession {
                 if (this.samplingEnabled && this._compiled) {
                     await this._startSamplingLocked();
                 }
+                if (this.stopped) return false;
                 this.handlers.onConnectionConfirmed?.();
                 return true;
             } catch (error) {
@@ -565,6 +590,7 @@ class NearDapSamplingSession {
                 sameHardwareStreamConfig(this._stream.plan, this._compiled)
             ) {
                 this._stream.plan = this._compiled;
+                this._stream.decodePlan = streamDecodePlan(this._compiled, this._stream.startRsp);
                 this._stream.delivery = this._delivery;
                 this._syncHostPollingLocked(this._compiled);
                 return;
@@ -637,7 +663,7 @@ class NearDapSamplingSession {
         }
     }
 
-    async _startStreamLocked(plan = this._compiled, { preserveThroughput = false, fromWatchdogRecovery = false } = {}) {
+    async _startStreamLocked(plan = this._compiled, { resumeGap = null, fromWatchdogRecovery = false } = {}) {
         if (!plan || !plan.streamVars.length || !this.transport?.isOpen || this.stopped) return;
         if (!this.statusInfo?.streamSupported) {
             throw nearDapError(
@@ -647,7 +673,7 @@ class NearDapSamplingSession {
             );
         }
         const delivery = this._delivery;
-        if (!preserveThroughput) this._resetThroughput();
+        if (!resumeGap) this._resetThroughput();
 
         const keepaliveMs = resolveStreamKeepaliveMs(this);
         const enableSkipSwdErr = this.options.skipSwdErr !== false;
@@ -658,36 +684,34 @@ class NearDapSamplingSession {
         if (enableSkipSwdErr) flags |= STREAM_FLAG_SKIP_SWD_ERR;
         if (plan.autoMaxRate) flags |= STREAM_FLAG_AUTO_MAX_RATE;
         if (enableIsolateFault) flags |= STREAM_FLAG_ISOLATE_FAULT;
-        const startRsp = await this.transport.streamStart(plan.streamVars, plan.sampleRateHz, {
-            swdClockHz: this._activeClockHz,
-            flags,
-            maxBatchBytes: plan.maxBatchBytes,
-            maxFlushMs: plan.maxFlushMs,
-            apIndex: this.memoryAp,
-            cswBase: this.swd?.cswBase || 0,
-            keepaliveMs,
-            resetCounters: !preserveThroughput
-        });
-
-        let activePlan = plan;
-        if (plan.autoMaxRate && startRsp?.actualRateHz > 0) {
-            const actualHz = startRsp.actualRateHz;
-            const sidebarHz = 1000 / SIDEBAR_INTERVAL_MS;
-            const nextSidebarDiv = Math.max(1, Math.round(actualHz / sidebarHz));
-            activePlan = {
-                ...plan,
-                periodMs: 1000 / actualHz,
-                reads: plan.reads.map((read) => ({
-                    ...read,
-                    sidebarDiv: read.inSidebar ? nextSidebarDiv : 0
-                }))
-            };
+        const pending = [];
+        this._startingBatches = pending;
+        let startRsp;
+        try {
+            startRsp = await this.transport.streamStart(plan.streamVars, plan.sampleRateHz, {
+                swdClockHz: this._activeClockHz,
+                flags,
+                maxBatchBytes: plan.maxBatchBytes,
+                maxFlushMs: plan.maxFlushMs,
+                apIndex: this.memoryAp,
+                cswBase: this.swd?.cswBase || 0,
+                keepaliveMs,
+                resetCounters: !resumeGap
+            });
+        } finally {
+            this._startingBatches = null;
+        }
+        if (this.connectionFailed) throw nearDapError("NEARDAP_IO", "Near-DAP disconnected during stream start");
+        if (pending.length > MAX_START_BATCHES) {
+            throw nearDapError("NEARDAP_PROTOCOL", "Too many Near-DAP stream batches before START completed");
         }
 
+        const decodePlan = streamDecodePlan(plan, startRsp);
         this._faultedVarMask = 0n;
         this.swd?.invalidateCache();
         this._stream = {
-            plan: activePlan,
+            plan,
+            decodePlan,
             delivery,
             sessionId: startRsp.sessionId,
             startRsp,
@@ -704,9 +728,15 @@ class NearDapSamplingSession {
         this._watchdog.start(this._stream, {
             keepaliveMs,
             fromRecovery: fromWatchdogRecovery,
-            maxFlushMs: activePlan.maxFlushMs,
-            periodMs: activePlan.periodMs
+            maxFlushMs: decodePlan.maxFlushMs,
+            periodMs: decodePlan.periodMs
         });
+        if (resumeGap && !this._discardPending) {
+            const { startT, reason, delivery } = resumeGap;
+            const endT = Math.max(startT ?? 0, this.clock.sampleNow?.() ?? this.clock.now());
+            this.handlers.onSampleGap?.({ startT: startT ?? endT, endT, reason }, delivery);
+        }
+        for (const { seq, payload, rxMs } of pending) this._handleStreamData(seq, payload, rxMs);
     }
 
     async _stopStreamLocked({ discardPending = false, drainTimeoutMs = DRAIN_FINAL_TIMEOUT_MS } = {}) {
@@ -763,7 +793,12 @@ class NearDapSamplingSession {
 
     _handleStreamData(_seq, payload, _rxMs) {
         const stream = this._stream;
-        if (!stream || this.connectionFailed) return;
+        if (this.connectionFailed || this._discardPending) return;
+        if (!stream) {
+            const pending = this._startingBatches;
+            if (pending && pending.length <= MAX_START_BATCHES) pending.push({ seq: _seq, payload, rxMs: _rxMs });
+            return;
+        }
         let batch;
         try {
             batch = parseStreamBatch(payload, stream.plan.varSizes);
@@ -771,6 +806,19 @@ class NearDapSamplingSession {
             return;
         }
         if (batch.sessionId !== stream.sessionId) return;
+        // Compare serial numbers modulo 2^32 before changing watchdog, fault or drain state.
+        const previous = stream.sync.lastFrameSeq;
+        if (previous !== null && ((batch.frameSeq - previous) | 0) <= 0) {
+            if (
+                batch.isFinal &&
+                batch.frameSeq === previous &&
+                !batch.samples?.length &&
+                this._finalBatchWaiter?.sessionId === batch.sessionId
+            ) {
+                this._finalBatchWaiter.onFinal();
+            }
+            return;
+        }
         stream.receivedBatches = (stream.receivedBatches || 0) + 1;
         this._watchdog.noteStreamData(stream, _rxMs);
         if (stream.stopDeliveryCutoffMs !== undefined && this._nowMs() > stream.stopDeliveryCutoffMs) {
@@ -788,7 +836,13 @@ class NearDapSamplingSession {
         }
 
         const hostNowMs = this.clock.sampleNow?.() ?? this.clock.now();
-        const decoded = decodeStreamBatchToFrames(batch, stream.plan, stream.sync, hostNowMs, this._faultedVarMask);
+        const decoded = decodeStreamBatchToFrames(
+            batch,
+            stream.decodePlan,
+            stream.sync,
+            hostNowMs,
+            this._faultedVarMask
+        );
         this._sampleClock.advanceToUs(stream.sync.lastDeliveredUs);
 
         if (batch.hadOverrun) {
@@ -808,7 +862,7 @@ class NearDapSamplingSession {
         }
         if (batch.hadRingDrop && !decoded.gaps.length) {
             this.handlers.onSampleGap?.(
-                { reason: "neardap_ring_drop", droppedFrames: 0, t: hostNowMs },
+                { reason: "neardap_ring_drop", droppedFrames: 0, startT: hostNowMs, endT: hostNowMs, t: hostNowMs },
                 stream.delivery
             );
         }
@@ -1055,12 +1109,10 @@ class NearDapSamplingSession {
             if (this.stopped || this.connectionFailed || !this.samplingEnabled || !this._compiled?.streamVars?.length) {
                 return;
             }
-            await this._startStreamLocked(this._compiled, { preserveThroughput: true, fromWatchdogRecovery: true });
-            const gapEndT = Math.max(gapStartT, this.clock.sampleNow?.() ?? this.clock.now());
-            this.handlers.onSampleGap?.(
-                { startT: gapStartT, endT: gapEndT, reason: "neardap_stream_recovered" },
-                stream.delivery
-            );
+            await this._startStreamLocked(this._compiled, {
+                fromWatchdogRecovery: true,
+                resumeGap: { startT: gapStartT, reason: "neardap_stream_recovered", delivery: stream.delivery }
+            });
         });
     }
 
@@ -1133,12 +1185,9 @@ class NearDapSamplingSession {
             this._compiled === streamPlan
         ) {
             try {
-                await this._startStreamLocked(streamPlan, { preserveThroughput: true });
-                const gapEndT = Math.max(gapStartT ?? 0, this.clock.sampleNow?.() ?? this.clock.now());
-                this.handlers.onSampleGap?.(
-                    { startT: gapStartT ?? gapEndT, endT: gapEndT, reason: "neardap_swd_bus_pause" },
-                    streamDelivery
-                );
+                await this._startStreamLocked(streamPlan, {
+                    resumeGap: { startT: gapStartT, reason: "neardap_swd_bus_pause", delivery: streamDelivery }
+                });
             } catch (resumeError) {
                 // Never overwrite a completed task result (e.g. writeAndVerify) or its original failure.
                 this._handleSessionFailure(resumeError);
@@ -1410,6 +1459,7 @@ class NearDapSamplingSession {
 
     async stop({ discardPending = false, park = null } = {}) {
         this.stopped = true;
+        this._discardPending ||= discardPending;
         this.samplingEnabled = false;
         this._cancelHostPoll();
         this._cancelKeepalive();
