@@ -4,6 +4,28 @@ const { assertFields } = require("./helpers/assertions");
 const { FaultService } = require("../src/services/faultService");
 const { withService } = require("./helpers/service-fixture");
 (async () => {
+    const { scenario } = require("./helpers/scenario");
+    await scenario("Standalone fault reads reject non-ARM ELF before yielding RTT", async () => {
+        const { AgentOperations } = require("../src/services/agentOperations");
+        const calls = [];
+        const ops = new AgentOperations(
+            {
+                _backendRouter: {
+                    requireOperation: () => ({ facet: { read: () => calls.push("read") } }),
+                    assertOperationCurrent() {}
+                },
+                _elfService: { load: async () => ({ elf: { machine: 243 } }) },
+                _probeCoordinator: new (require("../src/probeCoordinator").ProbeCoordinator)(),
+                _sampling: {},
+                debugLaunch: { liveSession: () => false },
+                _rtt: { yieldOwnSession: () => calls.push("yield") },
+                _commandContext: () => ({})
+            },
+            { vscode: {} }
+        );
+        await assert.rejects(ops.readFault(), { code: "FAULT_READ_UNSUPPORTED" });
+        assert.deepStrictEqual(calls, []);
+    });
     await withService(async (fixture) => {
         const fault = new FaultService(
             {

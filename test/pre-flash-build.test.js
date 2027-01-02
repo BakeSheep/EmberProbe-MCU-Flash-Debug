@@ -2,6 +2,9 @@
 
 const assert = require("assert");
 const path = require("path");
+const fs = require("fs");
+const os = require("os");
+const { minimalElf } = require("./helpers/elf-fixture");
 const EventEmitter = require("events");
 const { scenario } = require("./helpers/scenario");
 const { bindFrontendSettings } = require("../src/services/frontendSettings");
@@ -14,11 +17,12 @@ const {
     runPreFlashBuild
 } = require("../src/services/preFlashBuild");
 
-function createFakeSpawn({ exitCode = 0, exitSignal = null, error = null, stdout = "", stderr = "" } = {}) {
+function createFakeSpawn({ exitCode = 0, exitSignal = null, error = null, stdout = "", stderr = "", pid } = {}) {
     const calls = [];
     const spawnFn = (command, args, options) => {
         calls.push({ command, args, options });
         const child = new EventEmitter();
+        if (pid !== undefined) child.pid = pid;
         child.stdout = new EventEmitter();
         child.stderr = new EventEmitter();
         child.exitCode = null;
@@ -123,6 +127,8 @@ function createVscodeStub({
     isTrusted = true,
     cmakeTools = null,
     executeCommand = async () => 0,
+    make = null,
+    root = undefined,
     workspaceFolders = []
 } = {}) {
     const events = [];
@@ -133,12 +139,14 @@ function createVscodeStub({
             events.push(["saveAll", includeUntitled]);
             return true;
         },
-        getConfiguration: () => ({
+        getWorkspaceFolder: () => (root ? { uri: { fsPath: root } } : undefined),
+        getConfiguration: (_, resource) => ({
             inspect: (key) =>
                 key === "flash.buildBeforeFlash" && explicitSetting !== undefined
                     ? { workspaceValue: explicitSetting }
                     : undefined,
             get: (key, fallback) => {
+                if (key === "flash.make" && resource?.fsPath === root) return make;
                 if (key === "flash.buildBeforeFlash") {
                     return explicitSetting !== undefined ? explicitSetting : buildBeforeFlash;
                 }
@@ -149,6 +157,7 @@ function createVscodeStub({
     const vscode = {
         workspace,
         env: { language: "zh-CN" },
+        Uri: { file: (fsPath) => ({ fsPath }) },
         extensions: { getExtension: () => cmakeTools },
         commands: {
             executeCommand: async (...args) => {
@@ -305,7 +314,11 @@ function createVscodeStub({
             diagnosticTail: "built"
         });
         assert.deepStrictEqual(okSpawn.calls, [
-            { command: "cmake", args: ["--build", buildDir], options: { cwd: buildDir, shell: false } }
+            {
+                command: "cmake",
+                args: ["--build", buildDir],
+                options: { cwd: buildDir, shell: false, windowsHide: true }
+            }
         ]);
 
         // Failure carries stage, exitCode, buildDir and sanitized diagnosticTail (stripping Bearer tokens).
@@ -326,6 +339,7 @@ function createVscodeStub({
                 }),
             (error) => {
                 assert.strictEqual(error.code, "flash.buildFailed");
+                assert.deepStrictEqual(error.i18nParams, { code: 2, tool: "CMake" });
                 assert.strictEqual(error.details.stage, "build");
                 assert.strictEqual(error.details.exitCode, 2);
                 assert.strictEqual(error.details.buildDir, buildDir);
@@ -361,6 +375,182 @@ function createVscodeStub({
                 }),
             { i18nKey: "flash.buildDirNotFound" }
         );
+    });
+
+    await scenario(
+        "Make uses the selected workspace, one goal and the selected output even with CMake Tools",
+        async () => {
+            const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ep-make-")));
+            try {
+                const cwd = path.join(root, "my firmware");
+                fs.mkdirSync(cwd);
+                const elfPath = path.join(cwd, "board.elf");
+                const make = { cwd: "my firmware", target: "release", elf: "board.elf" };
+                const { vscode, events } = createVscodeStub({ make, root, cmakeTools: { isActive: true } });
+                const host = {};
+                const run = (fake, extra = {}) =>
+                    runPreFlashBuild({ host, vscode, elfPath, ...extra, deps: { spawn: fake.spawnFn, ...extra.deps } });
+                const ok = createFakeSpawn();
+                await assert.rejects(run(ok), { code: "flash.makeFileMissing" });
+                if (process.platform !== "win32") {
+                    fs.symlinkSync(path.join(cwd, "missing-target"), path.join(cwd, "Makefile"));
+                    await assert.rejects(run(ok), { code: "flash.makeFileMissing" });
+                    fs.unlinkSync(path.join(cwd, "Makefile"));
+                }
+                fs.writeFileSync(path.join(cwd, "Makefile"), "");
+                for (const target of ["-f", "--eval=abc", "x=y", "a b", "a;echo", "x\ncat", 42]) {
+                    make.target = target;
+                    await assert.rejects(run(ok), { code: "flash.makeConfig" });
+                }
+                make.target = "release";
+                make.cwd = "..";
+                await assert.rejects(run(ok), { code: "flash.makeConfig" });
+                make.cwd = "my firmware/Makefile/sub";
+                await assert.rejects(run(ok), { code: "flash.makeConfig" });
+                make.cwd = "my firmware";
+                make.elf = "Makefile/board.elf";
+                await assert.rejects(run(ok), { code: "flash.makeElf" });
+                make.elf = "other.elf";
+                await assert.rejects(run(ok), { code: "flash.makeElf" });
+                make.elf = "board.elf";
+                if (process.platform !== "win32") {
+                    fs.symlinkSync(path.join(cwd, "Makefile"), elfPath);
+                    await assert.rejects(run(ok), { code: "flash.makeElf" });
+                    fs.unlinkSync(elfPath);
+                }
+                assert.strictEqual(ok.calls.length, 0);
+                const terminalOutput = [];
+                vscode.window = { createTerminal() {} };
+                host._flashService = {
+                    runner: {
+                        acquireTerminal: () => ({
+                            writeEmitter: { fire: (chunk) => terminalOutput.push(chunk) }
+                        })
+                    }
+                };
+                await assert.rejects(run(ok), { code: "flash.makeElf" });
+                assert(terminalOutput.some((line) => line.includes("Make build output is missing or invalid")));
+                fs.writeFileSync(elfPath, "not firmware");
+                await assert.rejects(run(ok), { code: "flash.makeElf" });
+                fs.writeFileSync(elfPath, minimalElf());
+                assert.deepStrictEqual(await run(ok), {
+                    tool: "make",
+                    stage: "build",
+                    buildDir: cwd,
+                    exitCode: 0,
+                    code: 0
+                });
+                assert.deepStrictEqual(ok.calls.at(-1), {
+                    command: "make",
+                    args: ["-f", "Makefile", "--", "release"],
+                    options: { cwd, shell: false, windowsHide: true, detached: process.platform !== "win32" }
+                });
+                if (process.platform === "win32") {
+                    const lowerRoot = root[0].toLowerCase() + root.slice(1);
+                    const upperElf = elfPath[0].toUpperCase() + elfPath.slice(1);
+                    const driveStub = createVscodeStub({ make, root: lowerRoot });
+                    assert.deepStrictEqual(
+                        await runPreFlashBuild({
+                            host: {},
+                            vscode: driveStub.vscode,
+                            elfPath: upperElf,
+                            deps: { spawn: ok.spawnFn }
+                        }),
+                        { tool: "make", stage: "build", buildDir: cwd, exitCode: 0, code: 0 }
+                    );
+                }
+                delete make.target;
+                await run(ok);
+                assert.deepStrictEqual(ok.calls.at(-1).args, ["-f", "Makefile"]);
+
+                // Keep both spellings where possible. Otherwise replace the file to change its stored case.
+                const lower = path.join(cwd, "makefile");
+                if (fs.existsSync(lower)) fs.unlinkSync(path.join(cwd, "Makefile"));
+                fs.writeFileSync(lower, "");
+                await run(ok);
+                assert.deepStrictEqual(ok.calls.at(-1).args, ["-f", "makefile"]);
+                fs.writeFileSync(path.join(cwd, "GNUmakefile"), "");
+                await run(ok);
+                assert.deepStrictEqual(ok.calls.at(-1).args, ["-f", "GNUmakefile"]);
+
+                await assert.rejects(run(createFakeSpawn({ exitCode: 2, stderr: "make: *** Error 2\n" })), (error) => {
+                    assert.strictEqual(error.code, "flash.buildFailed");
+                    assert.deepStrictEqual(error.i18nParams, { code: 2, tool: "Make" });
+                    assert.strictEqual(error.details.exitCode, 2);
+                    assert.ok(error.details.diagnosticTail.includes("Error 2"));
+                    return true;
+                });
+                await assert.rejects(run(createFakeSpawn({ error: { code: "ENOENT" } })), {
+                    code: "flash.makeMissing"
+                });
+                await assert.rejects(run(createFakeSpawn({ exitSignal: "SIGTERM" })), { code: "flash.buildCancelled" });
+
+                let releaseKill;
+                const kills = [];
+                const killTree = (pid, platform) => {
+                    kills.push([pid, platform]);
+                    return new Promise((resolve) => {
+                        releaseKill = resolve;
+                    });
+                };
+                const terminal = new AbortController();
+                host._flashService = { runner: { acquireTerminal: () => ({ signal: terminal.signal }) } };
+                const spawned = createFakeSpawn({ pid: 4242 });
+                const pending = run(spawned, { deps: { killTree } });
+                while (!spawned.calls.length) await Promise.resolve();
+                assert(isBuildRunning(host));
+                terminal.abort();
+                await Promise.resolve();
+                assert.deepStrictEqual(kills, [[4242, process.platform]]);
+                assert(isBuildRunning(host), "active build guard must stay held until killTree finishes");
+                releaseKill();
+                await assert.rejects(pending, { code: "flash.buildCancelled" });
+                assert(!events.some(([event]) => event === "cmd"));
+                assert(!isBuildRunning(host));
+
+                // Missing ELF with valid Make config reports flash.makeElf, while non-object Make config reports flash.makeConfig.
+                const noElfStub = createVscodeStub({ make });
+                noElfStub.vscode.workspace.getConfiguration = () => ({
+                    get: (key) => (key === "flash.make" ? make : false)
+                });
+                await assert.rejects(
+                    runPreFlashBuild({ host: {}, vscode: noElfStub.vscode, elfPath: "", deps: { spawn: ok.spawnFn } }),
+                    { code: "flash.makeElf" }
+                );
+                const badTypeStub = createVscodeStub({ make: "invalid", root });
+                await assert.rejects(
+                    runPreFlashBuild({ host: {}, vscode: badTypeStub.vscode, elfPath, deps: { spawn: ok.spawnFn } }),
+                    { code: "flash.makeConfig" }
+                );
+
+                vscode.workspace.buildBeforeFlash = async (file) => {
+                    assert.strictEqual(file, elfPath);
+                    return 0;
+                };
+                assert.strictEqual((await run(ok)).tool, "cmake-tools");
+            } finally {
+                fs.rmSync(root, { recursive: true, force: true });
+            }
+        }
+    );
+
+    await scenario("Make never runs or interrupts sampling after a trust or selection change", async () => {
+        const root = path.resolve("project");
+        const make = { cwd: ".", elf: "app.elf" };
+        const state = createWorkspaceState({ "mcu.elfPath": path.join(root, "app.elf") });
+        const { vscode, events } = createVscodeStub({ root, make, buildBeforeFlash: true });
+        const { host } = createDownloadHost({ state, vscode, events });
+        vscode.workspace.saveAll = async () => {
+            vscode.workspace.isTrusted = false;
+        };
+        await assert.rejects(runDownload(host, vscode), { code: "flash.buildUntrusted" });
+        vscode.workspace.isTrusted = true;
+        vscode.workspace.saveAll = async () => {
+            vscode.workspace.getConfiguration = () => ({ get: () => null });
+        };
+        await assert.rejects(runDownload(host, vscode), { code: "flash.selectionChanged" });
+        assert(events.every(([event]) => event === "notice"));
+        assert(!isBuildRunning(host));
     });
 
     await scenario("runPreFlashBuild saves only dirty documents inside the authorized workspace", async () => {
@@ -412,6 +602,39 @@ function createVscodeStub({
                 }),
             { code: "flash.saveFailed" }
         );
+    });
+
+    await scenario("save and build the ELF's innermost workspace, aborting on save failure", async () => {
+        const roots = ["/other", "/firmware", "/firmware/board"].map((p) => path.resolve(p));
+        const { vscode, events } = createVscodeStub({
+            workspaceFolders: roots.map((fsPath) => ({ uri: { fsPath } })),
+            cmakeTools: { isActive: true }
+        });
+        const saved = [];
+        let ok = true;
+        vscode.workspace.textDocuments = roots.map((root) => ({
+            uri: { fsPath: path.join(root, "main.c") },
+            isDirty: true,
+            save: async () => {
+                saved.push(root);
+                return ok;
+            }
+        }));
+        const buildDir = path.join(roots[2], "build");
+        const child = createFakeSpawn();
+        const run = () =>
+            runPreFlashBuild({
+                host: {},
+                vscode,
+                elfPath: path.join(buildDir, "app.elf"),
+                deps: { existsSync: (file) => file === path.join(buildDir, "CMakeCache.txt"), spawn: child.spawnFn }
+            });
+        assert.strictEqual((await run()).buildDir, buildDir);
+        assert.deepStrictEqual(saved, [roots[2]]);
+        assert.ok(!events.some(([kind]) => kind === "cmd"), "an unscoped command can build another active project");
+        ok = false;
+        await assert.rejects(run(), { code: "flash.saveFailed" });
+        assert.strictEqual(child.calls.length, 1);
     });
 
     await scenario("runDownload runs CMake build before interrupting RTT/sampling and guards concurrency", async () => {
@@ -615,7 +838,7 @@ function createVscodeStub({
         assert.deepStrictEqual(lockedPosted.at(-1), { type: "buildBeforeFlashStatus", enabled: false });
     });
 
-    console.log("Pre-flash CMake build tests passed");
+    console.log("Pre-flash build tests passed");
 })().catch((error) => {
     console.error(error);
     process.exitCode = 1;

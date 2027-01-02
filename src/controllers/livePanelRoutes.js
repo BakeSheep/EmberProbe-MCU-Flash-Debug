@@ -212,6 +212,7 @@ const LIVE_PANEL_ROUTES = {
     ...Object.fromEntries([...CHART_HISTORY_REQUESTS].map((type) => [type, chartHistoryRequest])),
     exportCsv,
     selectChartBackgroundIcon: ({ host, entry }) => host.chartBackground().select(entry),
+    removeChartBackgroundIcon: ({ host }) => host.chartBackground().remove(),
     setChartBackgroundEnabled: ({ host }, message) => host.chartBackground().setEnabled(message.enabled),
     chartBackgroundIconImported: ({ host, entry }, message) => host.chartBackground().imported(entry, message),
     saveCurveVisibility: ({ host, watchKey }, message) => host._saveCurveVisibility(watchKey, message.hidden),

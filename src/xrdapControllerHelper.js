@@ -5,7 +5,13 @@ const fs = require("fs");
 const path = require("path");
 const { resolveOpenOcdLaunch, buildOpenOcdConfigArgs } = require("./openocdScripts");
 const { getXrDapNative } = require("./xrdapNative");
-const { MAX_XRDAP_ITEMS, compileXrDapPlan, isXrDapMemoryAp, isXrDapProbeCandidate } = require("./xrdapPlan");
+const {
+    DEFAULT_UNLIMITED_PERIOD_US,
+    MAX_XRDAP_ITEMS,
+    compileXrDapPlan,
+    isXrDapMemoryAp,
+    isXrDapProbeCandidate
+} = require("./xrdapPlan");
 const { writableRamSectionRanges } = require("./services/liveWatchService");
 const { deliverRawSampleFrames } = require("./services/batchedFrameDelivery");
 const { runOpenOcdOnce } = require("./services/openocdExec");
@@ -123,10 +129,9 @@ function boundXrDapSpec(connection, requested) {
     }
     if (identity?.kind !== "usb" || !identity.serial) return "";
     const device = connection.inventory?.devices?.find((entry) => entry.id === identity.deviceId);
-    const spec = `usb:${identity.serial}`;
-    // Only the preflight-selected USB serial can be opened. A generic "usb" request still uses that serial.
+    // Only the preflight-selected USB serial can be opened.
     if (
-        requested === spec ||
+        requested === `usb:${identity.serial}` ||
         ((!requested || requested === "usb") &&
             isXrDapProbeCandidate({
                 ...device,
@@ -134,13 +139,14 @@ function boundXrDapSpec(connection, requested) {
                 name: device?.product || device?.name
             }))
     )
-        return spec;
+        return `usb:${identity.serial}`;
     return "";
 }
 
 function selectedXrDapSpec(connection, cfg) {
     if (connection.adapterBackend === "hid" || connection.profile?.backend === "hid") return "";
-    return boundXrDapSpec(connection, configuredXrDapSpec(cfg)) || nativeOnlyXrDapSpec(connection, cfg);
+    const requested = configuredXrDapSpec(cfg);
+    return boundXrDapSpec(connection, requested) || nativeOnlyXrDapSpec(connection, cfg);
 }
 
 function bundledMemoryPortKey(connection) {
@@ -202,7 +208,7 @@ async function prepareXrDapConnection(connection, cfg, run = runOpenOcdOnce) {
     return connection;
 }
 
-function compileActivePlan(controller, cfg, activeItems, memoryAp) {
+function compileActivePlan(controller, activeItems, memoryAp) {
     const { graphItems, sidebarItems, ramSectionRanges } = readActivePlanContext(controller, activeItems);
     return compileXrDapPlan({
         graphItems,
@@ -211,7 +217,7 @@ function compileActivePlan(controller, cfg, activeItems, memoryAp) {
         memoryAp,
         frequencyHz: controller.frequencyHz,
         unlimited: controller.unlimitedEnabled(),
-        unlimitedPeriodUs: cfg?.get?.("xrdap.unlimitedPeriodUs", 200)
+        unlimitedPeriodUs: DEFAULT_UNLIMITED_PERIOD_US
     });
 }
 
@@ -224,7 +230,7 @@ function selectXrDapSessionConfig({ controller, cfg, connection, activeItems, in
         return null;
     const config = xrDapSessionConfig(connection, cfg);
     if (!config) return null;
-    const plan = compileActivePlan(controller, cfg, activeItems, connection.xrdapMemoryAp);
+    const plan = compileActivePlan(controller, activeItems, connection.xrdapMemoryAp);
     if (plan.supported === false) return { reason: plan.reason };
     return { config: { ...config, frequencyHz: controller.frequencyHz, intervalMs } };
 }
@@ -258,14 +264,13 @@ function xrDapSessionConfig(connection, cfg) {
         xrdapSessionId,
         configuredXrDapSpec: configuredXrDapSpec(cfg),
         clockHz: Math.min(50000, connection.samplingAdapterSpeedKhz || connection.adapterSpeedKhz || 4000) * 1000,
-        unlimitedPeriodUs: cfg?.get?.("xrdap.unlimitedPeriodUs", 200)
+        unlimitedPeriodUs: DEFAULT_UNLIMITED_PERIOD_US
     };
 }
 
 function canKeepXrDapSession(controller, activeItems) {
     if (!controller.session || controller.session.options?.backend !== "xrdap") return true;
-    const cfg = controller._vscode?.workspace?.getConfiguration?.("emberprobe");
-    return compileActivePlan(controller, cfg, activeItems, controller.session.options.xrdapMemoryAp).supported;
+    return compileActivePlan(controller, activeItems, controller.session.options.xrdapMemoryAp).supported;
 }
 
 function hasConnectedXrDapProbe(controller) {

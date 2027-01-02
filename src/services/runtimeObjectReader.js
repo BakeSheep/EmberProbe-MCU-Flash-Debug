@@ -38,6 +38,16 @@ function failure(code, message) {
     return Object.assign(new Error(message), { code });
 }
 
+function runtimeDiagnostic(error) {
+    const { reason, targetAddress } = error.details || {};
+    return {
+        code: error.code,
+        message: error.message,
+        ...(reason ? { reason } : {}),
+        ...(targetAddress ? { targetAddress } : {})
+    };
+}
+
 // The time limit, unlike the byte/read limits, depends on link latency rather than the plan.
 function deadlineFailure() {
     return Object.assign(failure("LIVE_READ_BUDGET_EXCEEDED", "Runtime object time budget exceeded"), {
@@ -403,14 +413,16 @@ class RuntimeObjectReader {
             throw failure("LIVE_LAYOUT_UNSUPPORTED", "Runtime reference storage must be 32 bits");
         const address = await this.pointer(object);
         if (!address) throw failure("LIVE_NULL_POINTER", "Runtime pointer is null");
-        if (!this.inRange(address, 1))
-            throw failure("LIVE_ADDRESS_NOT_RAM", "Runtime pointer does not point to verified RAM");
+        const blocked = (code, reason) => {
+            const targetAddress = "0x" + address.toString(16).toUpperCase();
+            return Object.assign(failure(code, `Runtime pointer target ${targetAddress} ${reason}`), {
+                details: { targetAddress }
+            });
+        };
+        if (!this.inRange(address, 1)) throw blocked("LIVE_ADDRESS_NOT_RAM", "is outside verified RAM");
         const align = this.naturalAlign(type.target);
         if (align > 1 && address % align !== 0) {
-            throw failure(
-                "LIVE_POINTER_MISALIGNED",
-                `Runtime pointer target 0x${(address >>> 0).toString(16).toUpperCase()} is not ${align}-byte aligned`
-            );
+            throw blocked("LIVE_POINTER_MISALIGNED", `is not ${align}-byte aligned`);
         }
         object = { address, type: type.target, fromDirectDeref: true, writeForbidden: object.writeForbidden };
         return dynamic ? this.dynamic(object) : object;
@@ -809,6 +821,12 @@ class RuntimeObjectReader {
                         : storage.named && segment.name === "value"
                           ? 0
                           : storage.labels?.indexOf(segment.name);
+                if (segment.kind === "member" && (!Number.isSafeInteger(position) || position < 0))
+                    throw invalid(
+                        writing && ["size", "capacity", "length"].includes(segment.name)
+                            ? "Runtime container metadata is read-only"
+                            : "Unknown runtime container member"
+                    );
                 if (!Number.isSafeInteger(position) || position < 0 || position >= storage.count)
                     throw invalid("Runtime container index is out of range");
                 object = await this.containerElement(object, type, storage, position);
@@ -1364,5 +1382,6 @@ module.exports = {
     RUNTIME_CYCLE_BYTES,
     RUNTIME_CYCLE_READS,
     MAX_DISPLAY_NODES,
-    runtimeFailureReason
+    runtimeFailureReason,
+    runtimeDiagnostic
 };

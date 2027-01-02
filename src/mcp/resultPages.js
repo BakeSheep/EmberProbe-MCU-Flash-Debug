@@ -87,6 +87,51 @@ function objectPages(value, failures) {
     return pages;
 }
 
+// Keep the response shape. Concatenating each split list across pages reconstructs
+// its original order, including the global indices referenced by ELF sectionRefs.
+function nestedPages(value, failures) {
+    const lists = [];
+    function extract(item, path) {
+        if (!item || typeof item !== "object") return item;
+        if (Array.isArray(item)) {
+            if (path.length === 1 && path[0] === "regions")
+                return item.map((region, i) => extract(region, [...path, i]));
+            if (!item.length || path[0] === "failedIndices") return item;
+            lists.push({ path, items: item });
+            return [];
+        }
+        return Object.fromEntries(Object.entries(item).map(([key, child]) => [key, extract(child, [...path, key])]));
+    }
+    const base = { ...extract(value, []), ...failures };
+    const total = lists.reduce((n, list) => n + list.items.length, 0);
+    const headerBytes = bytes(base);
+    const budget = PAGE_BYTES - headerBytes - 512;
+    if (!total || budget < 1024) return null;
+    const pages = [];
+    let offset = 0,
+        used = 0,
+        page;
+    for (const { path, items } of lists) {
+        let rows;
+        for (const item of items) {
+            const size = bytes(item) + 1;
+            if (size > budget) return null;
+            if (!page || used + size > budget) {
+                if ((pages.length + 1) * headerBytes + pages.length * budget > CACHE_BYTES) return null;
+                page = { ...structuredClone(base), resultOffset: offset, resultTotal: total };
+                pages.push(page);
+                rows = null;
+                used = 0;
+            }
+            rows ??= path.reduce((parent, key) => parent[key], page);
+            rows.push(item);
+            used += size;
+            offset++;
+        }
+    }
+    return pages;
+}
+
 // Cursors are local to one MCP connection and one resolved tool/window.
 // Immutable serialized pages allow replay without repeating any Bridge action.
 function createResultPages(clock) {
@@ -131,7 +176,10 @@ function createResultPages(clock) {
             hint: "Single entry exceeds page budget; narrow the request or query specific leaves/fields."
         });
         if (Buffer.byteLength(json) > CACHE_BYTES) return overflow();
-        const parts = rowPages(value, failures) || objectPages(value, failures);
+        const parts =
+            rowPages(value, failures) ||
+            objectPages(value, failures) ||
+            (["elf.analyze", "workspace.status"].includes(method) ? nestedPages(value, failures) : null);
         if (!parts) return overflow();
         const id = randomUUID();
         const pages = [];

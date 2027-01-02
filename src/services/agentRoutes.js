@@ -10,10 +10,10 @@ const { createDefaultBackendRegistry } = require("../backends");
 const FEATURES = {
     "flash.authorize": "flash",
     "flash.execute": "flash",
-    "flash.verify": "flash",
+    "flash.verify": "flashVerify",
     "rtt.start": "rtt",
     "rtt.write": "rtt",
-    "variables.write": "variables",
+    "variables.write": "variableWrite",
     "variables.read": "variables",
     "variables.sample": "sampling",
     "chip.read": "chip",
@@ -519,6 +519,10 @@ function createInternalHelpers(host, rtt, usesOpenOcdEnvironment) {
                     health: host._backendRouter?.healthStatus?.(status.backend) || null
                 };
             }
+            if (typeof host._backendRouter?.handleHealthAction === "function") {
+                const backendId = status?.backend || host._backendRouter.activeBackend?.()?.id;
+                if (backendId) return host._backendRouter.handleHealthAction(backendId, "checkEnvironment");
+            }
             return host._openOcdStatusService.checkEnvironment(false);
         },
         setConfiguration: (params, context) => host._agentOps.setConfiguration(params.values || {}, context),
@@ -540,9 +544,19 @@ function createInternalHelpers(host, rtt, usesOpenOcdEnvironment) {
     };
 }
 
-function createAgentRoutes(host, probes = listProbes) {
-    const listProbes = probes;
-    const externalDebug = () => host._debugBridge?.activeSession?.configuration?.servertype === "external";
+function createAgentRoutes(host, probes = undefined) {
+    const hasExplicitProbes = typeof probes === "function";
+    const fallbackListProbes = hasExplicitProbes ? probes : listProbes;
+    const externalSessionBackend = () => {
+        const session = host._debugBridge?.activeSession;
+        if (!session || typeof session !== "object") return null;
+        if (typeof host._backendRouter?.findExternalBackendForSession === "function") {
+            const matched = host._backendRouter.findExternalBackendForSession(session);
+            return matched && typeof matched.id === "string" ? matched : null;
+        }
+        return session.configuration?.servertype === "external" ? resolveDescriptor("external-gdb") : null;
+    };
+    const externalDebug = () => Boolean(externalSessionBackend());
     let fallbackRegistry = null;
     const resolveDescriptor = (backendId) => {
         if (typeof backendId !== "string" || !backendId) return null;
@@ -572,23 +586,7 @@ function createAgentRoutes(host, probes = listProbes) {
     const rtt = new RttAgentService(host);
     const internal = createInternalHelpers(host, rtt, usesOpenOcdEnvironment);
     // One instance keeps the handle table shared by inspect, evaluate and memory reads.
-    const debugInspection = () =>
-        (inspection ||= new AgentDebugInspection(host._debugBridge, {
-            elfMemoryProvider: () => {
-                try {
-                    const memory = host.readElfSymbols?.()?.memory;
-                    const sections = [...(memory?.flash?.sections || []), ...(memory?.ram?.sections || [])];
-                    return sections
-                        .map((s) => ({
-                            start: Number(s.address) >>> 0,
-                            end: (Number(s.address) >>> 0) + (Number(s.size) || 0)
-                        }))
-                        .filter((r) => r.end > r.start);
-                } catch {
-                    return [];
-                }
-            }
-        }));
+    const debugInspection = () => (inspection ||= new AgentDebugInspection(host._debugBridge));
     let watchpoints;
     const dataBreakpoints = () =>
         (watchpoints ||= new AgentDataBreakpoints({
@@ -602,8 +600,12 @@ function createAgentRoutes(host, probes = listProbes) {
         "workspace.sync": (params) => attachStateVersion(host, host._agentOps.syncWorkspace(params || {})),
         "config.get": async (params) => {
             const snapshot = await host._configurationSnapshot();
+            const withFlashPlan = {
+                ...snapshot,
+                ...(typeof host._agentFlashService?.plan === "function" ? { supportsFlashPlan: true } : {})
+            };
             if (params?.resolveOpenOcd === true) {
-                const isNonOpenOcd = !usesOpenOcdEnvironment(snapshot);
+                const isNonOpenOcd = !usesOpenOcdEnvironment(withFlashPlan);
                 try {
                     host._samplingConfiguration?.assertAvailable("flash");
                 } catch (error) {
@@ -611,42 +613,39 @@ function createAgentRoutes(host, probes = listProbes) {
                         isNonOpenOcd ||
                         ["PROBE_CONFIGURATION_BUSY", "BACKEND_BLOCKED", "BACKEND_UNSUPPORTED"].includes(error?.code)
                     ) {
-                        return { ...snapshot, flashUnavailable: { code: error.code, message: error.message } };
+                        return { ...withFlashPlan, flashUnavailable: { code: error.code, message: error.message } };
                     }
                     throw error;
                 }
-                if (isNonOpenOcd) return snapshot;
+                if (isNonOpenOcd) return withFlashPlan;
                 return {
-                    ...snapshot,
-                    resolvedOpenOcdPath: await host._agentFlashService.resolveOpenOcd(snapshot.openocdPath)
+                    ...withFlashPlan,
+                    resolvedOpenOcdPath: await host._agentFlashService.resolveOpenOcd(withFlashPlan.openocdPath)
                 };
             }
-            return snapshot;
+            return withFlashPlan;
         },
         "probe.list": async (params = {}) => {
             const query = normalizeInventoryQuery(params);
-            const activeBackend = host._backendRouter?.activeBackend?.();
-            const usePassiveInventory =
-                activeBackend?.facets?.discovery?.usesPassiveInventoryForAgent === true ||
-                (!activeBackend && typeof host._connectedProbes?.scan === "function");
+            const usePassiveInventory = !hasExplicitProbes && typeof host._connectedProbes?.scan === "function";
             let inventory;
             let selectedId = "";
             if (usePassiveInventory) {
-                const native = await host._connectedProbes.scan();
+                const passive = await host._connectedProbes.scan();
                 inventory = {
-                    ...native,
-                    devices: (native.devices || []).filter(
+                    ...passive,
+                    devices: (passive.devices || []).filter(
                         (device) =>
                             matchesUsbIds(device, query.vidPid) &&
                             (query.family === "all" || device.family === query.family)
                     )
                 };
                 selectedId = await Promise.resolve()
-                    .then(() => host._connectedProbes.selectedDeviceId?.(native))
+                    .then(() => host._connectedProbes.selectedDeviceId?.(passive))
                     .catch(() => "");
             } else {
                 [inventory, selectedId] = await Promise.all([
-                    listProbes(query.vidPid.length ? query : { family: query.family }),
+                    fallbackListProbes(query.vidPid.length ? query : { family: query.family }),
                     // Resolved against every connected probe, so a filtered list cannot make a device look unique.
                     // The marker is informational; failing to resolve it never fails the listing.
                     Promise.resolve()
@@ -675,18 +674,29 @@ function createAgentRoutes(host, probes = listProbes) {
             const hasEndpoints = Array.isArray(endpoints) && endpoints.length > 0;
             const markSelected = typeof selectedId === "string" && selectedId && Array.isArray(inventory?.devices);
             if (!markSelected && !hasEndpoints) return inventory;
+            const selectedUpper = typeof selectedId === "string" ? selectedId.toUpperCase() : "";
             return {
                 ...inventory,
                 ...(markSelected
                     ? {
                           devices: inventory.devices.map((device) =>
-                              String(device?.id || "").toUpperCase() === selectedId.toUpperCase()
+                              String(device?.id || "").toUpperCase() === selectedUpper
                                   ? { ...device, selected: true }
                                   : device
                           )
                       }
                     : {}),
-                ...(hasEndpoints ? { endpoints } : {})
+                ...(hasEndpoints
+                    ? {
+                          endpoints: selectedUpper
+                              ? endpoints.map((ep) =>
+                                    String(ep?.deviceId || "").toUpperCase() === selectedUpper
+                                        ? { ...ep, selected: true }
+                                        : ep
+                                )
+                              : endpoints
+                      }
+                    : {})
             };
         },
         "probe.select": (params) => attachStateVersion(host, host._connectedProbes.selectForAgent(params)),
@@ -711,6 +721,7 @@ function createAgentRoutes(host, probes = listProbes) {
         "variables.describe": (params) => host._agentOps.describeVariable(params || {}),
         "chart.fft": (params) => host._agentOps.chartFft(params || {}),
         "deployment.plan": (params) => host._deploymentController.offlinePlan(params),
+        "flash.plan": (params) => host._agentFlashService.plan(params || {}),
         "flash.authorize": (params) => host._agentFlashService.authorize(params || {}),
         "flash.execute": (params) => attachStateVersion(host, host._agentFlashService.execute(params || {})),
         "flash.verify": (params) => attachStateVersion(host, host._agentFlashService.execute(params || {}, true)),
@@ -781,7 +792,9 @@ function createAgentRoutes(host, probes = listProbes) {
         // Data breakpoints are the sidebar's watchpoint group in the built-in debugger, not VS Code breakpoints.
         "debug.breakpoints.update": (params) => {
             if (params?.type !== "data") return host._debugControlService.updateBreakpoints(params || {});
-            if (!externalDebug()) host._samplingConfiguration?.assertAvailable("dataBreakpoints");
+            const external = externalSessionBackend();
+            const externalAllows = external?.facets?.debug?.capabilities?.dataBreakpoints === true;
+            if (!externalAllows) host._samplingConfiguration?.assertAvailable("dataBreakpoints");
             return dataBreakpoints().update(params);
         }
     };
@@ -790,11 +803,12 @@ function createAgentRoutes(host, probes = listProbes) {
         routes[method] = (...args) => {
             const usesExternalDap =
                 (feature === "variables" ||
+                    feature === "variableWrite" ||
                     feature === "sampling" ||
                     feature === "peripherals" ||
                     feature === "rtos") &&
-                externalDebug() &&
-                host._debugBridge.paused;
+                host._debugBridge?.paused === true &&
+                externalDebug();
             if (!usesExternalDap) host._samplingConfiguration?.assertAvailable(feature);
             return handle(...args);
         };

@@ -1,9 +1,12 @@
 "use strict";
 
+const fsSync = require("fs");
 const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
 const { inspectElf } = require("../elfFile");
+const { canonicalFileSync, leavesDirectory, normalizeFileIdentity } = require("../fileIdentity");
+const { diagnosticForError } = require("../agent/client");
 const {
     fingerprint,
     bindFlashPlan,
@@ -40,10 +43,46 @@ async function withSingleAttachment(facet, context, use) {
     }
 }
 
+function canonicalPath(target) {
+    const resolved = path.resolve(String(target || ""));
+    try {
+        return fsSync.realpathSync.native ? fsSync.realpathSync.native(resolved) : fsSync.realpathSync(resolved);
+    } catch {
+        return resolved;
+    }
+}
+
+function assertWorkspacePath(workspace, target, label) {
+    const resolved = path.resolve(workspace, String(target));
+    const workspaceKey = normalizeFileIdentity(workspace);
+    const check = (candidate) => {
+        const relative = path.relative(workspaceKey, normalizeFileIdentity(candidate));
+        if (leavesDirectory(relative)) {
+            throw Object.assign(new Error(`${label} must be inside the current workspace`), {
+                code: "PATH_OUTSIDE_WORKSPACE"
+            });
+        }
+    };
+    check(resolved);
+    if (fsSync.existsSync(resolved)) {
+        check(canonicalPath(resolved));
+        return;
+    }
+    let ancestor = path.dirname(resolved);
+    while (!fsSync.existsSync(ancestor)) {
+        const parent = path.dirname(ancestor);
+        if (parent === ancestor) break;
+        ancestor = parent;
+    }
+    check(canonicalPath(ancestor));
+}
+
 class AgentFlashService {
     constructor(options) {
         this.getConfig = options.getConfig;
+        this.getSnapshot = options.getSnapshot || null;
         this.getSelectedProbe = options.getSelectedProbe || (() => this.getConfig()?.selectedProbe || null);
+        this.listProbes = options.listProbes || null;
         this.resolveExecutable = options.resolveExecutable || resolveExecutablePath;
         this.coordinator = options.coordinator;
         this.authorization = options.authorization;
@@ -109,6 +148,128 @@ class AgentFlashService {
         return resolveExecutablePath(executable);
     }
 
+    async plan(params = {}) {
+        const program = params.program !== false;
+        const feature = program ? "flash" : "flashVerify";
+        const boundWorkspace = this.cwd?.();
+        let workspace;
+        if (boundWorkspace) {
+            workspace = canonicalPath(boundWorkspace);
+            if (params.workspace !== undefined && params.workspace !== null && String(params.workspace).trim()) {
+                const requested = canonicalPath(params.workspace);
+                if (normalizeFileIdentity(requested) !== normalizeFileIdentity(workspace)) {
+                    throw Object.assign(new Error("Workspace path does not match the bound project"), {
+                        code: "PATH_OUTSIDE_WORKSPACE"
+                    });
+                }
+            }
+        } else {
+            workspace = canonicalPath(params.workspace || process.cwd());
+        }
+        if (params.elf !== undefined && params.elf !== null && String(params.elf).trim()) {
+            assertWorkspacePath(workspace, params.elf, "ELF path");
+        }
+        const snapshot = (await this.getSnapshot?.()) || this.getConfig?.() || {};
+        const selectedProbe = snapshot.selectedProbe || this.getSelectedProbe?.() || null;
+        const configured = selectedProbe ? { ...snapshot, selectedProbe } : { ...snapshot };
+        let resolved;
+        try {
+            resolved = this._resolveOperation(feature);
+        } catch (error) {
+            return {
+                workspace,
+                backend: configured.backend || this.getBackendRouter()?.activeBackend?.()?.id || "",
+                ready: false,
+                notes: [error.message],
+                diagnostics: [diagnosticForError(error, { operation: program ? "flash.plan" : "flash.verify" })]
+            };
+        }
+        const { router, operation, facet, backend } = resolved;
+        const planOptions = {
+            workspace,
+            program,
+            ...(params.elf !== undefined ? { elf: params.elf } : {}),
+            ...(params.target !== undefined ? { target: params.target } : {}),
+            ...(params.probe !== undefined ? { probe: params.probe } : {}),
+            ...(params.openocd !== undefined ? { openocd: params.openocd } : {}),
+            ...(params.transport !== undefined ? { transport: params.transport } : {}),
+            ...((params.probeSerial ?? params["probe-serial"]) !== undefined
+                ? { "probe-serial": params.probeSerial ?? params["probe-serial"] }
+                : {}),
+            ...((params.adapterSpeedKhz ?? params["adapter-speed-khz"]) !== undefined
+                ? { "adapter-speed-khz": params.adapterSpeedKhz ?? params["adapter-speed-khz"] }
+                : {})
+        };
+        if (typeof facet.planAgentFlash === "function") {
+            return facet.planAgentFlash(planOptions, {
+                backend,
+                configured,
+                resolveOpenOcd: (value) => this.resolveOpenOcd(value),
+                resolveLaunch: this.resolveLaunch,
+                check: this.check,
+                listProbes: this.listProbes,
+                assertCurrent: () => router?.assertOperationCurrent(operation, feature, { agent: true })
+            });
+        }
+        const notes = [];
+        const diagnostics = [];
+        const sources = {
+            elf: planOptions.elf ? "explicit" : configured.elf ? "config" : "none",
+            target: planOptions.target ? "explicit" : configured.mcu ? "config" : "none",
+            probe: planOptions.probe ? "explicit" : configured.debugger ? "config" : "none"
+        };
+        let request = {};
+        try {
+            request = await facet.prepareAgentRequest(params, {
+                configured,
+                getSelectedProbe: () => this.getSelectedProbe?.(),
+                assertFlashAvailable: () => this.assertFlashAvailable?.(),
+                resolveOpenOcd: (value) => this.resolveOpenOcd(value)
+            });
+        } catch (error) {
+            diagnostics.push(diagnosticForError(error, { operation: "flash.plan" }));
+            notes.push(error.message);
+        }
+        let elf = String(planOptions.elf || configured.elf || "");
+        let elfSha256 = "";
+        let elfMtimeUtc = "";
+        if (!elf) {
+            notes.push("Select an ELF in EmberProbe or pass elf.");
+        } else {
+            try {
+                if (!path.isAbsolute(elf)) elf = path.resolve(workspace, elf);
+                elf = canonicalFileSync(elf);
+                const stats = fsSync.statSync(elf);
+                if (!stats.isFile())
+                    throw Object.assign(new Error("ELF path must be a file"), { code: "ELF_FILE_INVALID" });
+                elfMtimeUtc = stats.mtime.toISOString();
+                elfSha256 = (await inspectElf(elf)).sha256;
+            } catch (error) {
+                diagnostics.push(diagnosticForError(error, { operation: "elf.read" }));
+                notes.push(`Cannot read ELF: ${error.message}`);
+            }
+        }
+        const target = String(request.target || planOptions.target || configured.mcu || "");
+        if (!target) notes.push("Select a target MCU in EmberProbe or pass target.");
+        return {
+            workspace,
+            backend: backend.id,
+            usesOpenOcdScripts: false,
+            target,
+            probe: String(request.probe || planOptions.probe || configured.debugger || ""),
+            transport: String(request.transport || planOptions.transport || configured.transport || ""),
+            probeSerial: String(request.probeSerial || ""),
+            adapterSpeedKhz: Number(request.adapterSpeedKhz || 0),
+            elf,
+            elfSha256,
+            elfMtimeUtc,
+            ready: Boolean(elfSha256 && target && !notes.length),
+            notes,
+            sources,
+            diagnostics
+        };
+    }
+
     async request(params, resolved = null) {
         const active =
             resolved || this._resolveOperation(params?.operation === "flash.verify" ? "flashVerify" : "flash");
@@ -144,7 +305,7 @@ class AgentFlashService {
             if (rttYielded) await rttYielded;
             assertCurrent();
             lease = this.coordinator.acquire("agentRead");
-            if (this.coordinator._idleClosing) await this.coordinator.waitForIdleRelease();
+            if (this.coordinator.idleClosing) await this.coordinator.waitForIdleRelease();
         }
         try {
             assertCurrent();
@@ -236,8 +397,13 @@ class AgentFlashService {
         }
         assertCurrent();
         const downloadLease = this.coordinator.acquire("download");
-        if (this.coordinator._idleClosing) await this.coordinator.waitForIdleRelease();
-        return downloadLease;
+        try {
+            if (this.coordinator.idleClosing) await this.coordinator.waitForIdleRelease();
+            return downloadLease;
+        } catch (error) {
+            downloadLease.release();
+            throw error;
+        }
     }
 
     async _finalizeExecution({

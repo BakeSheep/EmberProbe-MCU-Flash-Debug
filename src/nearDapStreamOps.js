@@ -18,7 +18,12 @@ const {
 } = require("./nearDapProtocol");
 const { preconditionSpans } = require("./writePreconditions");
 const { validateScalarWriteItems, executeVerifiedWriteTransaction } = require("./sampling/streamWriteOps");
-const { RuntimeObjectReader, RUNTIME_CYCLE_BYTES, RUNTIME_CYCLE_READS } = require("./services/runtimeObjectReader");
+const {
+    runtimeDiagnostic,
+    RuntimeObjectReader,
+    RUNTIME_CYCLE_BYTES,
+    RUNTIME_CYCLE_READS
+} = require("./services/runtimeObjectReader");
 
 const DEFAULT_STREAM_KEEPALIVE_MS = 5000;
 const MAX_CACHED_RUNTIME_PLANS = 64;
@@ -944,7 +949,7 @@ async function executeInlineHybridPoll(
                     bytes: null,
                     graph,
                     sidebar,
-                    diagnostic: { code: error.code, message: error.message }
+                    diagnostic: runtimeDiagnostic(error)
                 });
             }
         }

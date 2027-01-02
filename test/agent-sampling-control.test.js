@@ -880,6 +880,52 @@ async function testAgentTemporaryXrDap() {
         }
     );
 
+    await scenario("Stopping a read during idle release cancels preparation and releases its lease", async () => {
+        const { AgentOperations } = require("../src/services/agentOperations");
+        for (const action of ["stop", "shutdown", "failure"]) {
+            const pc = new ProbeCoordinator(),
+                events = [];
+            const mock = {
+                _probeCoordinator: pc,
+                _backendRouter: {
+                    requireOperation: () => ({
+                        backend: { id: "mock" },
+                        facet: {
+                            prepareOptions: async () => ({}),
+                            createSession: () => ({ start: () => events.push("start"), stop: () => true })
+                        }
+                    }),
+                    assertOperationCurrent() {}
+                },
+                _debugBridge: {},
+                _sampling: {},
+                _postLive() {},
+                debugLaunch: { liveSession: () => false }
+            };
+            const ops = new AgentOperations(mock, { vscode: {} });
+            const idle = Promise.withResolvers(),
+                closing = Promise.withResolvers(),
+                live = pc.acquire("liveWatch");
+            pc.retainIdle("liveWatch", () => {
+                closing.resolve();
+                return idle.promise;
+            });
+            live.release();
+            const read = ops.withProbe(async () => events.push("read"));
+            await closing.promise;
+            if (action === "shutdown") pc.close();
+            const stop = action === "stop" ? ops.stopReadIfRunning() : null;
+            const failure = action === "failure";
+            if (failure) idle.reject(new Error("idle release failed"));
+            else idle.resolve();
+            await assert.rejects(read, failure ? /idle release failed/ : { code: "AGENT_READ_CANCELLED" });
+            if (action === "stop") assert.ok(stop);
+            await stop;
+            assert.deepStrictEqual(events, []);
+            assert.ok(!pc.firstActive());
+        }
+    });
+
     console.log("Agent sampling control and shared UI state tests passed");
 })().catch((error) => {
     console.error(error);

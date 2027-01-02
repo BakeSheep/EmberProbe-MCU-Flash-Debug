@@ -455,22 +455,6 @@ if (otherConfig) {
         if (api && api.setState) api.setState(uiState);
     });
 }
-function chipStatusLabel(st) {
-    return t(
-        { idle: "sb.notConnected", reading: "chip.stReading", ready: "chip.done", error: "chip.stError" }[st] ||
-            "sb.notConnected"
-    );
-}
-const CHIP_STATE_TEXT = {
-    running: "Running",
-    halted: "Halted",
-    reset: "Reset",
-    "debug-running": "Debug",
-    sleeping: "Sleeping",
-    unknown: "Unknown"
-};
-const CHIP_ICON =
-    '<svg class="chip-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg>';
 function setStat(cls, key, params, txt) {
     var s = key ? t(key, params) : txt != null ? txt : "";
     dot.className = "status-dot " + cls;
@@ -1078,7 +1062,7 @@ function chipStatus(m) {
         chipRead.textContent = st === "reading" ? t("sb.readingEllipsis") : chipHasData ? t("sb.reread") : t("sb.read");
     }
     // The header shows the state; an error's reason goes into the chip notice box.
-    chipLabel.textContent = (st !== "error" && msgText(m)) || chipStatusLabel(st);
+    chipLabel.textContent = (st !== "error" && msgText(m)) || window.EmberProbeChipView.statusLabel(st, t);
     chipLabel.title = chipLabel.textContent;
     if (st === "error" && (m.key || m.message))
         setNotice("chip", "chip", window.EmberProbeNotice.hostNotice({ error: m }));
@@ -1130,14 +1114,18 @@ function svdStatus(m) {
 }
 
 function renderChip(info) {
-    info = info || {};
+    if (!info || typeof info !== "object") {
+        lastChipInfo = null;
+        chipHasData = false;
+        clearNotice("chip", "native-chip-controls");
+        chipBody.replaceChildren(window.EmberProbeChipView.createEmpty(document, t));
+        return;
+    }
     lastChipInfo = info;
     chipHasData = true;
     clearNotice("chip", "native-chip-controls");
     chipBody.innerHTML = window.EmberProbeChipView.render(info, {
         t,
-        icon: CHIP_ICON,
-        states: CHIP_STATE_TEXT,
         moreOpen: chipMoreOpen,
         canControlTarget: openocdCard?.canControlTarget?.() !== false
     });

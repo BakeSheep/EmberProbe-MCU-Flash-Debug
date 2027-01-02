@@ -34,11 +34,16 @@ function fixture() {
                           ...snapshot(),
                           info: { dataId: `storage:${args.name}`, description: `${args.name} @ 0x20000000` }
                       };
+            if (args.action === "removeNames") {
+                session.entries = session.entries.filter((e) => !args.names.includes(e.name));
+                return snapshot();
+            }
             assert.strictEqual(args.generation, session.generation, "mutations carry the current generation");
             if (args.action === "add")
                 session.entries.push({
                     id: String(session.nextId++),
-                    name: args.name,
+                    name: args.watchName ?? args.name,
+                    expression: args.name,
                     dataId: args.dataId,
                     accessType: args.accessType,
                     condition: args.condition,
@@ -89,6 +94,27 @@ function fixture() {
 }
 
 (async () => {
+    await scenario("Layout preparation cannot move a data breakpoint to another session or stop", async () => {
+        for (const change of ["activeSession", "stopEpoch", "inspectionEpoch", "elf"]) {
+            const { host, bridge, service, calls } = fixture();
+            const gate = Promise.withResolvers(),
+                started = Promise.withResolvers();
+            host._elfView = {
+                prepareLayouts() {
+                    started.resolve();
+                    return gate.promise;
+                }
+            };
+            const pending = service.update({ action: "add", type: "data", variable: "counter" });
+            await started.promise;
+            if (change === "activeSession") bridge.activeSession = { ...bridge.activeSession, id: "other" };
+            else if (change === "elf") host._elfService.generation++;
+            else bridge[change]++;
+            gate.resolve();
+            await assert.rejects(pending, { code: "DEBUG_STATE_CHANGED" });
+            assert.deepStrictEqual(calls, []);
+        }
+    });
     await scenario("an added data breakpoint resolves storage first and is listed in the shared group", async () => {
         const { calls, service } = fixture();
         const added = await service.update({
@@ -243,6 +269,12 @@ function fixture() {
             });
             const addedCpp = await service.update({ type: "data", action: "add", variable: "lab::g_shapeArea" });
             assert.strictEqual(addedCpp.entries[0].variable, "lab::g_shapeArea");
+            assert.strictEqual(session.entries[0].name, "_ZN3lab11g_shapeAreaE");
+            const disabled = await service.update({ type: "data", action: "disable", variable: "lab::g_shapeArea" });
+            assert.strictEqual(disabled.entries[0].enabled, false);
+            host._watchLists = { read: () => [{ name: "_ZN3lab11g_shapeAreaE" }] };
+            await service.group.pruneWatchList([]);
+            assert.strictEqual(session.entries.length, 0);
             const addedLeaf = await service.update({ type: "data", action: "add", variable: "g_labStatus.updates" });
             assert(prepared.includes("g_labStatus.updates"));
             assert(addedLeaf.entries.some((e) => e.variable === "g_labStatus.updates"));

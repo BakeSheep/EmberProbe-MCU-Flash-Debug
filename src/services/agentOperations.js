@@ -334,35 +334,32 @@ class AgentOperations {
         if (required || panelId !== undefined) this.assertLivePanel(entry, panelId);
         return entry;
     }
-    assertLivePanel(entry, panelId = entry?.panelId) {
-        if (!entry?.ready || entry.disposed) {
-            let backgroundHistoryAvailable = false;
-            if (panelId !== undefined) {
-                const fallback =
-                    this.host._sampling?.agentChart ||
-                    (!this._hasReadyLivePanel() ? { watchKey: CACHE_KEYS.watchList, archiveOnly: true } : null);
-                if (fallback) {
-                    const rows = this.host._samplingArchive?.status(
-                        this.host._debugSamplingScope(fallback.watchKey)
-                    )?.rows;
-                    backgroundHistoryAvailable = Boolean(rows > 0);
-                }
+    canClearBackground() {
+        return !this._hasReadyLivePanel() && !this.host._focusedLivePanel();
+    }
+    assertLivePanel(entry, panelId = entry?.panelId, clearing = false) {
+        if (entry?.ready && !entry.disposed) return;
+        const details = { panelId };
+        let message = "The requested Live Watch panel is not open and ready";
+        if (panelId !== undefined && (clearing ? this.canClearBackground() : !this.host._focusedLivePanel())) {
+            const watchKey =
+                this.host._sampling?.agentChart?.watchKey ??
+                (!this._hasReadyLivePanel() ? CACHE_KEYS.watchList : undefined);
+            if (
+                watchKey !== undefined &&
+                this.host._samplingArchive?.status(this.host._debugSamplingScope(watchKey))?.rows > 0
+            ) {
+                Object.assign(
+                    details,
+                    { backgroundHistoryAvailable: true },
+                    clearing ? { background: true } : { omitPanelId: true }
+                );
+                message += clearing
+                    ? ". Replace panelId with background=true to clear background history"
+                    : ". Omit panelId to query background history";
             }
-            throw Object.assign(
-                new Error(
-                    backgroundHistoryAvailable
-                        ? "The requested Live Watch panel is not open and ready; background chart history is available if you omit panelId"
-                        : "The requested Live Watch panel is not open and ready"
-                ),
-                {
-                    code: "LIVE_PANEL_NOT_OPEN",
-                    details: {
-                        panelId,
-                        ...(backgroundHistoryAvailable ? { backgroundHistoryAvailable: true, omitPanelId: true } : {})
-                    }
-                }
-            );
         }
+        throw Object.assign(new Error(message), { code: "LIVE_PANEL_NOT_OPEN", details });
     }
     listLivePanels() {
         const focused = this.host._focusedLivePanel();
@@ -400,19 +397,25 @@ class AgentOperations {
             ...(error ? { error } : {})
         };
     }
-    /** @param {{ panelId?: number }} [params] */
+    /** @param {{ panelId?: number, background?: boolean }} [params] */
     async clearHistory(params = {}) {
         if (
             !params ||
             typeof params !== "object" ||
             Array.isArray(params) ||
-            Object.keys(params).some((key) => key !== "panelId") ||
-            (params.panelId === undefined && this._hasReadyLivePanel())
+            Object.keys(params).length !== 1 ||
+            !(
+                (Number.isSafeInteger(params.panelId) && params.panelId > 0) ||
+                (params.background === true && this.canClearBackground())
+            )
         )
-            throw Object.assign(new Error("Clearing chart history requires panelId when a Live Watch panel is open"), {
+            throw Object.assign(new Error("Specify panelId, or background=true when no panel is open"), {
                 code: "INVALID_PARAMS"
             });
-        const entry = this.historyEntry(params.panelId, true);
+        const entry = params.background
+            ? this.historyEntry(undefined, true)
+            : this.host._livePanels.get(params.panelId);
+        if (!params.background) this.assertLivePanel(entry, params.panelId, true);
         const historyRevision = await this.host._historyFeed.clear(entry);
         return {
             ...(entry.panelId !== undefined ? { panelId: entry.panelId } : { omitPanelId: true }),
@@ -783,7 +786,10 @@ class AgentOperations {
         const seenRead = new Set();
         const requestMetaByKey = new Map();
         for (const item of plan) {
-            requestMetaByKey.set(item.name, { requestedName: item.requestedName, index: item.requestIndex });
+            requestMetaByKey.set(item.outputKey || item.name, {
+                requestedName: item.requestedName,
+                index: item.requestIndex
+            });
             if (!seenRead.has(item.name)) {
                 seenRead.add(item.name);
                 readItems.push({ name: item.name, address: item.address, size: item.size });
@@ -881,23 +887,28 @@ class AgentOperations {
                     this._sampleRuns.delete(run);
                 }
                 const requestedCount = Array.isArray(params.variables) ? params.variables.length : 0;
-                const combinedErrors = [...variableErrors];
-                const combinedFailed = new Set(failedIndices);
+                const failures = variableErrors.map((entry, i) => ({ index: failedIndices[i], entry }));
                 for (const [key, diagnostic] of runtimeErrorsByKey) {
                     if (runtimeSuccessKeys.has(key)) continue;
                     const meta = requestMetaByKey.get(key);
-                    const reqName = meta?.requestedName || key;
-                    combinedErrors.push({
-                        requestedName: reqName,
-                        error: {
-                            code: diagnostic.code || "LIVE_MEMORY_UNAVAILABLE",
-                            message: diagnostic.message || "Variable read failed",
-                            ...(diagnostic.reason ? { details: { reason: diagnostic.reason } } : {})
+                    const reqName = meta.requestedName || key;
+                    const { reason, targetAddress } = diagnostic;
+                    const details = { ...(reason ? { reason } : {}), ...(targetAddress ? { targetAddress } : {}) };
+                    failures.push({
+                        index: meta.index,
+                        entry: {
+                            requestedName: reqName,
+                            error: {
+                                code: diagnostic.code || "LIVE_MEMORY_UNAVAILABLE",
+                                message: diagnostic.message || "Variable read failed",
+                                ...(reason || targetAddress ? { details } : {})
+                            }
                         }
                     });
-                    if (Number.isInteger(meta?.index)) combinedFailed.add(meta.index);
                 }
-                const allFailedIndices = [...combinedFailed].sort((a, b) => a - b);
+                failures.sort((a, b) => a.index - b.index);
+                const allFailedIndices = failures.map((f) => f.index);
+                const combinedErrors = failures.map((f) => f.entry);
                 const failedCount = combinedErrors.length;
                 const succeededCount = Math.max(0, requestedCount - failedCount);
                 return {
@@ -1085,7 +1096,6 @@ class AgentOperations {
             const yielded = await this.host._rtt?.yieldOwnSession("agentRead");
             if (yielded === true) rttYielded = true;
             operationLease = this.host._probeCoordinator.acquire("agentRead");
-            if (this.host._probeCoordinator._idleClosing) await this.host._probeCoordinator.waitForIdleRelease();
             this._readLease = operationLease;
             this.readCancelled = false;
             let prepared;
@@ -1094,12 +1104,19 @@ class AgentOperations {
             });
             this._readPreparation = preparation;
             const assertActive = () => {
-                if (operationLease.released || this.readCancelled || this._readLease !== operationLease)
+                if (
+                    this.host._probeCoordinator.closed ||
+                    operationLease.released ||
+                    this.readCancelled ||
+                    this._readLease !== operationLease
+                )
                     throw Object.assign(new Error("Agent variable read was cancelled"), {
                         code: "AGENT_READ_CANCELLED"
                     });
             };
             try {
+                if (this.host._probeCoordinator.idleClosing) await this.host._probeCoordinator.waitForIdleRelease();
+                assertActive();
                 const sessionHandlers = {
                     onConnectionConfirmed: () => {
                         const policy = sessionPolicyFor(session);
@@ -1341,7 +1358,9 @@ class AgentOperations {
         if (this.host._sampling.running) busy("chip.busyLive", "PROBE_BUSY", "liveWatch");
         if (this.readRunning) busy("chip.busyAgent", "PROBE_BUSY", "agentRead");
         this.host._probeCoordinator?.assertAvailable("chipInfo", ["rtt"]);
-        const elfLoad = this.host._elfService.load().catch(() => null);
+        const elf = await this.host._elfService.load().catch(() => null);
+        const { assertCortexMTarget } = require("./faultService");
+        assertCortexMTarget({ configuration: this.host._configurationStore?.snapshot?.() }, this.host._elfService, elf);
         await faultResolved.facet.validateConfig?.();
         await this.host._rtt?.yieldOwnSession("chipInfo");
         const lease = this.host._probeCoordinator.acquire("chipInfo");
@@ -1349,7 +1368,7 @@ class AgentOperations {
         let exitUnconfirmed = false;
         try {
             const { cwd } = this.host._commandContext();
-            await elfLoad;
+            if (this.host._probeCoordinator.idleClosing) await this.host._probeCoordinator.waitForIdleRelease();
             router.assertOperationCurrent(faultResolved, "faultRead");
             const assertLease = () => {
                 if (lease.released)

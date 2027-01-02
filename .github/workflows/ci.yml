@@ -133,7 +133,14 @@ jobs:
         with:
           distribution: temurin
           java-version: 25
-      # modules-2 contains the CLion archive. Caching transforms as well uploads a second copy of the IDE.
+      - name: Cache extracted CLion SDKs
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/clion-sdks
+          key: clion-sdks-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('clion/plugin/gradle.properties') }}
+      - name: Prepare build and verifier SDKs
+        run: bash .github/scripts/prepare-clion.sh
+      # Local IDE paths keep the three installers out of modules-2.
       - name: Cache Gradle dependencies and wrapper
         uses: actions/cache@v6
         with:
@@ -143,7 +150,7 @@ jobs:
             ~/.gradle/caches/*/generated-gradle-jars
             ~/.gradle/caches/*/kotlin-dsl
             clion/plugin/.intellijPlatform/productReleases
-          key: clion-deps-${{ runner.os }}-jdk25-${{ hashFiles('clion/plugin/*.gradle.kts', 'clion/plugin/gradle.properties', 'clion/plugin/gradle/wrapper/gradle-wrapper.properties') }}
+          key: clion-gradle-${{ runner.os }}-jdk25-${{ hashFiles('clion/plugin/*.gradle.kts', 'clion/plugin/gradle.properties', 'clion/plugin/gradle/wrapper/gradle-wrapper.properties') }}
       # Kotlin outputs change more often than the multi-GB IDE dependency cache.
       - name: Cache CLion Gradle task outputs
         uses: actions/cache@v6
@@ -156,19 +163,21 @@ jobs:
       - name: Include Windows sampling timer binary
         run: |
           koffi_version=$(node -p 'require("./package-lock.json").packages["node_modules/koffi"].version')
-          npm install --no-save --package-lock=false --ignore-scripts --force "@koromix/koffi-win32-x64@$koffi_version"
+          npm install --no-save --no-audit --ignore-scripts --force "@koromix/koffi-win32-x64@$koffi_version"
 
-      - run: npm run bundle
       - uses: actions/download-artifact@v8
         with:
           pattern: native-probe-rs-*
           merge-multiple: true
           path: resources/probe-rs
       - run: node scripts/verify-probe-rs.js --release --linux-abi
+      # This also runs the bundle step used by the Sidecar and all three CLion variants.
+      - name: Package the macOS VSIX for native OpenOCD checks
+        run: npm run package:platforms -- --darwin-arm64
       - name: Ensure Ninja is available
         run: command -v ninja || (sudo apt-get update && sudo apt-get install -y ninja-build)
       - run: node clion/host/test/run.js
-      - run: clion/plugin/gradlew -p clion/plugin test buildPluginVariants verifyPluginStructure verifyPlugin --build-cache --no-daemon
+      - run: clion/plugin/gradlew -p clion/plugin test buildPluginVariants verifyPluginStructure verifyPlugin -PadditionalClionVersions="$CLION_VERIFIER_IDES" --build-cache --no-daemon
       - run: node scripts/verify-clion-plugin.js
       - name: Smoke test each unpacked CLion runtime
         run: |
@@ -185,8 +194,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Package the macOS VSIX for native OpenOCD checks
-        run: npm run package:platforms -- --darwin-arm64
       - uses: actions/upload-artifact@v7
         with:
           name: macos-openocd-packages

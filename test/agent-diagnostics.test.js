@@ -53,7 +53,7 @@ function patchDescriptor(port, token) {
     fs.writeFileSync(
         entry,
         JSON.stringify({
-            protocol: 2,
+            protocol: require("../src/agent/bridgeLocator").BRIDGE_PROTOCOL,
             instanceId,
             host: "127.0.0.1",
             port,

@@ -61,13 +61,15 @@ GDB 也会加载位于所有 `PT_LOAD` 之外的独立节，例如存放校准�
 
 调试启动收敛前（`DebugLaunch.lifecycle.pending`）若托管 OpenOCD 断开，启动失败通知保留完整结构化诊断 `error`（同时剥离仅用于采样的 `live.probeDisconnected`）；`NoticeService` 生成弹窗摘要时优先展示 `diagnostic.likelyCause`。
 
-## 烧录前 CMake 构建
+## 烧录前构建（CMake / GNU Make）
 
-启用 `emberprobe.flash.buildBeforeFlash` 后，侧栏下载命令（`src/services/flashCommand.js`）在静态预检通过后调用 `src/services/preFlashBuild.js`（`runPreFlashBuild`）自动编译目标：
+启用 `emberprobe.flash.buildBeforeFlash` 后，侧栏下载命令（`src/services/flashCommand.js`）在静态预检通过后调用 `src/services/preFlashBuild.js`（`runPreFlashBuild`）自动编译目标（`flash.buildBeforeFlash` 与 `flash.make` 均列入 `AGENT_FORBIDDEN_KEYS`，不可由 Agent 修改）：
 
-- **工作区脏文档保存**：`saveWorkspaceDocuments` 仅保存属于受信任工作区的已修改编辑器缓冲，拒绝未命名脏文档（`workspace_sync` 通过 `skipUntitled: true` 复用同一保存函数，而 `runPreFlashBuild` 本身仅限 UI 烧录按钮触发，不暴露给 MCP）。
-- **构建入口与回退**：优先调用 CMake Tools 或 CLion 宿主的 `workspace.buildBeforeFlash` 桥接（CLion 侧见 [CLion 移植设计](../development/clion.md)）；启用 `fallbackToCli` 时，通过多根工作区 `findCmakeBuildDir`（向上最多 5 层并匹配 `CANDIDATE_BUILD_DIRS`）定位构建目录并直接执行 `cmake --build`。
-- **取消与脱敏诊断**：支持 `AbortSignal` 与 `context.onAbort` 取消构建；采集最多 8 KiB 输出尾部（`TAIL_MAX_BYTES = 8192`），经 `sanitizeBuildTail` 剥离 ANSI 控制序列、脱敏凭据（token/password）并遮蔽工作区/用户主目录路径，随结构化错误字段 `stage`、`buildDir`、`exitCode` 与 `diagnosticTail` 反馈。
+- **工作区脏文档保存**：`saveWorkspaceDocuments` 仅保存属于所选 ELF 所属受信任工作区根（多根匹配时取最长路径）的已修改编辑器缓冲，拒绝未命名脏文档（`workspace_sync` 通过 `skipUntitled: true` 复用同一保存函数，而 `runPreFlashBuild` 本身仅限 UI 烧录按钮触发，不暴露给 MCP）。
+- **构建入口与回退**：
+  - **GNU Make（仅 VS Code）**：当工作区或用户设置配置了 `emberprobe.flash.make`（`cwd`、`target`、`elf`）时，`makePlan` 校验 Makefile 存在性、目标名格式与 `cwd`/`elf` 位于工作区内且 `elf` 与侧栏选中 ELF 规范身份一致，通过 `make` 子进程在伪终端流式输出并编译，编译结束后再以 `inspectElf` 校验产物有效；关闭终端或取消时经 `src/services/processTree.js` 的 `killTree` 终止整棵进程树。
+  - **CMake（默认）**：未配置 `emberprobe.flash.make` 时，优先调用 CLion 宿主的 `workspace.buildBeforeFlash` 桥接（CLion 侧见 [CLion 移植设计](../development/clion.md)，仅支持项目内单配置 Ninja 构建）或单根 VS Code 的 CMake Tools `cmake.build`；多根工作区或启用 `fallbackToCli` 时，通过 `findCmakeBuildDir`（向上最多 5 层并匹配 `CANDIDATE_BUILD_DIRS`）在对应根目录内定位 `CMakeCache.txt` 并执行 `cmake --build`。
+- **取消与脱敏诊断**：支持 `AbortSignal` 与 `context.onAbort` 取消构建；采集最多 8 KiB 输出尾部（`TAIL_MAX_BYTES = 8192`），经 `sanitizeBuildTail` 剥离 ANSI 控制序列、脱敏凭据（token/password）并遮蔽工作区/用户主目录路径，随结构化字段 `tool`、`stage`、`buildDir`、`exitCode`、`code` 与 `diagnosticTail` 反馈。
 - **构建后一致性复核**：构建结束后若用户期间修改了配置或选中镜像，通过 `flash.selectionChanged` 终止本次下载，避免烧录与构建不一致的产物。
 
 ## GDB 预热
@@ -88,7 +90,7 @@ Windows 上 GDB 冷启动可能需要数秒。隔离的 VS Code 扩展宿主连�
 
 Windows x64、Linux x64 与 macOS ARM64 上默认 `openocdPath` 使用内置运行时，只解压一次到扩展全局存储中以压缩包 SHA-256 命名的目录，因此扩展更新后只有内置压缩包变化时才会重新解压。其 `openocd --version` 校验在每个扩展宿主中只执行一次，可执行文件大小与修改时间不变时直接复用，之后的烧录、调试与实时查看不再额外启动 OpenOCD 进程。
 
-Agent 烧录与校验和侧栏共用扩展宿主的运行时选择。MCP 烧录预检通过 `config.get` 请求解析后的路径；授权计划和实际执行绑定该路径。显式配置的外部版本仍优先。内置版本从随包 scripts 目录加载配置，并在 OpenOCD 子进程中清除继承的 `OPENOCD_SCRIPTS`。
+Agent 烧录与校验和侧栏共用扩展宿主的运行时选择。MCP 在线烧录预检优先经由只读 Bridge 路由 `flash.plan` → `BackendRouter` 解析后端与运行时路径，仅对不支持 `supportsFlashPlan` 的旧宿主回退 `config.get({ resolveOpenOcd: true })`；授权计划和实际执行绑定该路径。显式配置的外部版本仍优先。内置版本从随包 scripts 目录加载配置，并在 OpenOCD 子进程中清除继承的 `OPENOCD_SCRIPTS`。
 
 ## Bootloader 与多镜像部署架构
 
@@ -111,7 +113,7 @@ Agent 烧录与校验和侧栏共用扩展宿主的运行时选择。MCP 烧录�
 ### 烧录、后端与调试协同不变量
 
 - **部署选择**：首次读取有效配置时记住首个方案 ID。`deployment.activeProfileId` 为空字符串表示显式关闭，`:pending` 表示已开启但尚未选定方案。后者与合法 ID 的语法互斥。侧栏按宿主返回的 `enabled` 呈现开关。待配置或 ID 失效时，下载预检和默认调试启动均中止，直到用户选定方案或关闭开关。侧栏合并相邻的物理加载段，在烧录提示卡片中报告首个与 Bootloader 分区重叠的连续地址区间，实际下载仍由部署计划和扇区检查把关。
-- **编译前静态预检**：`flashCommand.js` 在 `buildBeforeFlash` 的 CMake 构建之前先执行 `preflightForFlash`，配置错误或未信任加载器立即中止，避免无效编译。
+- **编译前静态预检**：`flashCommand.js` 在 `buildBeforeFlash` 的 CMake 或 Make 构建之前先执行 `preflightForFlash`，配置错误或未信任加载器立即中止，避免无效编译。
 - **RTT 与实时查看自动让出**：部署下载复用 `probeCoordinator.assertAvailable("download", ["rtt", "liveWatch"])`，自动暂停并恢复 RTT 和实时采样，不拒绝并发请求。
 - **分层确认与单次 Bootloader 开关**：`includeBootloader` 默认关闭，仅存在于内存并在下载成功后自动复位为关闭；勾选覆盖 Bootloader、存在构建漂移或首次执行时强制弹出模态确认，常规仅更新应用支持选择「本会话自动确认」（变更配置、加载器或后端时自动失效）。
 - **后端隔离与 SPI 能力声明**：`src/backends/contract.js` 与 `src/backends/router.js` 将多镜像能力拆分为 `flashDeployment`（门禁 `hasFlashDeploymentFacet`：`download` + `prepareDeploymentIdentity`）与 `externalFlash`（门禁 `hasExternalFlashFacet`：额外要求 `supportsExternalDeployment: true` + `checkExternalLoader`）。`openocd` 两项均为 `available`，`probe-rs` 仅片内 `flashDeployment` 可用（`externalFlash` 返回 `unsupported`），`near-dap`、`xrdap`、`external-gdb` 两项均为 `unsupported`。`src/services/`、`src/controllers/` 与 `src/webview/` 不出现后端 ID 字面量，仅消费 `BackendRouter` / `backendStatus.capabilities`；各芯片系列支持明细见 [OpenOCD 分系列表](debug-openocd.md#bootloader-与片外-stldr-支持)。

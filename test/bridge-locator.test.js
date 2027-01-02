@@ -166,8 +166,13 @@ function startServer(reply = (method) => ({ method })) {
                     error.details.clientProtocol === locator.CLIENT_PROTOCOL
             );
             clearRegistries();
-            writeEntry(registry, { workspaceFolders: [project], protocol: 1, minClientProtocol: undefined });
-            assert.strictEqual(locator.locate(nested).source, "registry", "protocol 1 Bridges stay compatible");
+            for (const protocol of [1, 2]) {
+                clearRegistries();
+                writeEntry(registry, { workspaceFolders: [project], protocol, minClientProtocol: 1 });
+                assert.throws(() => locator.locate(nested), { code: "BRIDGE_PROTOCOL_MISMATCH" });
+                assert.deepStrictEqual(locator.availableWorkspaces({ env: process.env }), []);
+            }
+            assert.ok(locator.MIN_CLIENT_PROTOCOL > 2);
         });
 
         await scenario("Discover a launcher registry while ignoring a stale workspace pointer", () => {

@@ -753,9 +753,9 @@ function createVscodeShim(options = {}) {
         async saveAll(includeUntitled = false) {
             return !!rpc && (await rpc.request("ui.saveAll", { includeUntitled })) === true;
         },
-        async saveWorkspaceDocuments(root) {
+        async saveWorkspaceDocuments(root, { skipUntitled = false } = {}) {
             if (!rpc || !isTrusted || !root) return false;
-            return (await rpc.request("ui.saveWorkspaceDocuments", { root, includeUntitled: false })) === true;
+            return rpc.request("ui.saveWorkspaceDocuments", { root, skipUntitled });
         },
         async buildBeforeFlash(elfPath, buildOptions = {}) {
             if (!isTrusted || !rpc)

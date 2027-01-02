@@ -25,7 +25,7 @@ function text(value, name) {
 function publicEntry(entry) {
     return {
         id: entry.id,
-        variable: entry.name,
+        variable: entry.expression ?? entry.name,
         access: entry.accessType,
         condition: entry.condition || "",
         enabled: entry.enabled !== false,
@@ -57,7 +57,13 @@ class AgentDataBreakpoints {
         const session = this.bridge.activeSession;
         if (session?.type !== "emberprobe" || this.bridge.conflict)
             return { available: false, paused: false, entries: [] };
-        const external = session.configuration?.servertype === "external";
+        const router = this.host?._backendRouter;
+        const externalBackend = router?.findExternalBackendForSession
+            ? router.findExternalBackendForSession(session)
+            : null;
+        const external = externalBackend
+            ? externalBackend.facets?.debug?.capabilities?.dataBreakpoints === true
+            : session.configuration?.servertype === "external";
         const capability = this.host?._samplingConfiguration?.status?.()?.capabilities?.dataBreakpoints?.state;
         if (!external && capability && capability !== "available")
             return { available: false, paused: this.bridge.paused, entries: [] };
@@ -119,43 +125,41 @@ class AgentDataBreakpoints {
 
     async update(params) {
         const request = this._parse(params);
-        if (request.variable && typeof this.host?._elfView?.prepareLayouts === "function") {
-            try {
-                await this.host._elfView.prepareLayouts([request.variable]);
-            } catch {
-                // Layout loading errors surface through validateName below if required.
-            }
-        }
-        // Checked before queueing so a bad name never waits behind other requests.
-        const name = request.variable && request.action === "add" ? this._validName(request.variable) : undefined;
-        let matchName = null;
-        if (request.variable && request.action !== "add") {
-            try {
-                matchName = this.group.validateName(request.variable);
-            } catch {
-                matchName = null;
-            }
-        }
+        const session = this._session();
+        this.bridge.assertPausedAccess();
+        const epoch = this.bridge.stopEpoch;
+        const inspection = this.bridge.inspectionEpoch;
+        const elfGeneration = this.host._elfService?.generation;
+        const guard = () => {
+            if (
+                session !== this.bridge.activeSession ||
+                epoch !== this.bridge.stopEpoch ||
+                inspection !== this.bridge.inspectionEpoch ||
+                elfGeneration !== this.host._elfService?.generation ||
+                this.bridge.transitionKind ||
+                this.bridge.replBusy
+            )
+                throw failure("The debugger state changed during the data breakpoint update", "DEBUG_STATE_CHANGED");
+        };
         const result = await this.group.exclusive(async () => {
-            const session = this._session();
+            guard();
+            if (request.variable && typeof this.host?._elfView?.prepareLayouts === "function") {
+                try {
+                    await this.host._elfView.prepareLayouts([request.variable]);
+                } catch {
+                    // Layout loading errors surface through validateName below if required.
+                }
+            }
+            guard();
             this.bridge.assertPausedAccess();
-            const epoch = this.bridge.stopEpoch;
-            const inspection = this.bridge.inspectionEpoch;
-            const elfGeneration = this.host._elfService?.generation;
-            const guard = () => {
-                if (
-                    session !== this.bridge.activeSession ||
-                    epoch !== this.bridge.stopEpoch ||
-                    inspection !== this.bridge.inspectionEpoch ||
-                    elfGeneration !== this.host._elfService?.generation ||
-                    this.bridge.transitionKind ||
-                    this.bridge.replBusy
-                )
-                    throw failure(
-                        "The debugger state changed during the data breakpoint update",
-                        "DEBUG_STATE_CHANGED"
-                    );
-            };
+            let matchName = null;
+            if (request.variable && request.action !== "add") {
+                try {
+                    matchName = this.group.validateName(request.variable).watchName;
+                } catch {
+                    matchName = null;
+                }
+            }
             const call = async (args) => {
                 guard();
                 try {
@@ -168,6 +172,7 @@ class AgentDataBreakpoints {
                 }
             };
             if (request.action === "add") {
+                const { name, watchName } = this._validName(request.variable);
                 const resolved = await call({ action: "info", name });
                 const info = resolved?.info;
                 if (!info?.dataId)
@@ -184,13 +189,14 @@ class AgentDataBreakpoints {
                     action: "add",
                     generation: resolved.generation,
                     name,
+                    watchName,
                     dataId: info.dataId,
                     accessType,
                     condition: request.condition,
                     description: info.description
                 });
                 const inserted = (added?.entries || []).find(
-                    (entry) => entry.name === name && entry.accessType === accessType
+                    (entry) => entry.name === watchName && entry.accessType === accessType
                 );
                 if (inserted && inserted.verified === false) {
                     if (!existingIds.has(inserted.id)) {

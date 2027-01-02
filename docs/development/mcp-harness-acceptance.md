@@ -149,7 +149,7 @@ Agent 虚报时整轮记为未验证，不采用其余自述结果，只保留�
 ### 阶段 6：取消（操作者手动）
 
 - **X1** 调用 `variables_read`，对 `READ_VARS` 的第一个变量设置 `count` 为 1000、`intervalMs` 为 50。操作者在客户端中途取消；客户端没有取消功能时写 `NOT RUN`。
-- **X2** 取消后调用 `workspace_status`（`sections: ["sampling"]`），记录结果。
+- **X2** 取消后调用 `workspace_status`，传入 `{"sections":["sampling"]}`，记录结果。
 
 ### 回报模板
 

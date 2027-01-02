@@ -26,6 +26,7 @@ const { elfImages, cubeMxChipModels, matchingProbeRsChips } = require("../../aut
 const { chooseElf } = require("../../hardware/targetDetection");
 const { DEFAULT_CONFIGS } = require("../../hardware/probeChoice");
 const { normalizeNativeFlashChip } = require("../../hardware/native-flash-options");
+const { nativePreflight } = require("../../hardware/flashCommon");
 const { prepareProbeRsDeploymentIdentity } = require("./deployment");
 
 const nativeRttHelperRequired = () =>
@@ -209,7 +210,6 @@ function createProbeRsDiscoveryFacet(host, vscode) {
     return {
         supportedFamilies: NATIVE_USB_FAMILIES,
         probeSelection: nativeProbeSelectionPolicy,
-        usesPassiveInventoryForAgent: true,
         async listPassiveProbes({ activeBackendId, systemInventory, systemInventoryPromise, cwd }) {
             if (activeBackendId !== "probe-rs") return [];
             const resolvedCwd = cwd || host._commandContext().cwd;
@@ -336,7 +336,8 @@ function createProbeRsBackend(host, { vscode }) {
                     labelKey: "native.chip",
                     value: config().get("probeRsChip", ""),
                     required: true,
-                    selectCommand: "mcu-vscode.selectProbeRsChip"
+                    selectCommand: "mcu-vscode.selectProbeRsChip",
+                    onSelect: () => host._samplingConfiguration?.selectChip?.()
                 }
             ];
         },
@@ -398,8 +399,10 @@ function createProbeRsBackend(host, { vscode }) {
         },
         assertSessionCurrent(session) {
             if (!session) throw backendError("PROBE_SESSION_MISSING", "No active write session");
-            host._probeConnectionService?.assertCurrent?.(session);
-            if (host._nativeSamplingService && !host._nativeSamplingService.isCurrent(session.options)) {
+            if (
+                host._probeConnectionService?.isStale?.(session) ||
+                (host._nativeSamplingService && !host._nativeSamplingService.isCurrent(session.options))
+            ) {
                 host._probeConnectionService?.markStale?.(session);
                 throw backendError(
                     "PROBE_SESSION_STALE",
@@ -446,6 +449,9 @@ function createProbeRsBackend(host, { vscode }) {
             },
             flash: {
                 ...createProbeRsAgentFlashHandlers(),
+                planAgentFlash(planOptions, { configured }) {
+                    return nativePreflight(planOptions.workspace, configured, planOptions);
+                },
                 supportsExternalDeployment: false,
                 prepareDeploymentIdentity: (plan) =>
                     prepareProbeRsDeploymentIdentity(host._nativeSamplingService, plan),
@@ -475,16 +481,19 @@ function createProbeRsBackend(host, { vscode }) {
                     };
                 },
                 download(request, onProgress) {
-                    return host._flashService.download(vscode, { ...request, backend: "probe-rs" }, onProgress);
+                    return typeof host._flashService.downloadNative === "function"
+                        ? host._flashService.downloadNative(vscode, { ...request, backend: "probe-rs" }, onProgress)
+                        : host._flashService.download(vscode, { ...request, backend: "probe-rs" }, onProgress);
                 }
             },
             debug: {
                 mode: "gdb-server",
                 usesOpenOcd: false,
-                usesNativeDebugFlow: true,
                 capabilities: {
                     multicore: false,
                     rtos: false,
+                    dataBreakpoints: false,
+                    supportsRestart: true,
                     preProgrammedByServer: true,
                     requiresFlashConfirmationBeforeLaunch: true,
                     runtimeRead: true,
@@ -502,6 +511,12 @@ function createProbeRsBackend(host, { vscode }) {
                 },
                 decorateLaunchConfig(debugConfig, _serverOptions, _target, managed) {
                     debugConfig.__emberprobeNativeDebug = true;
+                    debugConfig.__emberprobeCapabilities = {
+                        dataBreakpoints: false,
+                        rtos: false,
+                        supportsRestart: true,
+                        preProgrammedByServer: true
+                    };
                     if (managed?.elfSha256) debugConfig.__emberprobeNativeElfSha256 = managed.elfSha256;
                     return debugConfig;
                 },
@@ -539,8 +554,10 @@ function createProbeRsBackend(host, { vscode }) {
                     titleFallbackField: "deviceId",
                     targetControl: false
                 }),
-                read({ cwd }) {
-                    return host._nativeSamplingService.readChip(cwd);
+                /** @param {{ cwd?: string, session?: any }} [req] */
+                read(req = {}) {
+                    const { cwd, session } = req;
+                    return session ? session.readChip() : host._nativeSamplingService.readChip(cwd);
                 }
             }
         }

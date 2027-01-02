@@ -1,10 +1,26 @@
 "use strict";
+const fs = require("fs");
+const path = require("path");
 const { frontendConfiguration } = require("../../services/frontendSettings");
 
 const { CACHE_KEYS } = require("../../cacheKeys");
+const { inspectElf } = require("../../elfFile");
+const { canonicalFileSync } = require("../../fileIdentity");
+const { diagnosticForError } = require("../../agent/client");
 const { assertObservedFlashIdentity } = require("../../flashAuthorization");
-const { flashSpeedKhz, requiresFlashBounds } = require("../../hardware/openocdFlash");
+const { assertFlashTarget, flashSpeedKhz, requiresFlashBounds } = require("../../hardware/openocdFlash");
 const { resolveOpenOcdAgentExecutable, executeOpenOcdFlashRun } = require("../../hardware/openocdFlashExec");
+const {
+    discoverTargetConfigs,
+    matchesOpenOcdExecutable,
+    resolveExecutablePath
+} = require("../../hardware/openocdLaunch");
+const {
+    MIN_OPENOCD_VERSION,
+    findNewestElf,
+    inferTargetDetails,
+    probeOpenOcdCompatibility
+} = require("../../hardware/flashCommon");
 const { normalizeAdapterSpeed } = require("../../hardware/probeConnection");
 const openocdScripts = require("../../openocdScripts");
 const { OpenOcdRttTransport } = require("./rttTransport");
@@ -360,6 +376,137 @@ function buildBridgedFlashOptions(endpoint, probeConfig, flashPolicy, base = {})
     };
 }
 
+async function planBridgedAgentFlash({
+    backendId,
+    probeConfig,
+    checkPlanReady,
+    planOptions,
+    configured,
+    resolveOpenOcd,
+    resolveLaunch,
+    check
+}) {
+    const root = planOptions.workspace;
+    const notes = [];
+    const diagnostics = [];
+    const sources = {
+        elf: planOptions.elf ? "explicit" : configured?.elf ? "config" : "none",
+        target: planOptions.target ? "explicit" : configured?.mcu ? "config" : "none",
+        probe: "backend",
+        openocd: "config",
+        transport: "backend",
+        probeSerial: "none",
+        adapterSpeedKhz: planOptions["adapter-speed-khz"] !== undefined ? "explicit" : "config"
+    };
+    const adapterSpeedKhz = normalizeAdapterSpeed(planOptions["adapter-speed-khz"] ?? configured?.adapterSpeedKhz ?? 0);
+    let openocd = "";
+    try {
+        const resolved = await resolveOpenOcd(configured?.openocdPath);
+        openocd = resolveExecutablePath(resolved);
+        if (planOptions.openocd && !matchesOpenOcdExecutable(planOptions.openocd, configured?.openocdPath, openocd)) {
+            throw Object.assign(new Error("Agent OpenOCD must match the configured executable"), {
+                code: "OPENOCD_EXECUTABLE_MISMATCH"
+            });
+        }
+    } catch (error) {
+        openocd = "";
+        diagnostics.push(diagnosticForError(error, { operation: "openocd.launch" }));
+        notes.push(error.message);
+    }
+    let elf = String(planOptions.elf || configured?.elf || "");
+    if (elf && !path.isAbsolute(elf)) elf = path.resolve(root, elf);
+    let target = String(planOptions.target || configured?.mcu || "");
+    const inferred = !target || !elf ? inferTargetDetails(root) : null;
+    if (!target && inferred) {
+        target = inferred.target;
+        if (!target && openocd && inferred.boardTarget && discoverTargetConfigs(openocd).includes(inferred.boardTarget))
+            target = inferred.boardTarget;
+        sources.target = target ? "auto" : "none";
+        if (!target && inferred.candidates.length > 1)
+            notes.push(`Multiple MCU targets detected (${inferred.candidates.join(", ")}). Specify target explicitly.`);
+    }
+    if (!elf && inferred) {
+        elf = findNewestElf(root, { target, arch: target ? "" : inferred.arch, projectDir: inferred.projectDir });
+        sources.elf = elf ? "auto" : "none";
+    }
+    const checkCompatibilityFn = check || probeOpenOcdCompatibility;
+    const openocdCheck = openocd ? await checkCompatibilityFn(openocd) : { compatible: false, version: "" };
+    if (openocd && !openocdCheck.compatible) {
+        const detected = openocdCheck.version ? ` ${openocdCheck.version}` : " with an unknown version";
+        notes.push(`OpenOCD${detected} is incompatible; EmberProbe requires ${MIN_OPENOCD_VERSION} or newer.`);
+    }
+    let elfMtimeUtc = "";
+    let elfSha256 = "";
+    if (elf) {
+        try {
+            elf = canonicalFileSync(elf);
+            const stats = fs.statSync(elf);
+            if (!stats.isFile())
+                throw Object.assign(new Error("ELF path must be a file"), { code: "ELF_FILE_INVALID" });
+            elfMtimeUtc = stats.mtime.toISOString();
+            elfSha256 = (await inspectElf(elf)).sha256;
+        } catch (error) {
+            diagnostics.push(diagnosticForError(error, { operation: "elf.read" }));
+            notes.push(`Cannot read ELF: ${error.message}`);
+        }
+    } else {
+        notes.push("Select an ELF in EmberProbe or pass elf.");
+    }
+    let scriptsReady = false;
+    if (openocd && target) {
+        try {
+            const launchFn = resolveLaunch || openocdScripts.resolveOpenOcdLaunch;
+            const launch = launchFn(openocd, probeConfig, target, "swd");
+            if (planOptions.program) assertFlashTarget(launch.executable, target);
+            scriptsReady = true;
+        } catch (error) {
+            diagnostics.push(diagnosticForError(error, { operation: "openocd.launch" }));
+            notes.push(error.message);
+        }
+    } else if (!target) {
+        notes.push("Select a target MCU in EmberProbe or pass target.");
+    }
+    const requestedTransport = String(planOptions.transport || "")
+        .trim()
+        .toLowerCase();
+    if (requestedTransport && requestedTransport !== "auto" && requestedTransport !== "swd") {
+        notes.push("Bridged backend only supports SWD transport.");
+    }
+    const requestedSerial = String(planOptions["probe-serial"] || "").trim();
+    if (requestedSerial) {
+        notes.push("Bridged backend does not accept a USB probe serial override.");
+    }
+    if (typeof checkPlanReady === "function") {
+        const readiness = await checkPlanReady(planOptions, configured);
+        if (readiness && readiness.ready === false && readiness.message) {
+            notes.push(readiness.message);
+        }
+    }
+    return {
+        workspace: root,
+        backend: backendId,
+        backendKind: "tcp",
+        bridged: true,
+        usesOpenOcdScripts: true,
+        transport: "swd",
+        probeSerial: "",
+        adapterSpeedKhz,
+        elf,
+        elfSha256,
+        elfMtimeUtc,
+        target,
+        probe: probeConfig,
+        openocd,
+        openocdVersion: openocdCheck.version,
+        openocdCompatible: openocdCheck.compatible,
+        minimumOpenocdVersion: MIN_OPENOCD_VERSION,
+        ready: Boolean(elfSha256 && target && scriptsReady && openocdCheck.compatible && !notes.length),
+        notes,
+        sources,
+        diagnostics
+    };
+}
+
 function createBridgedFlashFacet(host, config, currentConfig) {
     const {
         vscode,
@@ -391,6 +538,15 @@ function createBridgedFlashFacet(host, config, currentConfig) {
     const toFlashOpts = (endpoint, base) => buildBridgedFlashOptions(endpoint, probeConfig, flashPolicy, base);
     return {
         supportsAgentFlash: true,
+        planAgentFlash(planOptions, ctx) {
+            return planBridgedAgentFlash({
+                backendId,
+                probeConfig,
+                checkPlanReady: config.checkPlanReady,
+                planOptions,
+                ...ctx
+            });
+        },
         async prepareDownload({ elfPath, cwd, config: cfg, assertActive }) {
             const executable = await host._resolveOpenOcdPath(cfg.get("openocdPath", "openocd"));
             if (!executable) return { warnKey: "notice.openocdRequired" };
@@ -439,7 +595,11 @@ function createBridgedFlashFacet(host, config, currentConfig) {
                 const flashOpts = toFlashOpts(endpoint, {
                     adapterSpeedKhz: options.adapterSpeedKhz ?? cfg.get("adapterSpeedKhz", 0)
                 });
-                return host._flashService.download(
+                const downloadFn =
+                    typeof host._flashService.downloadOpenOcd === "function"
+                        ? host._flashService.downloadOpenOcd.bind(host._flashService)
+                        : host._flashService.download.bind(host._flashService);
+                return downloadFn(
                     vscode,
                     {
                         ...options,
@@ -533,6 +693,8 @@ function createBridgedDebugFacet(config, currentConfig) {
             requiresFlashConfirmationBeforeLaunch: true,
             multicore: true,
             rtos: true,
+            dataBreakpoints: true,
+            supportsRestart: true,
             runtimeRead: true,
             supportsMonitorCommands: true,
             preProgrammedByServer: false
@@ -583,6 +745,12 @@ function createBridgedDebugFacet(config, currentConfig) {
             return alloc(count, excluded);
         },
         decorateLaunchConfig(debugConfig, serverOptions, target) {
+            debugConfig.__emberprobeCapabilities = {
+                dataBreakpoints: true,
+                rtos: true,
+                supportsRestart: true,
+                preProgrammedByServer: false
+            };
             if (debugConfig.request === "launch" && serverOptions) {
                 debugConfig.__emberprobeDownloadSpeedKhz = flashSpeedKhz(serverOptions);
                 if (Number(serverOptions.adapterSpeedKhz) > 0) debugConfig.__emberprobeExplicitDownloadSpeed = true;

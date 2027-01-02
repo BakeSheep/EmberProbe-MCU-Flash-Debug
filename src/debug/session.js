@@ -28,8 +28,10 @@ const {
     closeManaged,
     listAdapterBreakpoints,
     withHoverNoCall,
+    indexedHover,
     resolveEmptyEvaluation,
-    applyBreakpoints
+    applyBreakpoints,
+    sessionCapability
 } = require("./sessionHelpers");
 const { normalizeDebugImages, DebugImages } = require("../services/debugImages");
 const { normalizeDebugServerOptions, normalizeStartupTrace } = require("../services/debugConfiguration");
@@ -64,7 +66,9 @@ class EmberDebugSession extends DebugSession {
     constructor(options = {}) {
         super();
         this.mode = options.mode;
+        this.initialCapabilities = options.capabilities || null;
         this.runtimeVerifier = null;
+        this.clock = options.clock || require("../samplingClock").SYSTEM_CLOCK;
         this.mi = options.mi || new MiClient();
         this.miFailure = null;
         this.running = false;
@@ -358,6 +362,7 @@ class EmberDebugSession extends DebugSession {
         }
         if (record.kind !== "*") return;
         if (record.class === "running") {
+            this.fallbackStop = false;
             this.executionEpoch++;
             this.runtimeVerifier?.invalidate();
             this.dataBreakpoints.clearExecutionErrors?.();
@@ -373,6 +378,16 @@ class EmberDebugSession extends DebugSession {
             if (this.ready) this.sendEvent(new ContinuedEvent(this.stopThreadId(), true));
         }
         if (record.class !== "stopped") return;
+        if (
+            this.fallbackStop &&
+            !this.running &&
+            record.data.reason === "signal-received" &&
+            ["SIGINT", "SIGTRAP"].includes(record.data["signal-name"])
+        ) {
+            this.fallbackStop = false;
+            return;
+        }
+        this.fallbackStop = false;
         this.executionEpoch++;
         this.running = false;
         if (this.varCleanupWaitingForStop) {
@@ -797,7 +812,7 @@ class EmberDebugSession extends DebugSession {
         this.mi.timeoutMs = debugMiTimeoutMs(this.config);
         if (this.config.serverGroup || external)
             this.sendEvent(new Event("capabilities", { capabilities: { supportsRestartRequest: false } }));
-        if (native && this.mode !== "probe-rs")
+        if (!sessionCapability(this, "dataBreakpoints", true) && this.initialCapabilities?.dataBreakpoints !== false)
             this.sendEvent(new Event("capabilities", { capabilities: { supportsDataBreakpoints: false } }));
         const rtos = typeof args.rtos === "string" ? args.rtos.trim() : "";
         this.config.rtos = rtos;
@@ -1117,12 +1132,18 @@ class EmberDebugSession extends DebugSession {
         const runEval = async () => {
             const context = frame ? this.variableStore.stl.context(frame) : undefined;
             if (context && frame) context.frameKey = `${frame.thread}:${frame.level}`;
-            const item = await this.createVariable(expression, frame);
-            const node = this.variableStore.nodes.get(item.name);
-            await this.variableStore.stl.prepare(node, context);
-            await this.variableStore.metadata(node, context);
-            await resolveEmptyEvaluation(this, node, expression);
-            if (hoverKey && !node.stl && !Number(node.item.numchild) && node.item.dynamic !== "1")
+            let node;
+            try {
+                const item = await this.createVariable(expression, frame);
+                node = this.variableStore.nodes.get(item.name);
+                await this.variableStore.stl.prepare(node, context);
+                await this.variableStore.metadata(node, context);
+                await resolveEmptyEvaluation(this, node, expression);
+            } catch (error) {
+                if (args.context !== "hover") throw error;
+                node = await indexedHover(this, expression, frame, context, error);
+            }
+            if (hoverKey && node.item.name && !node.stl && !Number(node.item.numchild) && node.item.dynamic !== "1")
                 this.hoverEvaluations.set(hoverKey, node);
             const { name: _name, value, ...metadata } = this.variableStore.present(node);
             return { result: value, ...metadata };
@@ -1232,14 +1253,14 @@ class EmberDebugSession extends DebugSession {
                     supportsConfigurationDoneRequest: true,
                     supportsFunctionBreakpoints: true,
                     supportsConditionalBreakpoints: true,
-                    supportsDataBreakpoints: this.mode !== "probe-rs",
+                    supportsDataBreakpoints: sessionCapability(this, "dataBreakpoints", true),
                     supportsSetVariable: true,
                     supportsSetExpression: true,
                     supportsEvaluateForHovers: true,
                     supportsDelayedStackTraceLoading: true,
                     supportsReadMemoryRequest: true,
                     supportsWriteMemoryRequest: true,
-                    supportsRestartRequest: this.mode !== "external",
+                    supportsRestartRequest: sessionCapability(this, "supportsRestart", this.mode !== "external"),
                     supportsTerminateRequest: true
                 };
             case "launch":
@@ -1257,21 +1278,24 @@ class EmberDebugSession extends DebugSession {
             case "setFunctionBreakpoints":
                 return this.setBreakpoints(args, true);
             case "dataBreakpointInfo":
-                if (this.config?.__emberprobeNativeDebug)
-                    return { dataId: null, description: "Data breakpoints require OpenOCD" };
+                if (!sessionCapability(this, "dataBreakpoints", true))
+                    return {
+                        dataId: null,
+                        description: "Data breakpoints are unavailable with the active debug backend"
+                    };
                 return this.dataBreakpoints.info(args);
             case "setDataBreakpoints":
-                if (this.config?.__emberprobeNativeDebug)
+                if (!sessionCapability(this, "dataBreakpoints", true))
                     return {
                         breakpoints: (args.breakpoints || []).map(() => ({
                             verified: false,
-                            message: "Data breakpoints require OpenOCD"
+                            message: "Data breakpoints are unavailable with the active debug backend"
                         }))
                     };
                 return this.dataBreakpoints.set(args);
             case "emberprobe.sidebarDataBreakpoints":
-                if (this.config?.__emberprobeNativeDebug)
-                    throw Object.assign(new Error("Data breakpoints require OpenOCD"), {
+                if (!sessionCapability(this, "dataBreakpoints", true))
+                    throw Object.assign(new Error("Data breakpoints are unavailable with the active debug backend"), {
                         i18nKey: "backend.dataBreakpoints"
                     });
                 return this.dataBreakpoints.request(args);
@@ -1383,11 +1407,14 @@ class EmberDebugSession extends DebugSession {
             case "evaluate":
                 return this.evaluate(args);
             case "emberprobe.rtosSnapshot":
-                if (this.mode === "probe-rs" || this.config?.__emberprobeNativeDebug)
-                    throw Object.assign(new Error("RTOS task inspection is unavailable with probe-rs"), {
-                        code: "BACKEND_UNSUPPORTED",
-                        i18nKey: "backend.rtos"
-                    });
+                if (!sessionCapability(this, "rtos", true))
+                    throw Object.assign(
+                        new Error("RTOS task inspection is unavailable with the active debug backend"),
+                        {
+                            code: "BACKEND_UNSUPPORTED",
+                            i18nKey: "backend.rtos"
+                        }
+                    );
                 return new FreeRtosSnapshot(this).snapshot(args);
             case "emberprobe.listBreakpoints":
                 return listAdapterBreakpoints(this);

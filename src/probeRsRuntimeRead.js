@@ -1,6 +1,11 @@
 "use strict";
 
-const { RuntimeObjectReader, RUNTIME_CYCLE_BYTES, RUNTIME_CYCLE_READS } = require("./services/runtimeObjectReader");
+const {
+    runtimeDiagnostic,
+    RuntimeObjectReader,
+    RUNTIME_CYCLE_BYTES,
+    RUNTIME_CYCLE_READS
+} = require("./services/runtimeObjectReader");
 
 async function readRuntimeItem(item, guard, budget, session, plans) {
     const read = async (ranges) => {
@@ -70,11 +75,7 @@ async function readRuntimeObjects(items, t, guard, budget, session) {
             samples.push({
                 name: item.name,
                 bytes: null,
-                diagnostic: {
-                    code: error.code,
-                    message: error.message,
-                    ...(error.details?.reason ? { reason: error.details.reason } : {})
-                },
+                diagnostic: runtimeDiagnostic(error),
                 t
             });
         }

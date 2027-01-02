@@ -167,6 +167,101 @@ function simulatedOpenOcd(executable) {
         });
     });
 
+    await scenario(
+        "Delegate preflight to Bridge flash.plan when supported, and fail closed offline for non-OpenOCD backends",
+        async () => {
+            await withService(async (fixture) => {
+                fs.writeFileSync(fixture.elf, buildElf32());
+                const called = [];
+                const bridgedPlan = {
+                    workspace: fs.realpathSync(fixture.temp),
+                    backend: "near-dap",
+                    bridged: true,
+                    backendKind: "tcp",
+                    target: "stm32f4x.cfg",
+                    probe: "cmsis-dap-tcp.cfg",
+                    openocd: "/bin/openocd",
+                    transport: "swd",
+                    probeSerial: "",
+                    adapterSpeedKhz: 0,
+                    elf: fixture.elf,
+                    elfSha256: "a".repeat(64),
+                    ready: true,
+                    notes: [],
+                    diagnostics: []
+                };
+                const delegated = await flashCommon.preflight(
+                    { workspace: fixture.temp, elf: fixture.elf, "adapter-speed-khz": 4000 },
+                    {
+                        call: async (_workspace, method, params) => {
+                            called.push({ method, params });
+                            if (method === "config.get") {
+                                assert.strictEqual(params?.resolveOpenOcd, undefined);
+                                return { backend: "near-dap", supportsFlashPlan: true };
+                            }
+                            assert.strictEqual(method, "flash.plan");
+                            assert.strictEqual(params.adapterSpeedKhz, 4000);
+                            return bridgedPlan;
+                        }
+                    }
+                );
+                assert.deepStrictEqual(delegated, bridgedPlan);
+                assert.deepStrictEqual(
+                    called.map((c) => c.method),
+                    ["config.get", "flash.plan"]
+                );
+                assert.strictEqual(flashCommon.safeFlashPlan(bridgedPlan), true);
+                assert.strictEqual(
+                    flashCommon.safeFlashPlan({
+                        backend: "openocd",
+                        openocd: "",
+                        target: "../escape.cfg",
+                        probe: "cmsis-dap.cfg"
+                    }),
+                    false
+                );
+                assert.strictEqual(
+                    flashCommon.safeFlashPlan({
+                        backend: "custom-flash",
+                        usesOpenOcdScripts: false,
+                        target: "STM32G474RE",
+                        probe: "custom-link"
+                    }),
+                    true
+                );
+                assert.strictEqual(
+                    flashCommon.safeFlashPlan({
+                        backend: "custom-flash",
+                        usesOpenOcdScripts: false,
+                        target: "bad;rm -rf"
+                    }),
+                    false
+                );
+
+                // Without Bridge flash.plan, non-OpenOCD / hidden-debugger backends must fail closed instead of probing USB OpenOCD.
+                const failClosed = await flashCommon.preflight(
+                    { workspace: fixture.temp, elf: fixture.elf },
+                    {
+                        call: async (_workspace, method) => {
+                            assert.strictEqual(method, "config.get");
+                            return {
+                                backend: "near-dap",
+                                backendStatus: {
+                                    backend: "near-dap",
+                                    usesOpenOcdEnvironment: true,
+                                    hideDebuggerRow: true
+                                }
+                            };
+                        }
+                    }
+                );
+                assert.strictEqual(failClosed.ready, false);
+                assert.strictEqual(failClosed.backend, "near-dap");
+                assert.strictEqual(failClosed.diagnostics[0].error.code, "BACKEND_UNSUPPORTED");
+            });
+        }
+    );
+
     assert.strictEqual(parseOpenOcdVersion("Open On-Chip Debugger 0.11.0-rc2"), "0.11.0-rc2");
     assert.strictEqual(checkOpenOcdVersion("0.11.0").compatible, false);
     assert.strictEqual(checkOpenOcdVersion("0.12.0-7").compatible, true);

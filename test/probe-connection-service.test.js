@@ -12,6 +12,8 @@ async function main() {
     await scenario(
         "an unrelated setting preserves a native session and changing the selected USB identity invalidates it",
         () => {
+            const { BackendRouter, createDefaultBackendRegistry } = require("../src/backends");
+            const { NativeSamplingService } = require("../src/services/nativeSamplingService");
             const config = { backend: "probe-rs", probeRsChip: "STM32F407VG" };
             let selected = {
                 source: "user",
@@ -20,12 +22,32 @@ async function main() {
                 deviceId: "usb-A",
                 probeSerial: "A"
             };
+            const vscode = {
+                workspace: {
+                    getConfiguration: () => ({
+                        get: (key, fallback) => (Object.hasOwn(config, key) ? config[key] : fallback)
+                    })
+                }
+            };
+            let router;
             const service = new ProbeConnectionService({
                 getConfig: () => config,
-                getSuccessfulConnection: () => selected
+                getSuccessfulConnection: () => selected,
+                getBackendRouter: () => router
+            });
+            const nativeSampling = new NativeSamplingService({
+                snapshot: () => config,
+                selection: () => selected
+            });
+            const host = { _probeConnectionService: service, _nativeSamplingService: nativeSampling };
+            const registry = createDefaultBackendRegistry(host, { vscode });
+            router = new BackendRouter({
+                registry,
+                getConfig: () => vscode.workspace.getConfiguration("emberprobe")
             });
             const session = {
                 options: {
+                    backendId: "probe-rs",
                     nativeIdentity: nativeSamplingIdentity(config),
                     nativeSelection: nativeProbeSelection(selected)
                 }
@@ -38,6 +60,7 @@ async function main() {
             assert.throws(() => service.assertCurrent(session), { code: "PROBE_SESSION_STALE" });
             selected = { ...selected, deviceId: "usb-A", probeSerial: "A" };
             assert.throws(() => service.assertCurrent(session), { code: "PROBE_SESSION_STALE" });
+            service.dispose();
         }
     );
     await scenario(

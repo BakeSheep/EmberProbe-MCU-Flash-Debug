@@ -1,5 +1,5 @@
 "use strict";
-const { frontendConfiguration } = require("./frontendSettings");
+const { frontendConfiguration, FRONTEND_PREFERENCE_KEYS, FRONTEND_PREFERENCE_PREFIX } = require("./frontendSettings");
 const fs = require("fs");
 const { configuredFrequencyHz } = require("../samplingFrequency");
 const path = require("path");
@@ -337,7 +337,19 @@ class ConfigurationStore {
 
     async resetWorkspace() {
         const state = this.context.workspaceState;
-        const stateKeys = typeof state.keys === "function" ? [...state.keys()] : Object.values(this.cacheKeys);
+        const changes = { reset: true, elf: "", svd: "", mcu: "", debugger: "", iocPath: "" };
+        await this.beforeChange(changes);
+        const folderToolchainKeys = (this.vscode.workspace.workspaceFolders || [])
+            .map((folder) => folder?.uri?.toString?.())
+            .filter(Boolean)
+            .map((uri) => `emberprobeToolchain:${uri}`);
+        const stateKeys = [
+            ...["backend", "nearDapSelection", ...Object.values(STATE_KEYS)]
+                .map((name) => this.cacheKeys[name])
+                .filter(Boolean),
+            ...FRONTEND_PREFERENCE_KEYS.map((key) => FRONTEND_PREFERENCE_PREFIX + key),
+            ...folderToolchainKeys
+        ];
         const clearedStateKeys = [];
         for (const key of stateKeys) {
             if (state.get(key) !== undefined) {
@@ -370,7 +382,7 @@ class ConfigurationStore {
             }
         }
         this.revision++;
-        await this.onChanged({ reset: true, elf: "", svd: "", mcu: "", debugger: "", iocPath: "" });
+        await this.onChanged(changes);
         return { clearedStateKeys, clearedSettings };
     }
 }

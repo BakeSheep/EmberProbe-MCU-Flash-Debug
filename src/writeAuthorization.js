@@ -1,4 +1,5 @@
 "use strict";
+const { requireAgentAccess } = require("./services/agentAuthorizationPolicy");
 const crypto = require("crypto");
 const { ConfirmationStore } = require("./confirmationStore");
 const {
@@ -225,8 +226,10 @@ class WriteAuthorization {
                 "A connection identity is required before confirming a write",
                 "WRITE_CONNECTION_REQUIRED"
             );
-        if (!options.confirmationId && !options.remember && options.allowTrusted !== false) {
-            const verdict = this.policy.evaluate({
+        if (options.confirmationId || options.remember || options.allowTrusted === false)
+            requireAgentAccess(this.policy);
+        else {
+            const verdict = requireAgentAccess(this.policy, {
                 requiresConnection: true,
                 verifiedConnection: canExecute,
                 hasRememberedGrant: this.isTrusted(plan)

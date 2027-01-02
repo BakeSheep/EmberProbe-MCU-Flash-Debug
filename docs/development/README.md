@@ -20,7 +20,7 @@
 - [硬件与目标访问后端架构设计](../design/hardware-backends.md) — 四层解耦架构、能力分面 SPI、Near-DAP/XR-DAP/probe-rs/OpenOCD/外部 GDB 契约与隔离门禁
 - [探针选择与连接设计](../design/probe-selection.md) — 探针优先级、目标芯片校验与 `rebindTarget`、J-Link 驱动切换、TCP/Near-DAP 与连接身份
 - [内置 OpenOCD 构建设计](../design/openocd-build.md) — 三平台随包 OpenOCD 补丁、离线构建、DAPP v1 与目标脚本覆盖（另见 [`native/openocd/README.md`](../../native/openocd/README.md)）
-- [烧录与调试启动设计](../design/flash-and-debug.md) — OpenOCD/probe-rs 烧录、烧录时钟、烧录前 CMake 构建、GDB 预热与 Bootloader/多镜像 `.stldr` 部署
+- [烧录与调试启动设计](../design/flash-and-debug.md) — OpenOCD/probe-rs 烧录、烧录时钟、烧录前 CMake/Make 构建、GDB 预热与 Bootloader/多镜像 `.stldr` 部署
 - [调试会话设计](../design/debug-sessions.md) — 多后端调试路由、GDB 控制台、暂停态故障诊断、数据断点、RTOS 感知、FreeRTOS 快照、共享多核组与外部 GDB
 - [调试功能与芯片支持矩阵](../design/debug-compatibility.md) — OpenOCD 与 probe-rs 总表及分系列明细（[OpenOCD](../design/debug-openocd.md)、[probe-rs](../design/debug-probe-rs.md)）
 - [芯片兼容性架构与分阶段重构方案](../design/target-compatibility.md) — 芯片兼容基线与演进方案

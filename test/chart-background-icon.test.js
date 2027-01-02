@@ -447,7 +447,12 @@ async function storageAndHost() {
     assert.ok(panels[1].messages.some((m) => m.type === "chartBackgroundIcon" && m.icon));
     await panels[1].receive({ type: "setChartBackgroundEnabled", enabled: false });
     for (const panel of panels)
-        assert.deepStrictEqual(panel.messages.at(-1), { type: "chartBackgroundIcon", enabled: false, icon: null });
+        assert.deepStrictEqual(panel.messages.at(-1), {
+            type: "chartBackgroundIcon",
+            enabled: false,
+            hasIcon: true,
+            icon: null
+        });
     await panels[0].receive({ type: "setChartBackgroundEnabled", enabled: "true" });
     assert.equal(provider._chartBackgroundState().enabled, false);
     await panels[0].receive({ type: "setChartBackgroundEnabled", enabled: true });
@@ -458,8 +463,16 @@ async function storageAndHost() {
         sample,
         "unsolicited renderer results cannot change global preference"
     );
-    await provider.chartBackground().remove();
+    await panels[0].receive({ type: "removeChartBackgroundIcon" });
     assert.equal(provider._chartBackgroundState().icon, null);
+    assert.equal(provider._chartBackgroundState().hasIcon, false);
+    for (const panel of panels)
+        assert.deepStrictEqual(panel.messages.at(-1), {
+            type: "chartBackgroundIcon",
+            enabled: true,
+            hasIcon: false,
+            icon: null
+        });
     await store.update(sample);
     focus[0]({ focused: true });
     assert.deepStrictEqual(panels[0].messages.at(-1).icon, sample);
@@ -553,17 +566,26 @@ async function controllerAndPainting() {
     const view = render(getLiveWatchContent({}, "zh"));
     const toggle = view.document.getElementById("chartBackgroundEnabled");
     const importButton = view.document.getElementById("chartBackgroundImport");
+    const removeButton = view.document.getElementById("chartBackgroundRemove");
     const backgroundHint = view.document.getElementById(toggle.getAttribute("aria-describedby"));
     assert.equal(backgroundHint.textContent, "导入的图片会以淡色显示，所有工作区共享。");
     assert.equal(toggle.disabled, true);
-    view.send({ type: "chartBackgroundIcon", enabled: true, icon: null });
+    assert.equal(removeButton.disabled, true);
+    assert.equal(removeButton.textContent, "移除");
+    view.send({ type: "chartBackgroundIcon", enabled: true, hasIcon: false, icon: null });
     assert.equal(toggle.disabled, false);
     assert.equal(toggle.checked, true);
+    assert.equal(removeButton.disabled, true);
     toggle.click();
     assert.equal(view.messages.at(-1).type, "setChartBackgroundEnabled");
     assert.equal(view.messages.at(-1).enabled, false);
-    view.send({ type: "chartBackgroundIcon", enabled: false, icon: null });
+    view.send({ type: "chartBackgroundIcon", enabled: false, hasIcon: true, icon: null });
     assert.equal(toggle.checked, false);
+    assert.equal(removeButton.disabled, false, "Remove stays enabled while an imported icon is hidden");
+    removeButton.click();
+    assert.equal(view.messages.at(-1).type, "removeChartBackgroundIcon");
+    view.send({ type: "chartBackgroundIcon", enabled: false, hasIcon: false, icon: null });
+    assert.equal(removeButton.disabled, true);
     importButton.click();
     assert.equal(view.messages.at(-1).type, "selectChartBackgroundIcon");
     view.assertHealthy();

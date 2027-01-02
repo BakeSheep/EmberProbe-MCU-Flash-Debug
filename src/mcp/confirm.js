@@ -62,12 +62,12 @@ function fieldText(value) {
         if (value.targetDescription) parts.push(`target YAML ${value.targetDescription}`);
         return clip(parts.join(", "));
     }
-    if (value.kind === "probe-rs")
+    if (value.speedKhz || value.targetDescription)
         return clip(
             [
-                "probe-rs",
+                value.backendId || value.kind,
                 value.target,
-                value.probe && `via ${value.probe}`,
+                (value.endpoint || value.probe) && `via ${value.endpoint || value.probe}`,
                 value.transport,
                 value.speedKhz && `${value.speedKhz} kHz`,
                 value.targetDescription && `target YAML ${value.targetDescription}`
@@ -75,16 +75,20 @@ function fieldText(value) {
                 .filter(Boolean)
                 .join(" ")
         );
-    if (value.kind === "openocd")
-        return clip(
-            [value.target, value.probe && `via ${value.probe}`, value.probeSerial && `serial ${value.probeSerial}`]
-                .filter(Boolean)
-                .join(" ")
-        );
     if (value.backendId)
         return clip(
             [
                 value.backendId,
+                value.target,
+                (value.endpoint || value.probe) && `via ${value.endpoint || value.probe}`,
+                value.probeSerial && `serial ${value.probeSerial}`
+            ]
+                .filter(Boolean)
+                .join(" ")
+        );
+    if (value.target || value.probe || value.endpoint)
+        return clip(
+            [
                 value.target,
                 (value.endpoint || value.probe) && `via ${value.endpoint || value.probe}`,
                 value.probeSerial && `serial ${value.probeSerial}`

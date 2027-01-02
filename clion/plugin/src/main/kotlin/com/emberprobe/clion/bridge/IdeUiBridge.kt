@@ -457,12 +457,23 @@ class IdeUiBridge(
                     return@invokeLater
                 }
                 val manager = FileDocumentManager.getInstance()
+                val skipUntitled = params?.get("skipUntitled")?.asBoolean == true
+                var skippedUntitled = 0
                 val documents = manager.unsavedDocuments.filter { document ->
-                    val file = manager.getFile(document) ?: error("Save untitled documents before building")
+                    val file = manager.getFile(document)
+                    if (file == null) {
+                        if (!skipUntitled) error("Save untitled documents before building")
+                        skippedUntitled++
+                        return@filter false
+                    }
                     file.isInLocalFileSystem && file.toNioPath().toRealPath().startsWith(root)
                 }
                 documents.forEach { manager.saveDocument(it) }
-                future.complete(documents.none { manager.isDocumentUnsaved(it) })
+                if (documents.any { manager.isDocumentUnsaved(it) }) {
+                    future.complete(false)
+                } else {
+                    future.complete(mapOf("savedDocuments" to documents.size, "skippedUntitled" to skippedUntitled))
+                }
             } catch (ex: Exception) {
                 future.completeExceptionally(ex)
             }

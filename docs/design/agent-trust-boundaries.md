@@ -4,7 +4,7 @@
 
 ## 工作区信任与访问开关
 
-Agent Bridge 在受信任的工作区按工作区授权启动。`emberprobe.agentAccess` 保存在 VS Code 工作区状态。显式 `enabled` 启用访问，显式 `disabled` 优先于 MCP 信任。未设过开关时，VS Code 接受 MCP 服务器的信任提示后可为该窗口启动 Bridge。
+Agent Bridge 在受信任的工作区按工作区授权启动。`emberprobe.agentAccess` 保存在 VS Code 工作区状态。重置工作区配置只清理配置项，保留访问决策、监视列表和外部 GDB 占用记录。显式 `enabled` 启用访问，显式 `disabled` 优先于 MCP 信任。未设过开关时，VS Code 接受 MCP 服务器的信任提示后可为该窗口启动 Bridge。
 
 侧栏的「Agent 配置」集中管理工作区 Agent 访问、MCP 安装和「完全允许 Agent 操作」。完全访问默认关闭，保存在工作区状态 `emberprobe.agentFullAccess`。只有侧栏操作可修改此项。启用时同时开启 Agent 访问。侧栏以宿主完成保存后的状态为准，Webview 重开后由宿主重新提供状态。
 
@@ -26,6 +26,7 @@ MCP 不代跑通用构建或工程脚手架：已移除 `project_initialize`、`
 
 - Flash 校验和外设写入采用单次确认。Flash 校验可能临时暂停目标，且该操作的确认 ID 不能用于烧录。
 - 烧录、变量写入和 CubeMX 可记住用户明确选择的工作区授权，期限最长 24 小时。变量写入绑定 ELF 摘要和连接，CubeMX 绑定项目和工具身份。烧录绑定后端、ELF 路径、目标、已验证的探针或逻辑远端身份（不含临时本地转发端口）、协议、适配器时钟和工具路径；宿主独占 `FlashAuthorization`、私有 ELF 快照、SHA-256 复核、租约与 `FirmwareRecord`，且仅允许实现完整 Agent 烧录契约的后端执行（缺项在让出探针前报 `BACKEND_UNSUPPORTED`），并在开桥后执行前复核实际目标身份。同一路径重新构建可继续使用烧录授权，执行结果仍报告实际写入镜像的 SHA-256。探针缺少可靠序列号或端点为匿名连接时不能记住相关授权，无法确认目标时拒绝执行。
+- 签发或消费一次性确认 ID 时重新检查工作区信任和 Agent 访问开关。任一条件失效时拒绝请求，已有授权和确认 ID 不能覆盖该决定。
 - `remember` 需要有效确认 ID 和用户明确选择。切换后端会递增 `backendGeneration` 并使待确认项失效。持久授权还须匹配后端、设备和工作区计划，重置烧录权限会移除该项授权。
 - 烧录授权使用第 2 版记录。宿主以路由选中的后端 ID 构建指纹，拒绝与之冲突的 `backend` 或 `backendId`。升级后所有旧版 24 小时烧录授权立即失效，下一次需要授权时重新确认。清理只涉及 `agent.flashTrusted`，保留变量写入、CubeMX 和其他权限。
 - 开桥后从实连结果独立读取授权计划要求的身份字段。缺失、不一致或校验钩子未明确返回 `true` 时，停止执行并清理连接。匿名设备只允许对可区分的逻辑端点或已核验 `attachmentId` 执行单次操作，不得记住授权。本地转发端口不能证明远端身份。
@@ -36,8 +37,8 @@ MCP 不代跑通用构建或工程脚手架：已移除 `project_initialize`、`
 支持 elicitation 的 MCP 客户端通过表单完成确认。表单只提供 Bridge 返回的 `choices` 及 `deny`，默认拒绝，确认 ID 留在服务器内部。客户端可自动应答，Bridge 因此仍校验计划绑定和一次性约束。客户端不支持表单时，返回计划和 ID，在会话中完成同一授权流程。MCP 服务器不会从初始请求推断 `remember`，也不会自行接受确认。
 
 `src/workspaceSettings.js` 将敏感配置分为两类：
-- `HOST_CONFIRMATION_KEYS`（本机工具路径或 GDB 脚本、外部 GDB 连接、`xrdap.spec`、`nearDap.*`、RTT 文件写入或含 `mode` 的 `rtt.channels`）：默认使用 VS Code 本机确认（开启工作区完全访问后免弹窗）。确认框显示具体值和作用域，授权只用于当前请求。确认后扩展重新检查调用、工作区、连接占用和待更新项的原值。关闭外部 GDB 设置时，确认框要求先停止对应的外部服务器。
-- `AGENT_FORBIDDEN_KEYS`（`backend`、`samplingBackend`、`probeRsChip`、`probeRsNativePath`、`probeRsTargetDescription`、`trustedExternalFlash`）：严格禁止通过 Agent/MCP 修改，即使开启工作区完全访问亦然，仅允许用户在 IDE 界面或设置中调整。
+- `HOST_CONFIRMATION_KEYS`（本机工具路径或 GDB 脚本、外部 GDB 连接、`xrdap.spec`、RTT 文件写入或含 `mode` 的 `rtt.channels`）：默认使用 VS Code 本机确认（开启工作区完全访问后免弹窗）。确认框显示具体值和作用域，授权只用于当前请求。确认后扩展重新检查调用、工作区、连接占用和待更新项的原值。关闭外部 GDB 设置时，确认框要求先停止对应的外部服务器。
+- `AGENT_FORBIDDEN_KEYS`（`backend`、`samplingBackend`、`probeRsChip`、`probeRsNativePath`、`probeRsTargetDescription`、`trustedExternalFlash`、`flash.buildBeforeFlash`、`flash.make`）：严格禁止通过 Agent/MCP 修改，即使开启工作区完全访问亦然，仅允许用户在 IDE 界面或设置中调整。
 
 Flash、变量写入、CubeMX 与 RTT 输入的权限查询（`workspace_status({ sections: ["permissions"] })`）与重置（`workspace_config({ resetPermissions: [...] })`）使用工作区授权状态。实际硬件操作仍按对应连接检查能力。已有的外部 GDB 会话按 DAP 的会话身份、停止状态和能力处理请求。
 
@@ -53,7 +54,7 @@ EmberProbe 记录工作区中最近一次由自身烧录的镜像摘要。Agent 
 
 ## RTT 与调试控制
 
-RTT 状态与读取只返回宿主缓存（`rtt_read` 可选 `waitMs`/`minBytes` 事件驱动等待，同一工作区 RTT 服务全局最多 8 个并发等待者，超限返回 `RTT_WAIT_LIMIT_EXCEEDED`）。`workspace_config` 保存的 `rtt.channels` 中只要有一项指定 `mode`，默认由宿主列出通道设置并在原生确认框中说明目标 RAM 写入和 `block` 阻塞风险。Agent 启动通过共享服务传递来源，配置含通道模式覆盖时，扩展在取得探针前拒绝 Agent 启动。模式覆盖需要用户从 VS Code 启动 RTT 才会写入目标 RAM。单次手动启动冻结通道和轮询设置，并绑定已核验连接、探针、目标、ELF 和控制块地址。自动重新挂载重用该意图，身份变化时需要用户重新启动。
+RTT 状态与读取只返回宿主缓存（`rtt_read` 可选 `waitMs`/`minBytes` 事件驱动等待，单通道同时最多 8 个并发等待者，超限返回 `RTT_WAIT_LIMIT_EXCEEDED`）。`workspace_config` 保存的 `rtt.channels` 中只要有一项指定 `mode`，默认由宿主列出通道设置并在原生确认框中说明目标 RAM 写入和 `block` 阻塞风险。Agent 启动通过共享服务传递来源，配置含通道模式覆盖时，扩展在取得探针前拒绝 Agent 启动。模式覆盖需要用户从 VS Code 启动 RTT 才会写入目标 RAM。单次手动启动冻结通道和轮询设置，并绑定已核验连接、探针、目标、ELF 和控制块地址。自动重新挂载重用该意图，身份变化时需要用户重新启动。
 
 `rtt.write` 是敏感操作。未启用完全访问且没有适用授权时，确认计划描述文本、行尾、字节数、SHA-256、通道和固件身份。单次计划绑定精确字节、下行通道、缓冲代次和控制块地址，重新挂载或改变字节须重新规划。24 小时授权绑定通道、ELF 路径和摘要、探针及目标配置。无可读 ELF 摘要时仅提供 `once`。Agent 发送的文本在终端以 `[Agent]` 标识并转义控制字符，原始字节不回显。`written: true` 说明写入送达套接字，无法证明固件已处理；返回结果同时给出 `generation`、`beforeCursor` 与 `afterCursor`。
 

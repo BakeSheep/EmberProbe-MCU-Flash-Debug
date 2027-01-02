@@ -231,7 +231,12 @@ class RttController {
             yieldedFor: this._yieldOperation,
             retry: this._retry,
             block: this._block
-                ? { source: this._block.source, address: this._block.address, size: this._block.size }
+                ? {
+                      source: this._block.source,
+                      address: this._block.address,
+                      size: this._block.size,
+                      exact: this._block.exact === true
+                  }
                 : null,
             channels: this._publicChannels(),
             missingChannels: this.missingChannels,
@@ -328,7 +333,15 @@ class RttController {
                 const result = await this._nativeControl("input", { channel, data: bytes }, epoch);
                 return result.bytesWritten;
             }
-            this.host._probeConnectionService?.assertCurrent?.(session);
+            const router = this._router();
+            if (typeof router?.assertSessionCurrent === "function") {
+                router.assertSessionCurrent(session, {
+                    probeConnectionService: this.host._probeConnectionService,
+                    purpose: "rtt"
+                });
+            } else {
+                this.host._probeConnectionService?.assertCurrent?.(session);
+            }
             const result = await session.rttControl({ operation: "send", channel, bytes: Array.from(bytes) });
             if (!Number.isSafeInteger(result?.written) || result.written < 1 || result.written > bytes.length)
                 throw Object.assign(rttError("RTT_INPUT_RESULT_UNKNOWN", "Could not confirm RTT input"), {
@@ -983,7 +996,15 @@ class RttController {
         const session = this._session();
         if (session.targetEpoch !== expectedTargetEpoch)
             throw rttError("RTT_IDENTITY_CHANGED", "RTT target changed before the operation");
-        this.host._probeConnectionService?.assertCurrent?.(session);
+        const router = this._router();
+        if (typeof router?.assertSessionCurrent === "function") {
+            router.assertSessionCurrent(session, {
+                probeConnectionService: this.host._probeConnectionService,
+                purpose: "rtt"
+            });
+        } else {
+            this.host._probeConnectionService?.assertCurrent?.(session);
+        }
         let ranges = [];
         try {
             ranges = writableRamSectionRanges(this._readElf({}).memory?.sections);

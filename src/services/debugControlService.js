@@ -128,7 +128,8 @@ class DebugControlService {
         await this.debugBridge.waitForState(() => !this.debugBridge.allSessions.has(session.id), 10000);
         // The session leaves the bridge before its OpenOCD server exits; resolve only once the probe is free.
         await this.waitForRelease(session);
-        return { action, before, status: this.status() };
+        // Session termination cannot confirm that the target resumed.
+        return { action, before, status: this.status(), targetState: "unknown" };
     }
 
     _workspaceRoot() {
@@ -277,6 +278,8 @@ class DebugControlService {
             this._matches(breakpoint, locator, action === "add" && locator.explicitColumn)
         );
         if (action === "add") {
+            if (locator.type === "source" && !locator.explicitColumn && matches.length > 1)
+                throw error("Specify a column to edit one of several breakpoints on this line", "INVALID_BREAKPOINT");
             if (!matches.length) {
                 this.vscode.debug.addBreakpoints([this._create(locator, params)]);
             } else {
@@ -293,7 +296,7 @@ class DebugControlService {
                     this.vscode.debug.removeBreakpoints(matches);
                     this.vscode.debug.addBreakpoints([
                         this._create(
-                            locator,
+                            { ...locator, column: existing.column ?? locator.column },
                             {
                                 condition: params.condition !== undefined ? params.condition : existing.condition,
                                 hitCondition:
@@ -312,7 +315,13 @@ class DebugControlService {
             if (matches.length) {
                 this.vscode.debug.removeBreakpoints(matches);
                 this.vscode.debug.addBreakpoints(
-                    matches.map((breakpoint) => this._create(locator, breakpoint, enabled))
+                    matches.map((breakpoint) =>
+                        this._create(
+                            { ...locator, column: sourceColumn(breakpoint) ?? locator.column },
+                            breakpoint,
+                            enabled
+                        )
+                    )
                 );
             } else {
                 throw error("The requested breakpoint does not exist", "BREAKPOINT_NOT_FOUND", locator);

@@ -21,6 +21,9 @@ std::string longText(512, 'x');
 std::string emptyText;
 std::vector<int> numbers(300);
 std::vector<int> emptyVector;
+namespace telemetry {
+std::vector<std::array<float, 3>> trend{{0.25f, 0.5f, 0.75f}, {1.25f, 1.5f, 1.75f}};
+}
 std::array<int, 3> fixed = {4, 5, 6};
 std::pair<int, std::string> pairValue = {7, "pair"};
 std::tuple<int, std::string> tupleValue = {8, "tuple"};

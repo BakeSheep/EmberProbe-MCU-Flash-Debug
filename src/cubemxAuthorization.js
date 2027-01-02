@@ -1,6 +1,6 @@
 "use strict";
 const { ConfirmationStore, fingerprint } = require("./confirmationStore");
-const { attachAuthorizationPolicy } = require("./services/agentAuthorizationPolicy");
+const { attachAuthorizationPolicy, requireAgentAccess } = require("./services/agentAuthorizationPolicy");
 const KEY = "agent.cubemxTrusted";
 
 class CubeMxAuthorization {
@@ -20,7 +20,7 @@ class CubeMxAuthorization {
         };
     }
     request(plan) {
-        const verdict = this.policy.evaluate({ hasRememberedGrant: this.status(plan.trust).trusted });
+        const verdict = requireAgentAccess(this.policy, { hasRememberedGrant: this.status(plan.trust).trusted });
         if (verdict.decision === "allow") return { confirmationRequired: false, mode: verdict.mode };
         return {
             confirmationRequired: true,
@@ -30,8 +30,9 @@ class CubeMxAuthorization {
         };
     }
     authorize(plan, id, remember) {
+        if (id) requireAgentAccess(this.policy);
         if (!id && !remember) {
-            const verdict = this.policy.evaluate({ hasRememberedGrant: this.status(plan.trust).trusted });
+            const verdict = requireAgentAccess(this.policy, { hasRememberedGrant: this.status(plan.trust).trusted });
             if (verdict.decision === "allow") return;
         }
         if (!this.confirmations.consume(id, plan.identity))

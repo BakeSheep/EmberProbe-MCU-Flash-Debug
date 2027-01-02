@@ -13,7 +13,13 @@ class SidebarDataBreakpoints {
     }
     status() {
         const session = this.bridge.activeSession;
-        const external = session?.configuration?.servertype === "external";
+        const router = this.host?._backendRouter;
+        const externalBackend = router?.findExternalBackendForSession
+            ? router.findExternalBackendForSession(session)
+            : null;
+        const external = externalBackend
+            ? externalBackend.facets?.debug?.capabilities?.dataBreakpoints === true
+            : session?.configuration?.servertype === "external";
         const capability = this.host?._samplingConfiguration?.status?.()?.capabilities?.dataBreakpoints;
         const backendAllowed = external || !capability || capability.state === "available";
         return {
@@ -79,17 +85,17 @@ class SidebarDataBreakpoints {
                 : resolveLayoutPath(symbol, symbol?.compositeLayout, path)?.node?.isReference;
             if (!entry.isReference || !declaredReference) throw unsupported();
         }
-        if (gdbName) return gdbName;
         if (
+            !gdbName &&
             resolvedSymbol &&
             resolvedSymbol.displayName &&
             resolvedSymbol.displayName !== resolvedSymbol.name &&
             /^_Z/.test(resolvedSymbol.name) &&
             entry.name.startsWith(resolvedSymbol.name)
         ) {
-            return resolvedSymbol.displayName + entry.name.slice(resolvedSymbol.name.length);
+            gdbName = resolvedSymbol.displayName + entry.name.slice(resolvedSymbol.name.length);
         }
-        return entry.name;
+        return { name: gdbName || entry.name, watchName: entry.name };
     }
     // Bridge requests run one at a time in arrival order. A busy flag rejected the automatic
     // list refresh or the menu's storage query whenever the two overlapped.
@@ -133,7 +139,7 @@ class SidebarDataBreakpoints {
             const inspection = this.bridge.inspectionEpoch;
             const elfGeneration = this.host._elfService?.generation;
             const args = { action: message.action, generation: message.generation, id: message.id };
-            if (["info", "add"].includes(message.action)) args.name = this.validateName(message.name);
+            if (["info", "add"].includes(message.action)) Object.assign(args, this.validateName(message.name));
             if (message.action === "add")
                 Object.assign(args, {
                     dataId: message.dataId,
@@ -165,12 +171,13 @@ class SidebarDataBreakpoints {
             .filter((entry) => !items.some((item) => item.name === entry.name))
             .map((entry) => entry.name);
         if (!removed.length || this.bridge.activeSession?.type !== "emberprobe") return;
+        const session = this.bridge.assertUniqueSession();
         await this.exclusive(async () => {
-            const session = this.bridge.assertUniqueSession();
             const guard = () => {
-                if (session !== this.bridge.activeSession || this.bridge.replBusy || this.bridge.transitionKind)
+                if (session !== this.bridge.assertUniqueSession() || this.bridge.replBusy || this.bridge.transitionKind)
                     throw new Error(this.host._t("sb.dataStale"));
             };
+            guard();
             const before = await session.customRequest("emberprobe.sidebarDataBreakpoints", { action: "list" });
             guard();
             const covered = before.entries.some((entry) =>

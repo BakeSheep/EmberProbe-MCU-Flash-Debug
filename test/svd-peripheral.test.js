@@ -58,6 +58,7 @@ class FakeDebugBridge {
     assertPausedAccess() {
         if (!this.paused) throw Object.assign(new Error("paused required"), { code: "TARGET_NOT_PAUSED" });
     }
+    inspectionEpoch = 17;
     agentStatus() {
         return { state: this.paused ? "paused" : "running", epoch: this.epoch, session: { id: "debug-1" } };
     }
@@ -152,6 +153,9 @@ class FakeDebugBridge {
             for (const partial of [false, true]) {
                 const read = await service.read({ targets: ["GPIOA.MODER"], partial, includeFields: false });
                 assert.ok(read.registers[0].value);
+                assert.equal(read.sessionId, "debug-1");
+                assert.equal(read.stopEpoch, read.session.epoch);
+                assert.equal(read.inspectionEpoch, 17);
                 assert.equal(read.registers[0].fields, undefined);
             }
             await assert.rejects(service.read({ targets: ["GPIOA.MODER"], includeFields: 1 }), {
@@ -266,6 +270,17 @@ class FakeDebugBridge {
             assert.strictEqual((await service.write(request)).confirmationRequired, true);
         });
         const originalRead = debugBridge.readPausedMemory.bind(debugBridge);
+        await scenario("Peripheral reads discard stale inspection results before paging", async () => {
+            debugBridge.readPausedMemory = async (...args) => {
+                const data = await originalRead(...args);
+                debugBridge.inspectionEpoch++;
+                return data;
+            };
+            for (const partial of [true, false]) {
+                await rejectsCode(service.read({ targets: ["GPIOA.MODER"], partial }), "DEBUG_STATE_CHANGED");
+            }
+            debugBridge.readPausedMemory = originalRead;
+        });
         debugBridge.readPausedMemory = async (address, count) => {
             const data = await originalRead(address, count);
             debugBridge.epoch++;

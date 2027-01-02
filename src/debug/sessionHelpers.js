@@ -2,7 +2,6 @@
 
 const { quote } = require("./mi");
 const { debugError } = require("./errors");
-const { safePath } = require("./stl");
 
 function threadList(result) {
     return Array.isArray(result?.threads) ? result.threads : [];
@@ -10,12 +9,14 @@ function threadList(result) {
 
 async function interruptWithFallback(session, primaryTimeoutMs = 3500) {
     if (!session.running) return;
+    const clock = session.clock;
+    const epoch = session.executionEpoch;
     let waiter;
     let timer;
     const stopped = new Promise((resolve, reject) => {
         waiter = { resolve, reject };
         session.stopWaiters.add(waiter);
-        timer = setTimeout(
+        timer = clock.schedule(
             () => reject(debugError("stopTimeout", "Timed out waiting for target to stop")),
             primaryTimeoutMs
         );
@@ -24,7 +25,7 @@ async function interruptWithFallback(session, primaryTimeoutMs = 3500) {
         await Promise.all([stopped, session.mi.command("-exec-interrupt --all")]);
         return;
     } catch (primaryError) {
-        if (!session.running || session.ended) return;
+        if (session.executionEpoch !== epoch || !session.running || session.ended) return;
         // Fallback: send OS SIGINT to GDB and reconcile stopped state via -thread-info.
         try {
             session.mi.process?.kill?.("SIGINT");
@@ -33,17 +34,23 @@ async function interruptWithFallback(session, primaryTimeoutMs = 3500) {
         }
         try {
             const info = await session.mi.command("-thread-info", 1500);
+            if (session.executionEpoch !== epoch || !session.running || session.ended) return;
             const threads = threadList(info);
             if (threads.length && threads.every((thread) => thread.state === "stopped")) {
-                session.running = false;
+                session.onRecord({
+                    kind: "*",
+                    class: "stopped",
+                    data: { reason: "pause", "thread-id": info["current-thread-id"] || threads[0].id }
+                });
+                session.fallbackStop = true;
                 return;
             }
         } catch {
             // Fall through to report the primary timeout error.
         }
-        throw primaryError;
+        if (session.executionEpoch === epoch && session.running && !session.ended) throw primaryError;
     } finally {
-        clearTimeout(timer);
+        clock.cancel(timer);
         session.stopWaiters.delete(waiter);
     }
 }
@@ -170,14 +177,40 @@ async function withHoverNoCall(session, fn) {
     }
 }
 
-// Rewrites C++ std::array subscript chains like `app::g_nestedTrend[0][1]` or `(float)app::arr[0][1]`
-// to `._M_elems[0]._M_elems[1]` so GDB can read them with `may-call-functions off`.
-function rewriteStdArraySubscripts(expression) {
-    const match = expression.match(/^((?:\([^()]+\)\s*)*)([A-Za-z_][\w:<>]*|'[^']+')((\[\d+\])+)$/);
-    if (!match) return null;
-    const [, castPrefix, base, subscripts] = match;
-    const rewritten = `(${base})${subscripts.replace(/\[(\d+)\]/g, "._M_elems[$1]")}`;
-    return castPrefix ? `${castPrefix}(${rewritten})` : rewritten;
+// GDB may reject operator[] at var-create or first value lookup. Reuse the
+// verified container layout and the same stop, frame and traversal budget.
+async function indexedHover(session, expression, frame, context, error) {
+    const match = /^([a-zA-Z_][\w:]*|'[^']+')((?:\[(?:0|[1-9]\d*)\]){1,8})$/.exec(expression);
+    if (!match || !/may-call-functions|cannot call functions|operator\[\]|inlined/i.test(error.message)) throw error;
+    const store = session.variableStore;
+    if (context) store.check(context.generation);
+    const item = await session.createVariable(match[1], frame);
+    const root = store.nodes.get(item.name);
+    context ||= store.stl.context(root.frame);
+    let node = root;
+    try {
+        await store.stl.prepare(node, context);
+        for (const digits of match[2].match(/\d+/g)) {
+            const index = Number(digits);
+            if (!["array", "vector"].includes(node?.stl?.kind)) throw error;
+            if (!Number.isSafeInteger(index) || index >= node.stl.count)
+                throw Object.assign(new Error("Container index is out of range"), { code: "DEBUG_EVALUATION_FAILED" });
+            node = (await store.stl.expand(node, index, 1, context)).nodes[0];
+        }
+        if (!node || node.unavailable) throw error;
+        await store.metadata(node, context);
+        node.expression = expression;
+        return node;
+    } catch (failure) {
+        const names = [item.name];
+        for (const child of store.nodes.values())
+            if (child.root === root && child.ownsVariable) names.push(child.item.name);
+        store.dropChildren(root);
+        store.nodes.delete(item.name);
+        for (const name of names) session.varObjects.delete(name);
+        session.scheduleVariableCleanup(names);
+        throw failure;
+    }
 }
 
 async function resolveEmptyEvaluation(session, node, expression) {
@@ -200,21 +233,6 @@ async function resolveEmptyEvaluation(session, node, expression) {
         return true;
     } catch (error) {
         const msg = String(error?.message || error);
-        if (/may-call-functions|cannot call functions|operator\[\]|could not find|inlined/i.test(msg)) {
-            const rewritten = rewriteStdArraySubscripts(expression);
-            if (rewritten) {
-                try {
-                    safePath(rewritten);
-                    const alt = await session.mi.command(`-data-evaluate-expression ${context}${quote(rewritten)}`);
-                    if (alt?.value !== undefined && alt.value !== "") {
-                        node.item.value = alt.value;
-                        return true;
-                    }
-                } catch {
-                    // Fall through to report the original GDB error.
-                }
-            }
-        }
         if (node.item.name) {
             session.varObjects.delete(node.item.name);
             session.variableStore.nodes.delete(node.item.name);
@@ -312,13 +330,22 @@ async function applyBreakpoints(session, args, functions) {
     }
 }
 
+function sessionCapability(session, name, fallback) {
+    if (typeof session.config?.__emberprobeCapabilities?.[name] === "boolean")
+        return session.config.__emberprobeCapabilities[name];
+    if (session.config?.__emberprobeNativeDebug && (name === "dataBreakpoints" || name === "rtos")) return false;
+    if (typeof session.initialCapabilities?.[name] === "boolean") return session.initialCapabilities[name];
+    return fallback;
+}
+
 module.exports = {
     interruptWithFallback,
     probeAttachResumeOnStop,
     closeManaged,
     listAdapterBreakpoints,
     withHoverNoCall,
-    rewriteStdArraySubscripts,
+    indexedHover,
     resolveEmptyEvaluation,
-    applyBreakpoints
+    applyBreakpoints,
+    sessionCapability
 };

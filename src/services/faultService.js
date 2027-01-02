@@ -100,22 +100,23 @@ function stallVerdict(pc, samples, symbolize) {
 const EM_ARM = 40;
 const NON_CORTEX_M_TARGET = /(?:riscv|rv32|rv64|esp32|xtensa|avr|mips|aarch64|cortex-a|cortex-r)/i;
 
-function assertCortexMTarget(session, elfService) {
-    const machine = elfService?.cache?.elf?.machine ?? elfService?.lastResult?.elf?.machine;
+function assertCortexMTarget(session, elfService, loaded = undefined) {
+    const machine =
+        loaded?.elf?.machine ??
+        elfService?.cache?.result?.elf?.machine ??
+        elfService?.cache?.elf?.machine ??
+        elfService?.lastResult?.elf?.machine;
     if (typeof machine === "number" && machine !== EM_ARM) {
-        throw Object.assign(
-            new Error(`Paused DAP fault_read requires an ARM Cortex-M target (ELF machine=${machine})`),
-            {
-                code: "FAULT_READ_UNSUPPORTED",
-                category: "backend",
-                retryable: false
-            }
-        );
+        throw Object.assign(new Error(`fault_read requires an ARM Cortex-M target (ELF machine=${machine})`), {
+            code: "FAULT_READ_UNSUPPORTED",
+            category: "backend",
+            retryable: false
+        });
     }
     const cfg = session?.configuration || {};
     const targetHint = [cfg.device, cfg.mcu, cfg.target, cfg.configFiles].flat().filter(Boolean).join(" ");
     if (targetHint && NON_CORTEX_M_TARGET.test(targetHint)) {
-        throw Object.assign(new Error("Paused DAP fault_read is only supported on ARM Cortex-M targets"), {
+        throw Object.assign(new Error("fault_read is only supported on ARM Cortex-M targets"), {
             code: "FAULT_READ_UNSUPPORTED",
             category: "backend",
             retryable: false
@@ -247,4 +248,4 @@ async function readPausedDebugFault(bridge, { faultService, elfService, function
     return service.read({}, functionsProvider, async () => raw);
 }
 
-module.exports = { FaultService, readPausedDebugFault };
+module.exports = { assertCortexMTarget, FaultService, readPausedDebugFault };

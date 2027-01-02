@@ -651,10 +651,10 @@ function writeFixture() {
             });
             buf.append(Buffer.from("hi", "utf8"));
             controller._notifyData(0);
-            clock.advance(999);
+            await clock.advance(999);
             await Promise.resolve();
             assert.strictEqual(controller._dataListeners.size, 1);
-            clock.advance(1);
+            await clock.advance(1);
             const afterTimeout = await timed;
             assert.strictEqual(afterTimeout.text, "hi");
             assert.strictEqual(controller._dataListeners.size, 0);
@@ -681,6 +681,21 @@ function writeFixture() {
             assert.strictEqual(afterAbort.text, "");
             assert.strictEqual(controller._dataListeners.size, 0);
 
+            const failedSubscription = {
+                onAbort: () => {
+                    throw new Error("subscription failed");
+                }
+            };
+            await assert.rejects(
+                routes["rtt.read"](
+                    { channel: 0, generation: 7, cursor: afterAbort.nextCursor, waitMs: 500 },
+                    failedSubscription
+                ),
+                /subscription failed/
+            );
+            assert.strictEqual(controller._dataListeners.size, 0);
+            assert.strictEqual(controller._statusListeners.size, 0);
+
             // Concurrent waiter cap (max 8): 9th concurrent waiter rejects with RTT_WAIT_LIMIT_EXCEEDED.
             const waiters = [];
             for (let i = 0; i < 8; i++) {
@@ -704,7 +719,10 @@ function writeFixture() {
                 }),
                 { code: "RTT_WAIT_LIMIT_EXCEEDED" }
             );
-            // Stopping RTT wakes all 8 waiters cleanly with stopped: true and zero leaked listeners.
+            controller.channels.up.push({ index: 1 });
+            controller._buffers.set(1, new RttBuffer({ generation: 7 }));
+            waiters.push(routes["rtt.read"]({ channel: 1, generation: 7, cursor: 0, waitMs: 2000, minBytes: 1 }));
+            // Each channel has its own quota. Stop wakes both channels.
             controller.state = "stopped";
             controller._postStatus();
             const stoppedResults = await Promise.all(waiters);
@@ -733,13 +751,11 @@ function writeFixture() {
                     return { bytes: bytes.length };
                 }
             },
-            _rttInputAuthorization: new RttInputAuthorization({
-                workspaceState: { get: () => undefined, update: async () => {} },
-                fullAccess: () => true
-            })
+            _rttInputAuthorization: new RttInputAuthorization({ get: () => undefined, update: async () => {} })
         };
         const routes = createAgentRoutes(host);
-        const written = await routes["rtt.write"]({ text: "ping" });
+        const plan = await routes["rtt.write"]({ text: "ping" });
+        const written = await routes["rtt.write"]({ text: "ping", confirmationId: plan.confirmationId });
         assert.strictEqual(written.written, true);
         assert.strictEqual(written.generation, 11);
         assert.strictEqual(written.beforeCursor, 5);

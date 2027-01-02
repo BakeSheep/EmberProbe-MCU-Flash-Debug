@@ -8,9 +8,32 @@
 
 ### 怎么用
 
-- **下载**：在侧栏点击下载，或在资源管理器中右键 ELF。展开烧录按钮下方的 **其他** 可开启 **烧录前编译**（默认关闭，对应设置 `emberprobe.flash.buildBeforeFlash`）：开启后先保存已打开的修改文件并执行 CMake 编译（优先调用 CMake Tools 的 `cmake.build`，否则查找 `CMakeCache.txt` 并执行 `cmake --build`），编译成功后才停止采样并烧录。工作区未受信任、保存或编译失败，或编译期间切换了 ELF、目标、探针或后端时，本次下载会取消，正在运行的采样和 RTT 不受影响。请核对当前选择后重新下载。
+- **下载**：在侧栏点击下载，或在资源管理器中右键 ELF。展开下载按钮下方的 **其他** 可开启 **烧录前编译**（默认关闭，对应设置 `emberprobe.flash.buildBeforeFlash`）：开启后先保存 ELF 所属工作区内的修改文件，再执行编译（默认使用 CMake，单根工作区优先调用 CMake Tools 的 `cmake.build`，多根工作区或未安装 CMake Tools 时在对应根目录内查找 `CMakeCache.txt` 并执行 `cmake --build`；若配置了 `emberprobe.flash.make` 则改用 GNU Make）。如果多个根目录都包含该 ELF，选择路径最长的目录。编译成功后才停止采样并烧录。工作区未受信任、保存或编译失败，或编译期间切换了 ELF、目标、探针或后端时，本次下载会取消，正在运行的采样和 RTT 不受影响。请核对当前选择后重新下载。
 - **调试**：启动 `launch` 配置时自动下载固件，再停在入口处。
 - **Agent**：通过 MCP 的 `flash_program` 工具烧录，需要在对话中确认，见 [Agent 权限](agent.md#agent-权限)。
+
+### Makefile 工程的烧录前编译
+
+在 VS Code 中，先确认工程可信，扩展宿主的 `PATH` 中有 GNU Make（`make`）和交叉编译器。以 `firmware/Makefile` 为例，先在 `firmware` 中运行一次 `make all`，在侧栏选中生成的 `firmware/build/app.elf`。在该工作区文件夹的 `.vscode/settings.json` 中添加以下设置，再开启 **烧录前编译** 并点击 **下载**。
+
+```json
+{
+    "emberprobe.flash.make": {
+        "cwd": "firmware",
+        "target": "all",
+        "elf": "build/app.elf"
+    }
+}
+```
+
+- `cwd` 相对于所选 ELF 所在的工作区文件夹，根目录填 `.`。该目录须有 `GNUmakefile`、`makefile` 或 `Makefile`。
+- `target` 只填写一个编译目标，省略或留空使用默认目标。Makefile 可以执行命令，请确认该目标只构建需要的固件，不会自行烧录或清理。
+- `elf` 相对于 `cwd`，必须位于该目录内且与侧栏所选文件一致。请确保目标依赖这个 ELF。增量编译可能不改写已有文件，插件无法判断一个成功返回的目标是否更新了它。
+- 可在 EmberProbe 终端查看输出，编译中关闭终端可取消。编译失败、取消或产物缺失、无效时停止下载。普通调试启动和 Agent 烧录不会触发此编译步骤。
+
+删除 `emberprobe.flash.make` 或设为 `null` 后，VS Code 继续优先使用 CMake Tools 的 `cmake.build`，否则查找 `CMakeCache.txt` 并执行 `cmake --build`。仅检测到 Makefile 不会切换构建方式。
+
+CLion 的烧录前编译只支持工程内单配置 Ninja 的 CMake 构建，按所选 ELF 确定目标。使用普通 Makefile 时，请先自行编译，选中生成的 ELF，并保持 **烧录前编译** 关闭。CLion 不读取上述 VS Code 设置。
 
 ### 下载行为
 
@@ -388,7 +411,7 @@ probe-rs 支持独立启动 RTT，也可复用正在采样或调试的连接。�
 - **启动**：在侧栏“RTT 日志”卡片点击启动，或执行命令 `EmberProbe: 启动 RTT 日志`。
 - **查看输出**：首次启动后，底部面板（问题、输出、终端、调试控制台所在的一栏）出现“RTT 终端”标签页。上方显示输出，下方是独立的输入框，用法同调试控制台。有多个通道时，面板顶部按通道分标签，有新输出的标签带圆点。
 - **停止**：执行 `EmberProbe: 停止 RTT 日志`。标签页不会隐藏，保留已有输出和结束原因，下次启动继续使用。
-- **找回面板与操作**：点击卡片上的“终端”，或执行 `EmberProbe: 显示 RTT 终端`。面板标题栏提供搜索（或按 `Ctrl+F` / `Cmd+F`，支持区分大小写、全字匹配与正则表达式）与清空当前通道按钮。匹配超过 1000 条时，总数显示为 `1000+`。按 `Esc` 关闭搜索会取消搜索选区。开启 VS Code 的 `editor.mouseWheelZoom` 后支持在面板内按住 `Ctrl`/`Cmd` 滚轮缩放。
+- **找回面板与操作**：点击侧栏 RTT 卡片上的“终端”。面板标题栏提供搜索（或按 `Ctrl+F` / `Cmd+F`，支持区分大小写、全字匹配与正则表达式）与清空当前通道按钮。匹配超过 1000 条时，总数显示为 `1000+`。按 `Esc` 关闭搜索会取消搜索选区。开启 VS Code 的 `editor.mouseWheelZoom` 后支持在面板内按住 `Ctrl`/`Cmd` 滚轮缩放。
 - **链接跳转**：在输出中按住 `Ctrl`（macOS 为 `Cmd`）并单击链接：网页链接会打开外部页面，工作区内的源码位置（如 `src/main.c:142`、`src/main.c:142:8` 或 `main.c(142)`）会直接跳转到 VS Code 编辑器对应行。
 
 RTT 默认手动启动，之后跟随会话变化：调试或采样开始后继续输出，烧录期间暂停，输入框中未发送的内容保留。启动失败、重试耗尽和连接中断都显示在 RTT 卡片的提示框里，卡片折叠时自动展开。
@@ -444,8 +467,8 @@ ELF 中有多个 `_SEGGER_RTT` 时报 `RTT_CONTROL_BLOCK_AMBIGUOUS`，这时也�
 
 ### 时间戳和日志文件
 
-- **时间戳**：`EmberProbe: 切换 RTT 时间戳`，或设置 `emberprobe.rtt.timestamps`。记录一行的第一个字节到达电脑的时间，格式 `[HH:MM:SS.mmm]`。这不是固件时间：同一次轮询读到的行时间相同，精度受轮询间隔限制，不能用来测量固件内部的时间差。`hex` 格式给每次收到的数据加时间，`raw` 格式不加。
-- **保存日志**：`EmberProbe: 保存/停止保存 RTT 日志`，每次开始保存都会弹出保存对话框选择文件，默认文件名带时间戳（如 `rtt-20261110-140509.log`），默认位置是上次选的文件夹；选择已有文件会清空重写。再次执行停止保存。悬停按钮可以看到当前写入的文件。这样选的文件只在当前窗口有效，不写入设置。
+- **时间戳**：点击侧栏 RTT 卡片上的“时间戳”按钮，或设置 `emberprobe.rtt.timestamps`。记录一行的第一个字节到达电脑的时间，格式 `[HH:MM:SS.mmm]`。这不是固件时间：同一次轮询读到的行时间相同，精度受轮询间隔限制，不能用来测量固件内部的时间差。`hex` 格式给每次收到的数据加时间，`raw` 格式不加。
+- **保存日志**：点击侧栏 RTT 卡片上的“保存日志”按钮，每次开始保存都会弹出保存对话框选择文件，默认文件名带时间戳（如 `rtt-20261110-140509.log`），默认位置是上次选的文件夹；选择已有文件会清空重写。再次点击停止保存。悬停按钮可以看到当前写入的文件。这样选的文件只在当前窗口有效，不写入设置。
 
 想每次启动都自动保存，可以设置 `emberprobe.rtt.logFile.enabled` 和 `directory`：目录留空时使用工作区根目录，相对路径从根目录解析，没有工作区时要写绝对路径。单通道写入 `rtt.log`，多通道写入 `rtt-chN.log`，已有文件继续追加。按钮选择的文件优先于这两项设置。多通道时，按钮选择的文件同样在扩展名前加 `-chN`。
 
@@ -453,9 +476,9 @@ ELF 中有多个 `_SEGGER_RTT` 时报 `RTT_CONTROL_BLOCK_AMBIGUOUS`，这时也�
 
 单个文件默认 8 MiB（`emberprobe.rtt.logFile.maxBytes`），写满后轮转为 `.1`，只保留一个备份。默认去除 ANSI 颜色序列，关闭 `emberprobe.rtt.logFile.stripAnsi` 可以保留。
 
-MCP 的 `rtt_control`（`action: "configure"`）可设置采集的 `channels` 和主机时间戳 `timestamps`。修改运行中的采集通道会重启 RTT，成功后请用 `workspace_status`（`sections: ["rtt"]`）返回的新缓冲区游标。保留的通道会沿用原有设置。如果其中有通道配置了 `mode`，Agent 的变更请求会返回 `RTT_MODE_REQUIRES_UI_START`，当前采集和录制继续。此时请在 VS Code 的 RTT 卡片中点击“通道”完成修改。
+调用 MCP 的 `rtt_control`，将 `action` 设为 `configure`，可设置采集的 `channels` 和主机时间戳 `timestamps`。修改运行中的采集通道会重启 RTT，成功后请用 `workspace_status` 查询 `rtt` 分段，获取新缓冲区游标。保留的通道会沿用原有设置。如果其中有通道配置了 `mode`，Agent 的变更请求会返回 `RTT_MODE_REQUIRES_UI_START`，当前采集和录制继续。此时请在 VS Code 的 RTT 卡片中点击“通道”完成修改。
 
-用 `rtt_control` 的 `action: "record_start"` 保存日志，`outputDirectory` 要指定工作区内一个新目录，例如 `logs/run-1`。设置 `raw: true` 保存原始字节，省略时沿用终端设置。录制可先于 RTT 启动，日志文件在收到输出后写入。用 `workspace_status`（`sections: ["rtt"]`）查看录制状态和文件。`rtt_control` 的 `action: "record_stop"` 只停止由该工具启动的录制，RTT 连接启停则使用 `action: "start" | "stop"`。
+调用 `rtt_control`，将 `action` 设为 `record_start` 保存日志，`outputDirectory` 要指定工作区内一个新目录，例如 `logs/run-1`。设置 `raw: true` 保存原始字节，省略时沿用终端设置。录制可先于 RTT 启动，日志文件在收到输出后写入。用 `workspace_status` 查询 `rtt` 分段可查看录制状态和文件。`rtt_control` 的 `record_stop` 只停止由该工具启动的录制。要断开 RTT 连接，使用 `stop`。
 
 日志写入失败时会提示并停止该文件的记录，终端继续输出。修改日志设置或重新启动 RTT 后再次尝试。时间戳和日志设置立即生效。
 
