@@ -19,7 +19,8 @@ const SUPPORTED_EXTERNAL_FEATURES = new Set([
     "variableWrite",
     "runtimeVariables",
     "peripherals",
-    "rtos"
+    "rtos",
+    "dataBreakpoints"
 ]);
 
 /**
@@ -128,10 +129,21 @@ function createExternalGdbBackend(host, { vscode }) {
                 capabilities: Object.freeze({
                     multicore: false,
                     rtos: true,
+                    dataBreakpoints: true,
+                    requiresStopEpoch: true,
+                    supportsRestart: false,
                     runtimeRead: false,
                     supportsMonitorCommands: false,
                     preProgrammedByServer: false
                 }),
+                matchesConfiguration(config) {
+                    return config?.servertype === "external";
+                },
+                matchesSession(session) {
+                    return Boolean(
+                        session?.configuration?.servertype === "external" || host._externalDebug?.matches?.(session)
+                    );
+                },
                 resolveSettings(folder) {
                     return resolveExternalSettings(resourceConfig(folder));
                 },

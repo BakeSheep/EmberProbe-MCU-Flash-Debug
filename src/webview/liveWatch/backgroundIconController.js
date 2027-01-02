@@ -9,10 +9,12 @@
             latestRequest = 0;
         const visibility = document.getElementById("chartBackgroundEnabled");
         const importButton = document.getElementById("chartBackgroundImport");
+        const removeButton = document.getElementById("chartBackgroundRemove");
         visibility?.addEventListener("change", () =>
             post({ type: "setChartBackgroundEnabled", enabled: visibility.checked })
         );
         importButton?.addEventListener("click", () => post({ type: "selectChartBackgroundIcon" }));
+        removeButton?.addEventListener("click", () => post({ type: "removeChartBackgroundIcon" }));
         return {
             receive(message) {
                 try {
@@ -23,6 +25,10 @@
                 if (visibility && typeof message.enabled === "boolean") {
                     visibility.checked = message.enabled;
                     visibility.disabled = false;
+                }
+                if (removeButton) {
+                    const hasIcon = typeof message.hasIcon === "boolean" ? message.hasIcon : icon !== null;
+                    removeButton.disabled = !hasIcon;
                 }
                 cache = null;
                 changed();

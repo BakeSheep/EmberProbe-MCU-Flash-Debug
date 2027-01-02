@@ -1402,6 +1402,7 @@ function mockSession(options, overrides = {}) {
             );
 
             const xrdap = createXrDapBackend(mockHost, { vscode: mockVscode });
+            assert.deepStrictEqual(xrdap.settingKeys, ["xrdap.spec"]);
             assert.strictEqual(xrdap.normalizeSetting("xrdap.spec", "  usb:0  "), "usb:0");
             assert.strictEqual(xrdap.normalizeSetting("other", 42), 42);
             assert.doesNotThrow(() => xrdap.validateSettings({ "xrdap.spec": "tcp:127.0.0.1:3240" }));
@@ -1846,7 +1847,11 @@ function mockSession(options, overrides = {}) {
             const xrHost = { _sampling: { session: null }, _resolvedProbeConnection: null };
             const xrBackend = createXrDapBackend(xrHost, {
                 vscode: {
-                    workspace: { getConfiguration: () => ({ get: (k, f) => (k === "xrdap.spec" ? xrdapSpec : f) }) }
+                    workspace: {
+                        getConfiguration: () => ({
+                            get: (k, f) => (k === "xrdap.spec" ? xrdapSpec : f)
+                        })
+                    }
                 },
                 isNativeAvailable: () => true
             });
@@ -1992,6 +1997,195 @@ function mockSession(options, overrides = {}) {
                 openocd: "/bin/openocd"
             };
             assert.notStrictEqual(fingerprint(basePlan), fingerprint({ ...basePlan, openocdFlashPreset: "octospi1" }));
+        }
+    );
+
+    await scenario(
+        "SPI router enforces prepared target overlays, external-gdb routing, contributor discovery guards, and AgentFlashService.plan",
+        async () => {
+            const fs = require("fs");
+            const os = require("os");
+            const path = require("path");
+            const { minimalElf } = require("./helpers/elf-fixture");
+            const { AgentFlashService } = require("../src/services/agentFlashService");
+            const { ProbeCoordinator } = require("../src/probeCoordinator");
+            const { ConnectedProbes } = require("../src/services/connectedProbes");
+
+            const reg = new BackendRegistry();
+            let overlayCalls = 0;
+            let contributorRefreshes = 0;
+            let busy = false;
+            const events = [];
+            reg.register({
+                id: "openocd",
+                displayName: "OpenOCD",
+                activationMode: "workspace-selected",
+                transportKinds: ["usb"],
+                facets: {
+                    discovery: { listPassiveProbes: async () => ({ available: true, devices: [] }) },
+                    driver: {
+                        isSupported: () => true,
+                        service: () => ({ ensure: async () => ({}), restore: async () => ({}) }),
+                        reconcileInventory: (inv) => inv
+                    },
+                    flash: {
+                        supportsAgentFlash: true,
+                        prepareAgentRequest: async (p) => ({ target: p.target || "stm32f4x.cfg" }),
+                        prepareAgentIdentity: async () => ({}),
+                        executeAgentFlash: async () => ({ verified: true }),
+                        download: async () => ({})
+                    }
+                }
+            });
+            reg.register({
+                id: "custom-probe",
+                displayName: "Custom Probe",
+                activationMode: "workspace-selected",
+                transportKinds: ["tcp"],
+                facets: {
+                    discovery: {
+                        listPassiveProbes: async () => ({ available: true, devices: [] }),
+                        refreshDiscovery: async () => {
+                            contributorRefreshes++;
+                            return true;
+                        }
+                    },
+                    flash: {
+                        supportsAgentFlash: true,
+                        prepareAgentRequest: async (p) => ({ target: p.target || "CUSTOM_MCU", probe: "tcp-bridge" }),
+                        prepareAgentIdentity: async () => ({}),
+                        executeAgentFlash: async () => ({ verified: true }),
+                        download: async () => ({})
+                    }
+                }
+            });
+            reg.register({
+                id: "accel-overlay",
+                displayName: "Accelerator",
+                activationMode: "auto-overlay",
+                overlayTargets: ["openocd"],
+                transportKinds: ["usb"],
+                facets: {
+                    sampling: {
+                        isOverlayWriteIdentity: (id) => Boolean(id && id.accelTag),
+                        adoptTemporaryWriteConnection: async (prep) => ({ ...prep, accelTag: true })
+                    },
+                    chipInfo: {
+                        canHandle: () => false,
+                        tryWithPreparedTarget: async (opts, { task }) => {
+                            overlayCalls++;
+                            return task({ options: opts, readChipInfo: async () => ({ via: "overlay" }) });
+                        }
+                    }
+                }
+            });
+            reg.register({
+                id: "external-gdb",
+                displayName: "External GDB",
+                activationMode: "explicit-external",
+                transportKinds: ["tcp"],
+                resolveCapabilities: () => ({ dataBreakpoints: { state: "available" } }),
+                facets: {
+                    debug: {
+                        mode: "external-gdb",
+                        capabilities: { dataBreakpoints: true, requiresStopEpoch: true, supportsRestart: false },
+                        matchesConfiguration: (cfg) => cfg?.servertype === "external",
+                        matchesSession: (sess) => sess?.configuration?.servertype === "external",
+                        service: () => ({ active: true, assertPhysicalAvailable: () => {} })
+                    }
+                }
+            });
+
+            let activeId = "openocd";
+            const router = new BackendRouter({
+                registry: reg,
+                getConfig: () => ({ get: (k, f) => (k === "backend" ? activeId : f) }),
+                isBusy: () => busy
+            });
+
+            // 1. Target overlay applies to openocd, NEVER to custom-probe.
+            const openocdPrimary = reg.get("openocd");
+            const customPrimary = reg.get("custom-probe");
+            const hit = await router.runWithPreparedTargetOverlay(
+                "chipInfo",
+                openocdPrimary,
+                { target: "stm32" },
+                { task: (s) => s.readChipInfo(), fallback: () => ({ via: "fallback" }) }
+            );
+            assert.deepStrictEqual(hit, { via: "overlay" });
+            assert.strictEqual(overlayCalls, 1);
+
+            const skipped = await router.runWithPreparedTargetOverlay(
+                "chipInfo",
+                customPrimary,
+                { target: "stm32" },
+                { task: () => ({ via: "overlay" }), fallback: () => ({ via: "fallback" }) }
+            );
+            assert.deepStrictEqual(skipped, { via: "fallback" });
+            assert.strictEqual(overlayCalls, 1);
+
+            assert.strictEqual(router.isOverlayWriteIdentity({ accelTag: true }), true);
+            assert.strictEqual((await router.resolveTemporaryWriteOverlay(openocdPrimary, { a: 1 })).accelTag, true);
+
+            // 2. External backend helpers route through explicit-external descriptor.
+            assert.strictEqual(
+                router.findExternalBackendForConfiguration({ servertype: "external" })?.id,
+                "external-gdb"
+            );
+            assert.strictEqual(router.findExternalBackendForConfiguration({ servertype: "openocd" }), null);
+            assert.strictEqual(
+                router.findExternalBackendForSession({ configuration: { servertype: "external" } })?.id,
+                "external-gdb"
+            );
+            assert.strictEqual(router.externalFeatureAvailable("dataBreakpoints"), true);
+
+            // 3. Contributor discovery skips when busy or backend switch is pending.
+            assert.strictEqual(await router.refreshContributorDiscovery(), true);
+            assert.strictEqual(contributorRefreshes, 1);
+            busy = true;
+            assert.strictEqual(await router.refreshContributorDiscovery(), false);
+            assert.strictEqual(contributorRefreshes, 1);
+            activeId = "custom-probe";
+            assert.strictEqual(await router.refreshContributorDiscovery(), false);
+            busy = false;
+            assert.strictEqual(router.activeBackend().id, "custom-probe");
+
+            // 4. ConnectedProbes.changeDriver rejects via facets.driver on backends without driver facet.
+            const coordinator = new ProbeCoordinator();
+            const l = coordinator.tryAcquire("targetScan");
+            assert.ok(l);
+            assert.strictEqual(coordinator.tryAcquire("targetScan"), null);
+            l.release();
+            const cpHost = {
+                _backendRouter: router,
+                _probeCoordinator: coordinator,
+                _notices: { clear: () => {} },
+                _assertConnectionEditable: () => {},
+                _externalDebug: { assertPhysicalAvailable: () => {} }
+            };
+            const cp = new ConnectedProbes(cpHost, { vscode: {}, listProbes: async () => ({ devices: [] }) });
+            await rejectsCode(cp.changeDriver("winusb"), "BACKEND_UNSUPPORTED");
+
+            // 5. AgentFlashService.plan routes generic custom SPI flash backend cleanly without OpenOCD.
+            const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ep-plan-"));
+            try {
+                const elf = path.join(tmp, "app.elf");
+                fs.writeFileSync(elf, minimalElf());
+                const afs = new AgentFlashService({
+                    getConfig: () => ({ backend: "custom-probe", elf }),
+                    cwd: () => tmp,
+                    getBackendRouter: () => router
+                });
+                const plan = await afs.plan({ elf });
+                assert.strictEqual(plan.ready, true);
+                assert.strictEqual(plan.backend, "custom-probe");
+                assert.strictEqual(plan.usesOpenOcdScripts, false);
+                assert.strictEqual(plan.target, "CUSTOM_MCU");
+                assert.strictEqual(plan.probe, "tcp-bridge");
+                assert.ok(events.length === 0);
+            } finally {
+                fs.rmSync(tmp, { recursive: true, force: true });
+            }
         }
     );
 

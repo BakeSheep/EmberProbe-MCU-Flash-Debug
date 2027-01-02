@@ -3,6 +3,32 @@
     if (typeof module === "object" && module.exports) module.exports = factory();
     else root.EmberProbeChipView = factory();
 })(globalThis, function () {
+    const CHIP_STATUS_KEYS = {
+        idle: "sb.notConnected",
+        reading: "chip.stReading",
+        ready: "chip.done",
+        error: "chip.stError"
+    };
+    const CHIP_STATE_TEXT = {
+        running: "Running",
+        halted: "Halted",
+        reset: "Reset",
+        "debug-running": "Debug",
+        sleeping: "Sleeping",
+        unknown: "Unknown"
+    };
+    const CHIP_ICON =
+        '<svg class="chip-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg>';
+    function statusLabel(state, t) {
+        return t(CHIP_STATUS_KEYS[state] || "sb.notConnected");
+    }
+    function createEmpty(doc, t) {
+        const empty = doc.createElement("div");
+        empty.className = "empty";
+        empty.setAttribute("data-i18n", "sb.chipEmpty");
+        empty.textContent = t("sb.chipEmpty");
+        return empty;
+    }
     function chipEsc(t) {
         return String(t == null ? "" : t).replace(
             /[&<>"']/g,
@@ -25,7 +51,7 @@
     }
     function render(
         info,
-        { t, icon: CHIP_ICON, states: CHIP_STATE_TEXT, moreOpen: chipMoreOpen, canControlTarget = true }
+        { t, icon = CHIP_ICON, states = CHIP_STATE_TEXT, moreOpen: chipMoreOpen, canControlTarget = true }
     ) {
         info = info || {};
         function chipRow(k, v, opt) {
@@ -61,7 +87,7 @@
         const sub =
             (info.chip || info.series || fallbackSub || "—") +
             (info.authenticity === "compatible" ? " · " + t("chip.compatTag") : "");
-        const stt = CHIP_STATE_TEXT[info.targetState] || info.targetState || "—";
+        const stt = states[info.targetState] || info.targetState || "—";
         const icons = {
             pause: '<path d="M6 4v12m8-12v12" stroke-width="2.5" stroke-linecap="round"/>',
             continue: '<path d="M6 4.5 15 10 6 15.5z" fill="currentColor" stroke="none"/>',
@@ -183,7 +209,7 @@
                 : "");
         return (
             '<div class="chip-hero">' +
-            CHIP_ICON +
+            icon +
             '<div class="chip-hero-copy"><div class="chip-hero-core">' +
             chipEsc(core) +
             '</div><div class="chip-hero-sub" title="' +
@@ -201,5 +227,5 @@
             "</details>"
         );
     }
-    return { render };
+    return { render, statusLabel, createEmpty };
 });

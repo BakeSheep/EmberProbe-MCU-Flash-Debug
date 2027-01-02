@@ -288,6 +288,7 @@ const { scenario } = require("./helpers/scenario");
         "chart.fft": "_agentOps.chartFft",
         "deployment.list": "_deploymentController.offlineProfiles",
         "deployment.plan": "_deploymentController.offlinePlan",
+        "flash.plan": "_agentFlashService.plan",
         "flash.authorize": "_agentFlashService.authorize",
         "flash.execute": "_agentFlashService.execute",
         "flash.verify": "_agentFlashService.execute",

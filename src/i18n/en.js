@@ -247,6 +247,7 @@ module.exports = Object.freeze({
     "lw.backgroundOption": "Waveform background",
     "lw.backgroundHint": "Displays the imported image faintly across all workspaces.",
     "lw.backgroundImport": "Import PNG",
+    "lw.backgroundRemove": "Remove",
     "lw.chartSettings": "Chart settings",
     "lw.jitterBands": "High-frequency rendering",
     "lw.jitterBandsHint": "Shading shows the range of rapid fluctuations, while the line shows the overall trend.",
@@ -1062,7 +1063,7 @@ module.exports = Object.freeze({
     "live.dcacheEnabled": "Target D-Cache is enabled: live reads bypass the cache and may show stale RAM values",
     "live.expandToSample": "Sampling starts when a watched variable is expanded",
     "live.notReady":
-        'OpenOCD not ready: run "EmberProbe: Check OpenOCD Environment" from the command palette to check the environment or select a usable path',
+        "OpenOCD not ready: check the environment or select a usable path from the EmberProbe sidebar notice",
     "live.serviceExited":
         "OpenOCD service exited (code {code}): the probe may be busy, the config wrong, or port {port} in use",
     "live.probeDisconnected": "Debugger disconnected; live sampling stopped automatically",

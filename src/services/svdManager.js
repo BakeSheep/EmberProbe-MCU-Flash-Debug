@@ -694,6 +694,21 @@ class SvdManager {
         return true;
     }
 
+    async clearWorkspaceBindings() {
+        this.cancel();
+        this.discoveries.clear();
+        const folders = [this.workspaceForElf(), ...(this.vscode.workspace.workspaceFolders || [])];
+        const seen = new Set();
+        for (const folder of folders) {
+            const key = folder?.uri?.toString?.();
+            if (!key || seen.has(key)) continue;
+            seen.add(key);
+            await this.library.bind(folder.uri, "");
+        }
+        await this.context.workspaceState.update(this.cacheKeys.svdPath, undefined);
+        this.onStatus({ state: "idle", key: "svd.notConfigured" });
+    }
+
     async syncStatus(folder = this.workspaceForElf()) {
         if (!folder) {
             this.onStatus({ state: "idle", key: "svd.notConfigured" });

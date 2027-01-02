@@ -195,6 +195,39 @@ async function testChipServiceBinding() {
         "Chip control uses the native connection and rejects a changed target under the chip lease",
         testChipServiceBinding
     );
+    await scenario(
+        "XR-DAP SPI backend exposes overlay chipInfo, fault, and temporary write adoption facets",
+        async () => {
+            const { createXrDapBackend } = require("../src/backends/xrdap");
+            const cfg = { get: (_k, f) => f };
+            const xrdap = createXrDapBackend(
+                {
+                    _probeConnectionService: { runOpenOcd: async () => ({ exitCode: 1, openocdTail: [] }) }
+                },
+                { vscode: { workspace: { getConfiguration: () => cfg } } }
+            );
+            assert.strictEqual(xrdap.facets.sampling.isOverlayWriteIdentity({ memoryAp: 0 }), true);
+            assert.strictEqual(xrdap.facets.sampling.isOverlayWriteIdentity({ probe: "stlink.cfg" }), false);
+            assert.strictEqual(xrdap.facets.chipInfo.canHandle(), false);
+            assert.strictEqual(xrdap.facets.fault.canHandle(), false);
+            const fallbackConn = { probe: "stlink.cfg", target: "stm32f4x.cfg" };
+            assert.strictEqual(await xrdap.facets.sampling.adoptTemporaryWriteConnection(fallbackConn), fallbackConn);
+            assert.deepStrictEqual(
+                await xrdap.facets.chipInfo.tryWithPreparedTarget(fallbackConn, {
+                    task: async () => ({ via: "xrdap" }),
+                    fallback: async () => ({ via: "openocd" })
+                }),
+                { via: "openocd" }
+            );
+            assert.deepStrictEqual(
+                await xrdap.facets.fault.tryWithPreparedTarget(fallbackConn, {
+                    task: async () => ({ via: "xrdap" }),
+                    fallback: async () => ({ via: "openocd" })
+                }),
+                { via: "openocd" }
+            );
+        }
+    );
     console.log("XR-DAP core tests passed");
 })().catch((error) => {
     console.error(error);

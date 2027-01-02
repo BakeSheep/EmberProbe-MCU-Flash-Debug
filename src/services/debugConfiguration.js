@@ -21,7 +21,11 @@ function resolveRtos(launch, configured) {
 }
 
 /** @returns {{servertype: string, serverpath?: string, serverGroup?: string, numberOfProcessors?: number, targetProcessor?: number, targetName?: string}} */
-function normalizeDebugServerOptions(config = {}, internal = false) {
+function normalizeDebugServerOptions(config = {}, internal = false, router = null) {
+    const externalBackend = router?.findExternalBackendForConfiguration?.(config);
+    if (externalBackend?.facets?.debug?.normalizeConfiguration) {
+        return externalBackend.facets.debug.normalizeConfiguration(config, internal);
+    }
     const servertype = config.servertype ?? "openocd";
     if (servertype === "external") return normalizeExternalConfiguration(config, internal);
     if (servertype !== "openocd")
@@ -95,11 +99,11 @@ function normalizeStartupTrace(value) {
     return { startedAt: value.startedAt, phases, ...(gdbWarmup ? { gdbWarmup } : {}) };
 }
 
-function validateDebugConfiguration(config, folder) {
+function validateDebugConfiguration(config, folder, router = null) {
     if (!folder) throw new Error("Open a workspace folder before debugging");
     if (!["launch", "attach"].includes(config.request)) throw new Error("Use launch or attach for EmberProbe");
     const result = { ...config };
-    Object.assign(result, normalizeDebugServerOptions(result));
+    Object.assign(result, normalizeDebugServerOptions(result, false, router));
     const pretty = resolvePrettyPrinting(
         result,
         {},
@@ -137,7 +141,8 @@ function validateDebugConfiguration(config, folder) {
             Object.values(result.sourceFileMap).some((value) => typeof value !== "string"))
     )
         throw new Error("sourceFileMap must map source prefixes to local paths");
-    if (result.servertype !== "external") delete result.gdbTarget;
+    if (!router?.findExternalBackendForConfiguration?.(result) && result.servertype !== "external")
+        delete result.gdbTarget;
     delete result.__emberprobeManagedToken;
     delete result.__emberprobeStartupTrace;
     delete result.__emberprobeDownloadSpeedKhz;
@@ -148,6 +153,7 @@ function validateDebugConfiguration(config, folder) {
     delete result.__emberprobeRamImage;
     delete result.__emberprobeNativeDebug;
     delete result.__emberprobeNativeElfSha256;
+    delete result.__emberprobeCapabilities;
     return result;
 }
 

@@ -46,6 +46,7 @@ class MemoryAnalysisController {
             this.watch(result.source.files);
         } catch (error) {
             if (this.disposed || requestId !== this.sequence) return;
+            this.lastRegions = [];
             this.options.post({
                 type: "memoryAnalysis",
                 requestId,
@@ -139,6 +140,15 @@ class MemoryAnalysisController {
         return { elf, file: resolved };
     }
 
+    async resetWorkspace() {
+        this.lastRegions = [];
+        this.service.invalidate();
+        const state = this.options.context?.workspaceState;
+        if (state && state.get(SOURCE_KEY) !== undefined) {
+            await state.update(SOURCE_KEY, undefined);
+        }
+    }
+
     dispose() {
         this.disposed = true;
         this.sequence++;
@@ -149,4 +159,4 @@ class MemoryAnalysisController {
     }
 }
 
-module.exports = { MemoryAnalysisController };
+module.exports = { MemoryAnalysisController, SOURCE_KEY };

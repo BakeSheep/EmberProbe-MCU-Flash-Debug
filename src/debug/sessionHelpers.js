@@ -330,6 +330,14 @@ async function applyBreakpoints(session, args, functions) {
     }
 }
 
+function sessionCapability(session, name, fallback) {
+    if (typeof session.config?.__emberprobeCapabilities?.[name] === "boolean")
+        return session.config.__emberprobeCapabilities[name];
+    if (session.config?.__emberprobeNativeDebug && (name === "dataBreakpoints" || name === "rtos")) return false;
+    if (typeof session.initialCapabilities?.[name] === "boolean") return session.initialCapabilities[name];
+    return fallback;
+}
+
 module.exports = {
     interruptWithFallback,
     probeAttachResumeOnStop,
@@ -338,5 +346,6 @@ module.exports = {
     withHoverNoCall,
     indexedHover,
     resolveEmptyEvaluation,
-    applyBreakpoints
+    applyBreakpoints,
+    sessionCapability
 };

@@ -4,6 +4,7 @@ const { frontendConfiguration } = require("../../services/frontendSettings");
 const { HARDWARE_FEATURES, backendError, normalizeConnectionIdentity, normalizeEndpoint } = require("../contract");
 const { SamplingSession } = require("../../samplingSession");
 const { XrDapSamplingSession } = require("../../xrdapSession");
+const { withXrDapTarget } = require("../../services/xrdapTargetSession");
 const { XrDapRttTransport } = require("./rttTransport");
 const { getXrDapNative } = require("../../xrdapNative");
 const { writeConnectionIdentity } = require("../../writeAuthorization");
@@ -71,6 +72,18 @@ function createXrDapSamplingFacet(host, config, getRouter, isAvailable, modules)
         recoveringKey: "live.xrdapReadRecovering",
         startBeforeDefer: true,
         limits: () => XRDAP_SAMPLING_LIMITS,
+        isOverlayWriteIdentity(identity) {
+            return Boolean(identity && typeof identity === "object" && "memoryAp" in identity);
+        },
+        async adoptTemporaryWriteConnection(preparedOptions) {
+            const cfg = config();
+            const connection = await prepareXrDapConnection(
+                preparedOptions,
+                cfg,
+                host._probeConnectionService?.runOpenOcd
+            );
+            return xrDapSessionConfig(connection, cfg) || connection;
+        },
         async tryAdoptTemporary(preparedOptions, ctx = {}) {
             const cfg = config();
             const connection = await prepareXrDapConnection(
@@ -242,11 +255,11 @@ function createXrDapSamplingFacet(host, config, getRouter, isAvailable, modules)
             if (!openocd?.facets?.sampling?.prepareOptions) {
                 throw backendError("BACKEND_NOT_FOUND", "OpenOCD backend is required to prepare XR-DAP");
             }
-            const cfg = config();
             const prepared = await openocd.facets.sampling.prepareOptions({
                 ...ctx,
                 deferTclPort: true
             });
+            const cfg = config();
             const connection = await prepareXrDapConnection(prepared, cfg, host._probeConnectionService?.runOpenOcd);
             ctx.assertActive?.();
             const selection = selectXrDapSessionConfig({
@@ -363,9 +376,9 @@ function createXrDapRttFacet(host, config, modules) {
 /**
  * Registers XR-DAP as an auto-overlay sampling and RTT backend over OpenOCD workspaces.
  * @param {any} host
- * @param {{ vscode: any, ManagedOpenOcdSession?: any, getRouter?: () => any, isNativeAvailable?: () => boolean }} modules
+ * @param {{ vscode?: any, ManagedOpenOcdSession?: any, getRouter?: () => any, isNativeAvailable?: () => boolean }} modules
  */
-function createXrDapBackend(host, modules) {
+function createXrDapBackend(host, modules = {}) {
     const { vscode } = modules;
     const config = () => frontendConfiguration(vscode) || { get: (_k, f) => f };
     const getRouter = () => host._backendRouter || modules.getRouter?.() || null;
@@ -534,7 +547,31 @@ function createXrDapBackend(host, modules) {
                 }
             },
             sampling: createXrDapSamplingFacet(host, config, getRouter, isAvailable, modules),
-            rtt: createXrDapRttFacet(host, config, modules)
+            rtt: createXrDapRttFacet(host, config, modules),
+            chipInfo: {
+                canHandle: () => false,
+                tryWithPreparedTarget(
+                    preparedOptions,
+                    { task, fallback, requireWrite = false, assertLease = () => {} }
+                ) {
+                    return withXrDapTarget(preparedOptions, config(), host._probeConnectionService, task, fallback, {
+                        requireWrite,
+                        assertLease
+                    });
+                }
+            },
+            fault: {
+                canHandle: () => false,
+                tryWithPreparedTarget(
+                    preparedOptions,
+                    { task, fallback, requireWrite = false, assertLease = () => {} }
+                ) {
+                    return withXrDapTarget(preparedOptions, config(), host._probeConnectionService, task, fallback, {
+                        requireWrite,
+                        assertLease
+                    });
+                }
+            }
         }
     };
 }

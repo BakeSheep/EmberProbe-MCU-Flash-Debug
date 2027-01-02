@@ -21,7 +21,13 @@ class ChartBackgroundController {
     }
     state() {
         const enabled = (this.store.enabled() ?? this.legacyEnabled) !== false;
-        return { type: "chartBackgroundIcon", enabled, icon: enabled ? this.store.read() : null };
+        const stored = this.store.read();
+        return {
+            type: "chartBackgroundIcon",
+            enabled,
+            hasIcon: stored !== null,
+            icon: enabled ? stored : null
+        };
     }
     broadcast() {
         const message = this.state();

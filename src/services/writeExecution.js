@@ -249,25 +249,26 @@ class WriteExecution {
             identity = backendConnectionIdentity(backend, options);
             assertWriteIdentity(identity);
         }
+        const externalService =
+            router.resolveExternalBackend?.()?.facets?.debug?.service?.() || this.host._externalDebug;
         const dapRequiresStopEpoch = backend?.requiresDapStopEpoch === true;
         if (session === this.host._debugBridge) {
-            if (
-                !dapRequiresStopEpoch &&
-                options &&
-                !this.host.debugLaunch.managedGroup &&
-                !this.host._externalDebug?.active
-            )
+            if (!dapRequiresStopEpoch && options && !this.host.debugLaunch.managedGroup && !externalService?.active)
                 return usesLegacyIdentity ? backend.writeConnectionIdentity(options, physical) : identity;
             const active = this.host._debugBridge.activeSession;
             if (!active) this.host._debugBridge.assertUniqueSession();
+            const externalBackend = router.findExternalBackendForSession?.(active);
+            const requiresStopEpoch =
+                dapRequiresStopEpoch ||
+                (externalBackend
+                    ? externalBackend.facets?.debug?.capabilities?.requiresStopEpoch !== false
+                    : active.configuration?.servertype === "external");
             return writeConnectionIdentity({
                 kind: "dap",
                 selectionIdentity: identity || options?.selectionIdentity,
                 sessionId: active.id,
                 workspace: active.workspaceFolder?.uri?.fsPath || "",
-                ...(dapRequiresStopEpoch || active.configuration?.servertype === "external"
-                    ? { stopEpoch: this.host._debugBridge.stopEpoch }
-                    : {})
+                ...(requiresStopEpoch ? { stopEpoch: this.host._debugBridge.stopEpoch } : {})
             });
         }
         return usesLegacyIdentity ? backend.writeConnectionIdentity(options, session) : identity;
@@ -325,11 +326,12 @@ class WriteExecution {
         return this.host._agentOps.withProbe(({ session }) => this.sessionConnection(session));
     }
     assertGroupedReadElf() {
-        if (
-            !this.host.debugLaunch.managedGroup &&
-            this.host._debugBridge.activeSession?.configuration?.servertype !== "external"
-        )
-            return;
+        const activeSession = this.host._debugBridge.activeSession;
+        const router = this._router();
+        const isExternal = router.findExternalBackendForSession
+            ? Boolean(router.findExternalBackendForSession(activeSession))
+            : activeSession?.configuration?.servertype === "external";
+        if (!this.host.debugLaunch.managedGroup && !isExternal) return;
         const session = this.host._debugBridge.assertUniqueSession();
         const selectedElf = this.host._context.workspaceState.get(CACHE_KEYS.elfPath);
         const sessionElf = session.configuration?.executable;
@@ -690,7 +692,12 @@ class WriteExecution {
         const generation = this.host._samplingConfiguration?.currentGeneration?.();
         const bridge = this.host._debugBridge;
         const paused = bridge?.activeSession && bridge.agentStatus().state === "paused";
-        const externalDap = paused && bridge.activeSession?.configuration?.servertype === "external";
+        const router = this._router();
+        const externalDap =
+            paused &&
+            (router.findExternalBackendForSession
+                ? Boolean(router.findExternalBackendForSession(bridge.activeSession))
+                : bridge.activeSession?.configuration?.servertype === "external");
         const assertGeneration = () => {
             if (generation !== undefined)
                 this.host._samplingConfiguration.assertGeneration(generation, externalDap ? "" : "variables");
@@ -727,7 +734,7 @@ class WriteExecution {
                 if (sampling.running && sampling.session)
                     return execute({ session: sampling.session, source: "active-sampling" });
                 const hint = await this.prepareConnection();
-                if (hint && typeof hint === "object" && "memoryAp" in hint)
+                if (router.isOverlayWriteIdentity?.(hint))
                     return this.host._agentOps.withProbe(execute, { ...probeOptions, deferStart: true });
                 plan.connection = hint;
                 return execute({});
@@ -970,9 +977,7 @@ class WriteExecution {
                 const elfResult = this.host.readElfSymbols();
                 let connection = await this.prepareConnection({ allowTemporary: false });
                 if (
-                    connection &&
-                    typeof connection === "object" &&
-                    "memoryAp" in connection &&
+                    this._router().isOverlayWriteIdentity?.(connection) &&
                     this.host._sampling.running &&
                     this.host._sampling.session &&
                     !this.host._sampling.session.stopped

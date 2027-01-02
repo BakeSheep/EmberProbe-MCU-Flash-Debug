@@ -1,6 +1,5 @@
 "use strict";
 const { randomUUID } = require("crypto");
-const { nativeSamplingIdentity, nativeProbeSelection } = require("./nativeSamplingService");
 const { prepareProbeConnection } = require("../hardware/probePreflight");
 const { detectProbe } = require("../hardware/probeDetection");
 const { listProbes } = require("../hardware/probeInventory");
@@ -71,6 +70,7 @@ class ProbeConnectionService {
         this.beforePrepare = options.beforePrepare || (() => {});
         this.onDriverUnsupported = options.onDriverUnsupported || (() => {});
         this.staleSessions = new WeakSet();
+        this._checkingCurrent = new WeakSet();
         this.getBackendRouter = options.getBackendRouter || (() => null);
         this.runOpenOcd = options.runOpenOcd || runOpenOcdOnce;
         // Reading other probes' targets starts OpenOCD; only the extension host enables it (readTargetIdentity).
@@ -248,6 +248,12 @@ class ProbeConnectionService {
         this.onTargetStateChanged();
     }
 
+    resetWorkspaceState() {
+        this.targetReadings.clear();
+        this.issuedChecks.clear();
+        this.targetMismatch = null;
+    }
+
     // The user confirmed the chip on the probe is the intended one: record it as automatic mode's target.
     async acceptTargetMismatch() {
         const mismatch = this.targetMismatch;
@@ -364,17 +370,26 @@ class ProbeConnectionService {
     }
 
     settingsChanged(session) {
+        const router = this.getBackendRouter?.();
+        const backendId =
+            session.options?.backendId ||
+            session.backendId ||
+            session.options?.samplingBackend ||
+            session.options?.backend;
+        const registered = backendId ? router?.getBackend?.(backendId) : null;
+        if (registered && typeof registered.isConnectionCurrent === "function" && !this._checkingCurrent.has(session)) {
+            this._checkingCurrent.add(session);
+            try {
+                if (!registered.isConnectionCurrent(session)) return true;
+            } finally {
+                this._checkingCurrent.delete(session);
+            }
+        }
         const previous = session.options?.settingsIdentity;
         const configured = this.getConfig();
         return (
             (session.options?.configuredXrDapSpec !== undefined &&
                 session.options.configuredXrDapSpec !== String(configured["xrdap.spec"] || "").trim()) ||
-            (session.options?.nativeIdentity &&
-                JSON.stringify(session.options.nativeIdentity) !==
-                    JSON.stringify(nativeSamplingIdentity(configured))) ||
-            (session.options?.nativeSelection !== undefined &&
-                JSON.stringify(session.options.nativeSelection) !==
-                    JSON.stringify(nativeProbeSelection(this.getSuccessfulConnection()))) ||
             (!!previous && JSON.stringify(previous) !== JSON.stringify(this._effectiveSettingsIdentity(configured))) ||
             (session.options?.samplingAdapterSpeedKhz !== undefined &&
                 session.options.samplingAdapterSpeedKhz !==

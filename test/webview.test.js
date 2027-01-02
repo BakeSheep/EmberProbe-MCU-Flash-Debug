@@ -185,6 +185,22 @@ for (const lang of ["en", "zh"]) {
         }
         chipSidebar.send({ type: "chipInfoStatus", state: "ready" });
         assert.strictEqual(chipSidebar.document.getElementById("chipState").classList.contains("err"), false);
+        chipSidebar.send({ type: "chipInfo", info: null });
+        chipSidebar.send({ type: "chipInfoStatus", state: "idle", key: "chip.notRead" });
+        assert.strictEqual(body.querySelector(".chip-hero"), null, "clearing chip info removes previous chip details");
+        assert.ok(body.querySelector(".empty[data-i18n='sb.chipEmpty']"), "clearing chip info restores the empty hint");
+        assert.strictEqual(chipSidebar.document.getElementById("chipState").classList.contains("on"), false);
+        assert.strictEqual(
+            chipSidebar.document.getElementById("chipRead").textContent,
+            lang === "en" ? "读取" : "Read",
+            "clearing chip info resets the button from Re-read back to Read"
+        );
+        chipSidebar.send({ type: "setLang", lang });
+        assert.strictEqual(body.querySelector(".chip-hero"), null, "language changes keep cleared chip info empty");
+        assert.strictEqual(
+            chipSidebar.document.getElementById("chipRead").textContent,
+            lang === "en" ? "Read" : "读取"
+        );
         chipSidebar.assertHealthy();
     });
 }
