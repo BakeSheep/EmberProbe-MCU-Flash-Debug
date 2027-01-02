@@ -409,6 +409,55 @@ function fixture({
         }
     }
     assert.throws(() => numeric("0x100000000"), /ARM32/);
+
+    {
+        // Without pxEndOfStack, stack 0xA5 watermark is still scanned from pxStack to pxTopOfStack;
+        // missing xTasksWaitingTermination does not mark partial; multi-block reads reassemble; task filters scans.
+        const noEnd = fixture({ missing: "pxEndOfStack" });
+        const noEndRes = await new FreeRtosSnapshot(noEnd.session).snapshot({ includeStackUsage: true });
+        assert.strictEqual(noEndRes.partial, false);
+        assert.strictEqual(noEndRes.kernel.stackBoundsAvailable, false);
+        assert.strictEqual(noEndRes.tasks[1].stack.fillEstimate.bounds, "pxTopOfStack");
+        assert.strictEqual(noEndRes.tasks[1].stack.fillEstimate.unusedBytes, 16);
+
+        const noTerm = fixture({ missing: "xTasksWaitingTermination" });
+        const noTermRes = await new FreeRtosSnapshot(noTerm.session).snapshot({ includeStackUsage: false });
+        assert.strictEqual(noTermRes.partial, false);
+
+        const multi = fixture();
+        const origCmd = multi.session.mi.command;
+        multi.session.mi.command = async (cmd) => {
+            if (cmd.startsWith("-data-read-memory-bytes")) {
+                const res = await origCmd(cmd);
+                const block = res.memory[0];
+                const hex = block.contents;
+                if (hex.length >= 8) {
+                    const begin = Number(block.begin);
+                    const halfBytes = Math.floor(hex.length / 4);
+                    return {
+                        memory: [
+                            { begin: `0x${begin.toString(16)}`, contents: hex.slice(0, halfBytes * 2) },
+                            { begin: `0x${(begin + halfBytes).toString(16)}`, contents: hex.slice(halfBytes * 2) }
+                        ]
+                    };
+                }
+                return res;
+            }
+            return origCmd(cmd);
+        };
+        const multiRes = await new FreeRtosSnapshot(multi.session).snapshot({
+            includeStackUsage: true,
+            task: "worker"
+        });
+        assert.strictEqual(multiRes.partial, false);
+        assert(multiRes.tasks.find((t) => t.name === "Worker").stack.fillEstimate, "filtered task stack scanned");
+        assert.strictEqual(
+            multiRes.tasks.find((t) => t.name === "Idle").stack.fillEstimate,
+            undefined,
+            "non-matching task stack scan skipped"
+        );
+    }
+
     console.log("FreeRTOS typed layouts, bounded snapshots, stack estimates, partial failures and stale epochs passed");
 })().catch((error) => {
     console.error(error);

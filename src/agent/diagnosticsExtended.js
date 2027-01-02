@@ -120,13 +120,13 @@ const DIAGNOSTICS_EXTENDED = {
             "先运行 {{debugStatus}} 确认实际状态，不要自动重复发送原命令。",
             "如果目标仍在运行，且 {{pause}} 或 {{restart}} 也返回 DEBUG_CONTROL_TIMEOUT，由用户明确执行 {{stop}}，再执行 {{start}} 重建会话。"
         ],
-        true
+        false
     ],
     DEBUG_CONTROL_BUSY: [
         "debug_state",
         "上一个调试控制操作尚未被 DAP 事件确认完成。",
         ["先运行 {{debugStatus}} 确认状态，再决定是否发送新操作；不要并发或自动重试。"],
-        true
+        false
     ],
     DEBUG_INSPECTION_STALE: [
         "debug_state",
@@ -149,7 +149,7 @@ const DIAGNOSTICS_EXTENDED = {
     DEBUG_INSPECTION_INVALID: [
         "debug_configuration",
         "检查动作或分页参数无效。",
-        ["使用 snapshot/threads/stack/scopes/variables/evaluate/memory/rtos，分页数量限制为 1–100。"],
+        ["使用 snapshot/threads/stack/scopes/variables/breakpoints，分页数量限制为 1–100。"],
         false
     ],
     DEBUG_INSPECTION_UNSUPPORTED: [

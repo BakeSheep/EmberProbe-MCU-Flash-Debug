@@ -82,7 +82,7 @@ const DIAGNOSTICS_DATA = {
     STALE_LAYOUT_HANDLE: [
         "variable_resolution",
         "ELF 已更新，旧的布局句柄已失效。",
-        ["重新调用 variables_list 或 variables_list。"],
+        ["重新调用 variables_list 获取最新布局。"],
         true
     ],
     LAYOUT_EXPANSION_LIMIT: [
@@ -298,7 +298,7 @@ const DIAGNOSTICS_DATA = {
     CHART_VIEW_INVALID: [
         "input",
         "图表查询区间或视图参数无效。",
-        ["检查 from/to、lastSeconds 与 points 参数。"],
+        ["检查 from/to、lastSeconds 与 maxPoints 参数。"],
         false
     ],
     CHART_VIEW_TOO_LARGE: [
@@ -443,7 +443,7 @@ const DIAGNOSTICS_DATA = {
         "write_safety",
         "写入后回读不一致，固件可能在每个循环中重写该变量。",
         ["向用户说明变量被固件持续覆写的可能，不要盲目重试。"],
-        true
+        false
     ],
     WRITE_READBACK_FAILED: [
         "write_safety",
@@ -672,7 +672,7 @@ const DIAGNOSTICS_DATA = {
         "peripheral_safety",
         "外设写入后回读值不一致。",
         ["不要盲目重试；检查硬件自清零、时钟/复位状态和 SVD 是否匹配。"],
-        true
+        false
     ]
 };
 

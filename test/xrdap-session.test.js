@@ -508,10 +508,10 @@ async function testPartitionedWriteResults() {
     const device = fakeXrDap({ features: 7, maxItems: 16 });
     const session = new XrDapSamplingSession({ clock, native: device.probe, xrdapMemoryAp: 3 });
     await session.start();
-    const plan = Array.from({ length: 17 }, (_, index) => ({
+    const plan = Array.from({ length: 34 }, (_, index) => ({
         name: "values[" + index + "]",
-        address: 0x20000000 + index * 8,
-        bytes: Buffer.alloc(8, index + 1)
+        address: 0x20000000 + index * 4,
+        bytes: Buffer.alloc(4, index + 1)
     }));
     const result = await session.writeAndVerify(plan);
     assertColumn(device.writeBatches, "length", [16, 16, 2]);
@@ -527,10 +527,10 @@ async function testPartitionedWriteResults() {
         return write(handle, items);
     };
     await assert.rejects(session.writeAndVerify(plan), ({ details }) => {
-        assertFields(details, { writtenItems: 8, resultUnknown: true });
+        assertFields(details, { writtenItems: 16, resultUnknown: true });
         assert.deepStrictEqual(
             details.results.map(({ state }) => state),
-            [...Array(8).fill("written"), ...Array(8).fill("unknown"), "notWritten"]
+            [...Array(16).fill("written"), ...Array(16).fill("unknown"), "notWritten", "notWritten"]
         );
         return true;
     });
@@ -884,13 +884,17 @@ async function testSessionReadOnce64AndWriteAndVerify() {
     assert.strictEqual(read64.length, 1);
     assert.strictEqual(read64[0].bytes.readBigUInt64LE(0), 0x0807_0605_0403_0201n);
 
-    const newBytes = Buffer.alloc(8);
-    newBytes.writeBigUInt64LE(0x1122_3344_5566_7788n, 0);
-    const tx = await session.writeAndVerify([{ name: "v64", address: 0x2000_0000, bytes: newBytes }]);
+    const newBytes = Buffer.alloc(4);
+    newBytes.writeUInt32LE(0x5566_7788, 0);
+    const tx = await session.writeAndVerify([{ name: "v32", address: 0x2000_0000, bytes: newBytes }]);
     assert.strictEqual(tx.halted, false);
-    assert.strictEqual(tx.before[0].bytes.readBigUInt64LE(0), 0x0807_0605_0403_0201n);
-    assert.strictEqual(tx.after[0].bytes.readBigUInt64LE(0), 0x1122_3344_5566_7788n);
+    assert.strictEqual(tx.before[0].bytes.readUInt32LE(0), 0x0403_0201);
+    assert.strictEqual(tx.after[0].bytes.readUInt32LE(0), 0x5566_7788);
 
+    await assert.rejects(
+        () => session.writeAndVerify([{ name: "v64", address: 0x2000_0000, bytes: Buffer.alloc(8, 1) }]),
+        (err) => err && err.code === "XRDAP_UNSUPPORTED_WRITE_ITEM"
+    );
     await assert.rejects(
         () => session.writeAndVerify([{ name: "bad", address: 0x2000_0000, bytes: Buffer.from([1, 2, 3]) }]),
         (err) => err && err.code === "XRDAP_UNSUPPORTED_WRITE_ITEM"
@@ -898,7 +902,7 @@ async function testSessionReadOnce64AndWriteAndVerify() {
 
     session.invalidateTarget();
     await assert.rejects(
-        () => session.writeAndVerify([{ name: "v64", address: 0x2000_0000, bytes: newBytes }], 5000, [], 0),
+        () => session.writeAndVerify([{ name: "v32", address: 0x2000_0000, bytes: newBytes }], 5000, [], 0),
         (err) => err && err.code === "WRITE_TARGET_CHANGED"
     );
 
@@ -906,7 +910,7 @@ async function testSessionReadOnce64AndWriteAndVerify() {
     await assert.rejects(
         () =>
             session.writeAndVerify([
-                { name: "v64", address: failingAddress, bytes: newBytes },
+                { name: "v32", address: failingAddress, bytes: newBytes },
                 { name: "other", address: 0x2000_0010, bytes: Buffer.from([42, 0, 0, 0]) }
             ]),
         {
@@ -919,7 +923,7 @@ async function testSessionReadOnce64AndWriteAndVerify() {
                 totalItems: 2,
                 resultUnknown: true,
                 results: [
-                    { name: "v64", state: "unknown" },
+                    { name: "v32", state: "unknown" },
                     { name: "other", state: "written" }
                 ],
                 verified: false

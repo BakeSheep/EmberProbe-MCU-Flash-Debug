@@ -286,6 +286,87 @@ const { diagnosticForError } = require("../src/agent/client");
         await rejectsCode(evaluation.evaluate({ expression: "x" }), "TARGET_NOT_PAUSED");
         evaluationBridge.dispose();
     }
+
+    await scenario(
+        "Multi-thread snapshot uses bridge.threadId, variables include pagination, and readRanges isolates errors",
+        async () => {
+            const multiBridge = new DebugSessionBridge({ trackSessions: false });
+            const multiSession = {
+                id: "multi-1",
+                type: "emberprobe",
+                async customRequest(command, params) {
+                    if (command === "threads")
+                        return {
+                            threads: [
+                                { id: 1, name: "IDLE" },
+                                { id: 2, name: "Worker" }
+                            ]
+                        };
+                    if (command === "stackTrace")
+                        return { stackFrames: [{ id: 0, name: "worker_loop", line: 10 }], totalFrames: 3 };
+                    if (command === "scopes")
+                        return { scopes: [{ name: "Locals", presentationHint: "locals", variablesReference: 5 }] };
+                    if (command === "variables")
+                        return {
+                            variables: [{ name: "x", value: "1", variablesReference: 0 }],
+                            start: params.start,
+                            total: 4,
+                            hasMore: true,
+                            nextStart: params.start + 1
+                        };
+                    if (command === "readMemory") {
+                        const addr = parseInt(params.memoryReference, 16);
+                        if (addr === 0x20000000 && params.count > 4) throw new Error("Unmapped page at 0x20000004");
+                        if (addr === 0x20000004) throw new Error("Unmapped page at 0x20000004");
+                        return { data: Buffer.from([1, 2, 3, 4]).subarray(0, params.count).toString("base64") };
+                    }
+                    throw new Error(`Unexpected ${command}`);
+                }
+            };
+            multiBridge.sessions.set(multiSession.id, multiSession);
+            multiBridge.paused = true;
+            multiBridge.stopEpoch = 1;
+            multiBridge.threadId = 2;
+            const multi = new AgentDebugInspection(multiBridge, {
+                elfMemoryProvider: () => [{ start: 0x60000000, end: 0x60001000 }]
+            });
+            try {
+                const snap = await multi.snapshot({ count: 1 });
+                assert.strictEqual(snap.needsThread, undefined);
+                assert.strictEqual(snap.threadId, 2);
+                assert.strictEqual(snap.hasMore, true);
+                assert.strictEqual(snap.nextStart, 1);
+                assert.strictEqual(snap.localsTotal, 4);
+                assert.strictEqual(snap.localsHasMore, true);
+                assert.strictEqual(snap.localsNextStart, 1);
+
+                const batch = await multi.readMemory({
+                    ranges: [
+                        { address: "0x20000000", length: 4 },
+                        { address: "0x20000004", length: 4 }
+                    ]
+                });
+                assert.strictEqual(batch.status, "partial");
+                assert.strictEqual(batch.results[0].hex, "01020304");
+                assert.strictEqual(batch.results[1].error.code, "MEMORY_READ_FAILED");
+
+                const ext = await multi.readMemory({ address: "0x60000000", length: 4 });
+                assert.strictEqual(ext.hex, "01020304");
+                await rejectsCode(multi.readMemory({ address: "0x60002000", length: 4 }), "MEMORY_REGION_NOT_ALLOWED");
+                for (const expr of [
+                    "(*fn)()",
+                    "(foo)()",
+                    "((void(*)(void))0x08001234)()",
+                    "foo<int>()",
+                    "fn_table[0]()"
+                ]) {
+                    await rejectsCode(multi.evaluate({ expression: expr }), "DEBUG_EXPRESSION_REJECTED", expr);
+                }
+            } finally {
+                multiBridge.dispose();
+            }
+        }
+    );
     console.log("Agent C++/RTOS inspection, pagination and stale context tests passed");
 })().catch((error) => {
     console.error(error);

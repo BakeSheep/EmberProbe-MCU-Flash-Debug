@@ -545,7 +545,8 @@ class LiveWatchController {
             active.length &&
             !this.host._downloadRunning &&
             !this.host.debugLaunch.starting &&
-            !this.host.debugLaunch.commandPending
+            !this.host.debugLaunch.commandPending &&
+            !this.host._probeCoordinator?.anyActive()
         )
             await this.start(undefined, this.intervalMs, "refresh");
         else if (this.intent && !active.length) this.host._postConsumerStatuses({ key: "live.needVar" });
@@ -1097,6 +1098,7 @@ class LiveWatchController {
         status.intervalMs = this.intervalMs;
         status.frequencyHz = this.frequencyHz;
         status.effectiveIntervalMs = stats?.effectiveIntervalMs ?? this.intervalMs;
+        if (stats?.warmingUp) status.warmingUp = true;
         status.actualHz = stats?.actualHz ?? 0;
         status.bytesPerSecond = stats?.bytesPerSecond ?? 0;
         status.consumers = stats?.consumers;
@@ -1189,7 +1191,7 @@ class LiveWatchController {
             this.agentChart = { watchKey: CACHE_KEYS.watchList, latestSamples: new Map(), archiveOnly: true };
             this.invalidateConsumerTypes();
         }
-        this._startPromise = this._start(intervalMs, interactive, generation, consumer === "rtt")
+        this._startPromise = this._start(intervalMs, interactive, generation, consumer === "rtt", consumer === "agent")
             .catch((error) => {
                 const clearOnFailure = sessionPolicyFor(this.session).clearIntentOnStartFailure === true;
                 if (generation === this._startGeneration && this.intent && (!this.session || clearOnFailure)) {
@@ -1221,7 +1223,7 @@ class LiveWatchController {
             return backend.facets.sampling.shareWithRtt(this);
         }
     }
-    async _start(intervalMs, interactive, generation, forRtt) {
+    async _start(intervalMs, interactive, generation, forRtt, forAgent = false) {
         if (this.host._externalDebug?.active && this.host._debugBridge.hasSession) {
             this.lastDisconnect = null;
             this.intent = true;
@@ -1287,19 +1289,28 @@ class LiveWatchController {
         }
         if (!isStarting()) return;
         assertSessionElfMatches(this.nativeVariableSession(), this.host._elfService?.cache?.elf);
+        const debugMode =
+            this.host._debugBridge.hasSession ||
+            isSupportedDebugSession(this.host.debugLaunch.liveSession()) ||
+            this.host.debugLaunch.starting ||
+            this.host.debugLaunch.commandPending;
         {
             this.lastDisconnect = null;
             this.intent = true;
             this.host._samplingCoordinator.setDebugIntent(this.host._debugBridge, true);
         }
-        if (intervalMs !== undefined) this.setIntervalMs(intervalMs);
         const activeItems = this.activeReadPlan();
-        if (
-            this.host._debugBridge.hasSession ||
-            isSupportedDebugSession(this.host.debugLaunch.liveSession()) ||
-            this.host.debugLaunch.starting ||
-            this.host.debugLaunch.commandPending
-        ) {
+        if (!debugMode && !activeItems.length && forAgent) {
+            throw Object.assign(new Error("Add at least one variable with watch_update before starting sampling"), {
+                code: "NO_WATCH_VARIABLES"
+            });
+        }
+        if (!debugMode && activeItems.length && !(this.running && this.session)) {
+            this.host._probeCoordinator?.assertAvailable?.("liveStart", forRtt ? [] : ["rtt"]);
+            this.host._backendRouter?.assertAvailable("sampling", { host: this.host, activeItems, interactive });
+        }
+        if (intervalMs !== undefined) this.setIntervalMs(intervalMs);
+        if (debugMode) {
             const managedRunning =
                 !!this.host.debugLaunch.managedServer &&
                 !!this.host.debugLaunch.managedSessionId &&
@@ -1346,7 +1357,6 @@ class LiveWatchController {
             this.host._postConsumerStatuses({ key: "live.needVar" });
             return;
         }
-        this.host._backendRouter?.assertAvailable("sampling", { host: this.host, activeItems, interactive });
         {
             this.consumers.add("graph");
             this.consumers.add("sidebar");
@@ -1358,6 +1368,7 @@ class LiveWatchController {
             return;
         }
         if (!isStarting()) return;
+        this.host._probeCoordinator?.assertAvailable?.("liveStart", forRtt ? [] : ["rtt"]);
         // RTT yields its own probe hold and re-attaches by borrowing this session once it is running.
         const sharedWithRtt = forRtt;
         const rttYielded = forRtt ? null : this.host._rtt?.yieldForRestart("liveWatch");
@@ -1365,6 +1376,7 @@ class LiveWatchController {
         if (!isStarting()) return;
         const startingLease = this.host._probeCoordinator.acquire("liveStart");
         this._startLease = startingLease;
+        if (this.host._probeCoordinator._idleClosing) await this.host._probeCoordinator.waitForIdleRelease();
         try {
             const session = await startStandaloneSamplingSession(this, {
                 activeItems,

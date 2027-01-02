@@ -72,6 +72,69 @@ const { withService } = require("./helpers/service-fixture");
         assert.strictEqual(sameFunction.stall.verdict, "sameFunction");
         const unsymbolized = await stuck({ pc: "0x08100000", xpsr: "0x01000000", pcSamples: ["0x08100400"] });
         assert.strictEqual(unsymbolized.stall.verdict, "unknown");
+
+        // Distinct small functions within 64 bytes of each other must be classified as progressing, not tightLoop.
+        const closeFunctions = [
+            { name: "fnA", address: 0x08002000, size: 0x10 },
+            { name: "fnB", address: 0x08002010, size: 0x10 }
+        ];
+        const closeMoving = await new FaultService(
+            {
+                ...faultInfo,
+                readFaultInfo: async () => ({
+                    values: { cfsr: 0, hfsr: 0, icsr: 0 },
+                    pc: "0x08002004",
+                    xpsr: "0x01000000",
+                    pcSamples: ["0x08002014"]
+                })
+            },
+            { nearestFunction }
+        ).read({}, () => closeFunctions);
+        assert.strictEqual(closeMoving.stall.verdict, "progressing");
+
+        // Paused debug fault read decodes SCB fault registers and CPU registers over DAP.
+        const { readPausedDebugFault } = require("../src/services/faultService");
+        const icsrBuf = Buffer.alloc(8);
+        icsrBuf.writeUInt32LE(0x00000003, 0); // HardFault
+        icsrBuf.writeUInt32LE(0x08000000, 4); // VTOR
+        const faultBuf = Buffer.alloc(24);
+        faultBuf.writeUInt32LE(0x00008200, 4); // CFSR: PRECISERR + BFARVALID
+        faultBuf.writeUInt32LE(0x40000000, 8); // HFSR: FORCED
+        faultBuf.writeUInt32LE(0x2000fffc, 20); // BFAR
+        const vecBuf = Buffer.alloc(4);
+        vecBuf.writeUInt32LE(0x08000d01, 0);
+        const pausedSession = {
+            id: "dbg-1",
+            type: "emberprobe",
+            async customRequest(cmd, params) {
+                if (cmd === "readMemory") {
+                    const addr = parseInt(params.memoryReference, 16);
+                    if (addr === 0xe000ed04) return { data: icsrBuf.toString("base64") };
+                    if (addr === 0xe000ed24) return { data: faultBuf.toString("base64") };
+                    if (addr === 0x0800000c) return { data: vecBuf.toString("base64") };
+                }
+                if (cmd === "threads") return { threads: [{ id: 1 }] };
+                if (cmd === "stackTrace") return { stackFrames: [{ id: 0 }] };
+                if (cmd === "scopes") return { scopes: [{ name: "Registers", variablesReference: 7 }] };
+                if (cmd === "variables")
+                    return {
+                        variables: [
+                            { name: "pc", value: "0x08001004" },
+                            { name: "xpsr", value: "0x01000003" }
+                        ]
+                    };
+                return {};
+            }
+        };
+        const pausedFault = await readPausedDebugFault(
+            { activeSession: pausedSession, paused: true, stopEpoch: 1, inspectionEpoch: 0, threadId: 1 },
+            { functionsProvider: () => functions }
+        );
+        assert.strictEqual(pausedFault.targetState, "halted");
+        assert.strictEqual(pausedFault.faultDetected, true);
+        assert.strictEqual(pausedFault.pcSymbol, "main+0x4");
+        assert(pausedFault.faults.some((f) => f.flag === "PRECISERR" && f.faultAddress === "0x2000FFFC"));
+        assert.strictEqual(pausedFault.execution.exception.handler, "Default_Handler");
     });
 })().catch((error) => {
     console.error(error);

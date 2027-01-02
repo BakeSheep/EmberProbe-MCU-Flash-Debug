@@ -179,6 +179,11 @@ class MiClient extends EventEmitter {
                 } else if ("~@&".includes(record.kind)) this.emit("output", record.text, record.kind);
                 else this.emit("record", record);
             } catch (error) {
+                // Stray non-tokenized stdout lines (e.g. Python pretty-printer print()) must not kill GDB.
+                if (!/^\d+\^/.test(line)) {
+                    this.emit("output", line + "\n", "~");
+                    continue;
+                }
                 error.message += ` (GDB/MI record: ${line.slice(0, 300)})`;
                 this.fail(error);
             }

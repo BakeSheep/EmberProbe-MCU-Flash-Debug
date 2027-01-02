@@ -66,7 +66,12 @@ function createFloat64Pool() {
     }
 
     function recycleBuffer(ab) {
-        if (!ab || ab.byteLength < POOL_MIN_LEN * 8 || ab.byteLength > POOL_MAX_LEN * 8 || (ab.byteLength & 7) !== 0)
+        if (
+            !(ab instanceof SharedArrayBuffer) ||
+            ab.byteLength < POOL_MIN_LEN * 8 ||
+            ab.byteLength > POOL_MAX_LEN * 8 ||
+            (ab.byteLength & 7) !== 0
+        )
             return;
         if (bytes + ab.byteLength > POOL_MAX_BYTES) return;
         const len = ab.byteLength >>> 3;
@@ -315,7 +320,9 @@ async function fft(store, processor, scope, names, range, options = {}, snapshot
             check();
             const expandedJobs = expanded.series.map((channel) => ({
                 channel:
-                    baseReadPoints < opts.maxPoints && channel.truncated ? { ...channel, truncated: false } : channel
+                    baseReadPoints < opts.maxPoints && channel.truncated && !budget.limitedNames.has(channel.name)
+                        ? { ...channel, truncated: false }
+                        : channel
             }));
             const expandedResults = await computeAll(expandedJobs);
             const recovered = new Map(expandedResults.map((result) => [result.name, result]));
@@ -488,20 +495,39 @@ function run(port, options = {}) {
             let result;
             if (method === "agentHistory") result = await require("./services/agentHistory").scanHistory(args[0]);
             else if (method === "agentFft") {
-                const raw = await fft(store, processor, args[0], args[1], args[2], {}, undefined, undefined, undefined);
+                const raw = await fft(
+                    store,
+                    processor,
+                    args[0],
+                    args[1],
+                    args[2],
+                    args[3] || {},
+                    undefined,
+                    undefined,
+                    undefined
+                );
                 result = {
-                    series: raw.series.map(
-                        ({ name, status, peaks, df, sampleRateHz, fftSize, gapCount, truncated }) => ({
-                            name,
-                            status,
-                            peaks,
-                            df,
-                            sampleRateHz,
-                            fftSize,
-                            gapCount,
-                            truncated
-                        })
-                    )
+                    series: raw.series.map((entry) => ({
+                        name: entry.name,
+                        status: entry.status,
+                        peaks: entry.peaks,
+                        ...(Number.isFinite(entry.dc) ? { dc: entry.dc } : {}),
+                        ...(entry.removeDc === false && entry.magnitudes?.length
+                            ? { dcMagnitude: entry.magnitudes[0] }
+                            : {}),
+                        removeDc: entry.removeDc,
+                        window: entry.window,
+                        df: entry.df,
+                        sampleRateHz: entry.sampleRateHz,
+                        nyquistHz: entry.nyquistHz,
+                        fftSize: entry.fftSize,
+                        sampleCount: entry.sampleCount,
+                        gapCount: entry.gapCount,
+                        truncated: entry.truncated,
+                        resampled: entry.resampled,
+                        highJitter: entry.highJitter,
+                        analysisRange: entry.analysisRange
+                    }))
                 };
             } else if (method === "fft")
                 result = await fft(

@@ -354,12 +354,21 @@ function unpatchDescriptor() {
             };
             const patterns = [
                 /code:\s*"([A-Za-z][A-Za-z0-9_.-]+)"/g,
+                /\.code\s*=\s*"([A-Za-z][A-Za-z0-9_.-]+)"/g,
                 /failure\(\s*"([A-Za-z][A-Za-z0-9_.-]+)"/g,
+                /failure\([^,)]+,\s*"([A-Z][A-Z0-9_]+)"/g,
+                /\bfail\(\s*"([A-Z][A-Z0-9_]+)"/g,
+                /\bfail\([^,)]+,\s*"([A-Z][A-Z0-9_]+)"/g,
+                /\berror\([^,)]+,\s*"([A-Z][A-Z0-9_]+)"/g,
+                /\binvalid\([^,)]+,\s*"([A-Z][A-Z0-9_]+)"/g,
+                /[A-Za-z]*Error\(\s*"([A-Z][A-Z0-9_]+|deployment\.[A-Za-z0-9_]+)"/g,
+                /[A-Za-z]*Error\([^;)]+,\s*"([A-Z][A-Z0-9_]+)"/g,
                 /backendError\(\s*"([A-Za-z][A-Za-z0-9_.-]+)"/g,
                 /connectionError\(\s*"([A-Za-z][A-Za-z0-9_.-]+)"/g,
-                /createBuildError\(\s*"([A-Za-z][A-Za-z0-9_.-]+)"/g
+                /createBuildError\(\s*"([A-Za-z][A-Za-z0-9_.-]+)"/g,
+                /deploymentError\(\s*"([A-Za-z][A-Za-z0-9_.-]+)"/g
             ];
-            const nonErrors = new Set(["OK", "size", "backend_exited"]);
+            const nonErrors = new Set(["OK", "size", "backend_exited", "UNKNOWN_ERROR", "ERROR"]);
             const missing = [];
             for (const file of walk(srcRoot)) {
                 const text = fs.readFileSync(file, "utf8");
@@ -403,6 +412,31 @@ function unpatchDescriptor() {
             assert.ok(mcuDiag.error.suggestedActions[0].includes("不带 target/ 前缀"));
             const dbgDiag = diagnosticForError({ code: "INVALID_DEBUGGER" });
             assert.ok(dbgDiag.error.suggestedActions[0].includes("不带 interface/ 前缀"));
+
+            for (const code of [
+                "WRITE_VERIFY_FAILED",
+                "PERIPHERAL_WRITE_VERIFY_FAILED",
+                "RTT_INPUT_BUSY",
+                "DEBUG_CONTROL_TIMEOUT",
+                "DEBUG_CONTROL_BUSY"
+            ]) {
+                assert.strictEqual(
+                    diagnosticForError({ code }).error.retryable,
+                    false,
+                    `${code} must not advertise retryable: true`
+                );
+            }
+            const flashConfirm = diagnosticForError(
+                { code: "FLASH_CONFIRMATION_REQUIRED" },
+                { operation: "flash.execute" }
+            );
+            assert.strictEqual(flashConfirm.error.category, "user_decision");
+            assert.ok(flashConfirm.error.suggestedActions[0].includes("flash_program"));
+            const debugConfirm = diagnosticForError(
+                { code: "FLASH_CONFIRMATION_REQUIRED" },
+                { operation: "debug.start" }
+            );
+            assert.ok(debugConfirm.error.suggestedActions[0].includes("attach"));
         });
 
         console.log("Agent diagnostics tests passed");

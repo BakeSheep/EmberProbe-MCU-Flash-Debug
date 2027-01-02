@@ -39,6 +39,36 @@ function readPlan(params, readElf, layoutErrors = null) {
     const expandedScalars = [];
     const compositePlan = [];
     const failures = [];
+    const seenPlanKeys = new Set();
+    const recordPlanKey = (key, requestedName) => {
+        if (seenPlanKeys.has(key))
+            throw Object.assign(new Error(`Variable requested more than once: ${requestedName}`), {
+                code: "DUPLICATE_VARIABLE"
+            });
+        seenPlanKeys.add(key);
+    };
+    const findUnobservableMember = (symbol, layout, pathSpec) => {
+        if (!layout || !pathSpec?.segments?.length) return null;
+        let current = layout;
+        let path = symbol.name;
+        for (const segment of pathSpec.segments) {
+            if (current?.unobservable) return { reason: current.unobservable, path };
+            const node = current?.compositeLayout || current;
+            if (segment.kind === "member" && ["struct", "union", "class"].includes(node?.kind)) {
+                const match = (node.members || []).find((m) => m.name === segment.name);
+                if (!match) return null;
+                path += "." + segment.name;
+                if (match.unobservable) return { reason: match.unobservable, member: segment.name, path };
+                current = match;
+            } else if (["index", "range", "all"].includes(segment.kind) && node?.kind === "array") {
+                if (node.elementType?.unobservable) return { reason: node.elementType.unobservable, path };
+                current = node.elementType;
+            } else {
+                return null;
+            }
+        }
+        return current?.unobservable ? { reason: current.unobservable, path } : null;
+    };
     const planRequest = (req, index) => {
         const parsed = elfSymbols.parseMemberPath(req.name);
         const baseName = parsed ? parsed.base : req.name;
@@ -54,13 +84,20 @@ function readPlan(params, readElf, layoutErrors = null) {
             expanded.length === 1 &&
             elfSymbols.resolveLayoutPath(symbol, symbol.compositeLayout, parsed)?.node.watchType
         ) {
-            expandedScalars.push({ ...expanded[0], name: expanded[0].path, requestedName: req.name });
+            recordPlanKey(`scalar:${expanded[0].path}`, req.name);
+            expandedScalars.push({
+                ...expanded[0],
+                name: expanded[0].path,
+                requestedName: req.name,
+                requestIndex: index
+            });
             return;
         }
         const runtime =
             (!expanded.length || expandedReference) && runtimeWatchEntry(req.name, symbol, parsed?.segments || []);
         if (runtime) {
-            compositePlan.push({ ...runtime, requestedName: req.name });
+            recordPlanKey(`composite:${req.name}`, req.name);
+            compositePlan.push({ ...runtime, requestedName: req.name, requestIndex: index });
             return;
         }
         if (expandedReference || (!expanded.length && requiresRuntimePath(symbol, parsed?.segments || [])))
@@ -80,13 +117,56 @@ function readPlan(params, readElf, layoutErrors = null) {
                 ? elfSymbols.expandCompositeLeaves(symbol, symbol.compositeLayout, parsed)
                 : null;
             if (leaves && (!leaves.length || leaves.some((leaf) => leaf.isReference))) {
+                const unobservable = findUnobservableMember(symbol, symbol.compositeLayout, parsed);
+                if (unobservable) {
+                    const fallbackRuntime = runtimeWatchEntry(
+                        req.name,
+                        symbol,
+                        parsed?.segments || [],
+                        false,
+                        undefined,
+                        true
+                    );
+                    if (fallbackRuntime) {
+                        recordPlanKey(`composite:${req.name}`, req.name);
+                        compositePlan.push({ ...fallbackRuntime, requestedName: req.name, requestIndex: index });
+                        return;
+                    }
+                    throw Object.assign(
+                        new Error(`Variable path ${req.name} cannot be expanded statically (${unobservable.reason})`),
+                        {
+                            code: "LAYOUT_EXPANSION_LIMIT",
+                            details: { base: symbol.name, path: req.name, ...unobservable }
+                        }
+                    );
+                }
                 throw Object.assign(new Error(`Invalid composite member path: ${req.name}`), {
                     code: "INVALID_VARIABLE_PATH"
                 });
             }
+            // For large composites (>64 B), reading a single static scalar leaf avoids pulling the entire root over SWD.
+            if (
+                (Number(symbol.size) || 0) > 64 &&
+                leaves &&
+                leaves.length === 1 &&
+                !leaves[0].isReference &&
+                elfSymbols.resolveLayoutPath(symbol, symbol.compositeLayout, parsed)?.node.watchType
+            ) {
+                recordPlanKey(`scalar:${leaves[0].path}`, req.name);
+                expandedScalars.push({
+                    ...leaves[0],
+                    name: leaves[0].path,
+                    outputKey: req.name,
+                    requestedName: req.name,
+                    requestIndex: index
+                });
+                return;
+            }
+            recordPlanKey(`composite:${req.name}`, req.name);
             const totalSize = Number(symbol.size) || 0;
             compositePlan.push({
                 requestedName: req.name,
+                requestIndex: index,
                 name: symbol.name,
                 address: Number(symbol.address) >>> 0,
                 size: totalSize,
@@ -126,7 +206,11 @@ function readPlan(params, readElf, layoutErrors = null) {
                       elfResult.symbols,
                       scalarRequests.map((entry) => entry.req)
                   )
-                  .map((item, position) => ({ ...item, requestedName: scalarRequests[position].requestedName }))
+                  .map((item, position) => ({
+                      ...item,
+                      requestedName: scalarRequests[position].requestedName,
+                      requestIndex: scalarRequests[position].index
+                  }))
             : [];
     } catch {
         // Batch resolution stops at the first error; re-resolve item by item to isolate failures while keeping the
@@ -136,7 +220,7 @@ function readPlan(params, readElf, layoutErrors = null) {
         for (const { req, requestedName, index } of scalarRequests) {
             isolate(index, () => {
                 const [resolvedItem] = elfSymbols.resolveVariableRequests(elfResult.symbols, [req]);
-                const item = { ...resolvedItem, requestedName };
+                const item = { ...resolvedItem, requestedName, requestIndex: index };
                 if (seen.has(item.name))
                     throw Object.assign(new Error(`Variable requested more than once: ${item.name}`), {
                         code: "DUPLICATE_VARIABLE"
@@ -177,11 +261,21 @@ function decodeSample(plan, samples, compositePlan) {
                       value: sample?.bytes ? elfSymbols.decodeValue(sample.bytes, item.type) : null,
                       valueText: sample?.bytes ? elfSymbols.decodeValueText(sample.bytes, item.type) : null
                   };
-        values[item.name] = {
+        if (item.isPointer && decoded.value !== null) {
+            decoded.valueText = "0x" + (Number(decoded.value) >>> 0).toString(16).toUpperCase().padStart(8, "0");
+        }
+        const enumText = item.enumInfo ? elfSymbols.enumValueText(decoded, item.enumInfo) : null;
+        const diagnostic =
+            sample?.diagnostic ||
+            (!sample?.bytes ? { code: "LIVE_MEMORY_UNAVAILABLE", message: "Variable memory could not be read" } : null);
+        values[item.outputKey || item.name] = {
             requestedName: item.requestedName,
             ...decoded,
             type: item.type,
-            address: `0x${item.address.toString(16).toUpperCase()}`
+            address: `0x${item.address.toString(16).toUpperCase()}`,
+            ...(enumText ? { enumText } : {}),
+            ...(item.isPointer ? { isPointer: true, pointerTarget: item.pointerTarget } : {}),
+            ...(diagnostic ? { diagnostic } : {})
         };
     }
     if (compositePlan) {
@@ -207,7 +301,11 @@ function decodeSample(plan, samples, compositePlan) {
                     value: node.value,
                     valueText: node.valueText ?? null,
                     type: node.type,
-                    address: comp.runtimeLayout ? addrHex(node.address - baseAddr) : addrHex(node.offset)
+                    address: comp.runtimeLayout ? addrHex(node.address - baseAddr) : addrHex(node.offset),
+                    ...(node.stringPreview ? { stringPreview: true } : {}),
+                    ...(node.enumText ? { enumText: node.enumText } : {}),
+                    ...(node.isPointer ? { isPointer: true, pointerTarget: node.pointerTarget } : {}),
+                    ...(node.typeName ? { typeName: node.typeName } : {})
                 };
             } else {
                 values[comp.requestedName] = {

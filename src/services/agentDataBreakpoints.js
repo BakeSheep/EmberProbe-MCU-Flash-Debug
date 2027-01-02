@@ -99,11 +99,12 @@ class AgentDataBreakpoints {
         return { action, access, variable, id, condition };
     }
 
-    _find(entries, request) {
+    _find(entries, request, resolvedName = null) {
         const matches = entries.filter((entry) =>
             request.id
                 ? entry.id === request.id
-                : entry.name === request.variable && (!request.access || entry.accessType === request.access)
+                : (entry.name === request.variable || (resolvedName && entry.name === resolvedName)) &&
+                  (!request.access || entry.accessType === request.access)
         );
         if (!matches.length)
             throw failure("The requested data breakpoint does not exist", "BREAKPOINT_NOT_FOUND", {
@@ -118,8 +119,23 @@ class AgentDataBreakpoints {
 
     async update(params) {
         const request = this._parse(params);
+        if (request.variable && typeof this.host?._elfView?.prepareLayouts === "function") {
+            try {
+                await this.host._elfView.prepareLayouts([request.variable]);
+            } catch {
+                // Layout loading errors surface through validateName below if required.
+            }
+        }
         // Checked before queueing so a bad name never waits behind other requests.
         const name = request.variable && request.action === "add" ? this._validName(request.variable) : undefined;
+        let matchName = null;
+        if (request.variable && request.action !== "add") {
+            try {
+                matchName = this.group.validateName(request.variable);
+            } catch {
+                matchName = null;
+            }
+        }
         const result = await this.group.exclusive(async () => {
             const session = this._session();
             this.bridge.assertPausedAccess();
@@ -162,18 +178,38 @@ class AgentDataBreakpoints {
                             variable: name
                         }
                     );
-                return call({
+                const existingIds = new Set((resolved?.entries || []).map((entry) => entry.id));
+                const accessType = request.access || "write";
+                const added = await call({
                     action: "add",
                     generation: resolved.generation,
                     name,
                     dataId: info.dataId,
-                    accessType: request.access || "write",
+                    accessType,
                     condition: request.condition,
                     description: info.description
                 });
+                const inserted = (added?.entries || []).find(
+                    (entry) => entry.name === name && entry.accessType === accessType
+                );
+                if (inserted && inserted.verified === false) {
+                    if (!existingIds.has(inserted.id)) {
+                        try {
+                            await call({ action: "remove", generation: added.generation, id: inserted.id });
+                        } catch {
+                            /* Best-effort rollback of unverified hardware watchpoint. */
+                        }
+                    }
+                    throw failure(
+                        inserted.message || "Hardware data breakpoint could not be inserted",
+                        "DATA_BREAKPOINT_FAILED",
+                        { variable: name, access: accessType }
+                    );
+                }
+                return added;
             }
             const listed = await call({ action: "list" });
-            const entry = this._find(listed?.entries || [], request);
+            const entry = this._find(listed?.entries || [], request, matchName);
             return call({
                 action: request.action === "remove" ? "remove" : "enable",
                 generation: listed.generation,

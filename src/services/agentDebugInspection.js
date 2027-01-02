@@ -18,8 +18,9 @@ function integer(value, fallback, min, max, name) {
 // Agent handles are separate from DAP integers: an old frame/reference must never
 // accidentally identify a different object after resume, write or core selection.
 class AgentDebugInspection {
-    constructor(bridge) {
+    constructor(bridge, options = {}) {
         this.bridge = bridge;
+        this.elfMemoryProvider = options.elfMemoryProvider || null;
         this.handles = new Map();
         this.session = null;
         this.epoch = -1;
@@ -98,11 +99,17 @@ class AgentDebugInspection {
         const count = integer(params.count, 20, 1, 100, "count");
         const threads = await this.inspect({ action: "threads" });
         this.assertCurrent(context);
-        const threadId = params.threadId ?? (threads.threads.length === 1 ? threads.threads[0].id : undefined);
+        const threadList = threads.threads || [];
+        const currentBridgeThread =
+            Number.isInteger(this.bridge.threadId) && threadList.some((t) => t.id === this.bridge.threadId)
+                ? this.bridge.threadId
+                : undefined;
+        const threadId =
+            params.threadId ?? currentBridgeThread ?? (threadList.length === 1 ? threadList[0].id : undefined);
         if (threadId === undefined) return { ...threads, needsThread: true };
         const stack = await this.inspect({ action: "stack", threadId, count: params.frames ?? 5 }, threads);
         this.assertCurrent(context);
-        const result = { ...stack, threadId, threads: threads.threads };
+        const result = { ...stack, threadId, threads: threadList };
         const frame = stack.stackFrames[0]?.frame;
         if (!frame) return result;
         const { scopes } = await this.inspect({ action: "scopes", frame });
@@ -111,9 +118,20 @@ class AgentDebugInspection {
             (s) => s.reference && !s.expensive && (s.presentationHint === "locals" || s.name === "Locals")
         );
         if (!local) return { ...result, scopes };
-        const { variables } = await this.inspect({ action: "variables", reference: local.reference, count });
+        const localResult = await this.inspect({ action: "variables", reference: local.reference, count });
         this.assertCurrent(context);
-        return { ...result, scopes, locals: variables };
+        return {
+            ...result,
+            scopes,
+            locals: localResult.variables,
+            ...(Number.isInteger(localResult.total)
+                ? {
+                      localsTotal: localResult.total,
+                      localsHasMore: localResult.hasMore,
+                      localsNextStart: localResult.nextStart
+                  }
+                : {})
+        };
     }
 
     async inspect(params = {}, cachedThreads = undefined) {
@@ -136,6 +154,11 @@ class AgentDebugInspection {
                 ...frame,
                 frame: this.handle(id, "frame")
             }));
+            result.start = startFrame;
+            if (Number.isInteger(result.totalFrames)) {
+                result.hasMore = startFrame + result.stackFrames.length < result.totalFrames;
+                result.nextStart = result.hasMore ? startFrame + result.stackFrames.length : null;
+            }
         } else if (action === "scopes") {
             result = await this.request(context, "scopes", { frameId: this.resolve(params.frame, "frame") });
             result.scopes = (result.scopes || []).map(({ variablesReference, ...scope }) => ({
@@ -158,6 +181,13 @@ class AgentDebugInspection {
                 ...variable,
                 reference: this.handle(child, "variable")
             }));
+            result.start = start;
+            if (Number.isInteger(result.total)) {
+                result.hasMore = start + result.variables.length < result.total;
+                result.nextStart = result.hasMore ? start + result.variables.length : null;
+            } else if (typeof result.hasMore === "boolean") {
+                result.nextStart = result.hasMore ? start + result.variables.length : null;
+            }
         }
         return this.identified(result, context);
     }
@@ -233,6 +263,25 @@ class AgentDebugInspection {
         return this.identified({ ...result, reference: this.handle(variablesReference, "variable") }, context);
     }
 
+    _isAllowedRange(address, length) {
+        const end = address + length;
+        if (end <= READABLE_MEMORY_END) return true;
+        // Peripheral (0x40000000-0x5FFFFFFF) and system (0xE0000000-0xFFFFFFFF) addresses may have
+        // read side effects; only external memory regions (0x60000000-0xDFFFFFFF) mapped by ELF sections are allowed.
+        if (address < EXTERNAL_MEMORY_START || end > EXTERNAL_MEMORY_END || !this.elfMemoryProvider) return false;
+        const raw = (this.elfMemoryProvider() || [])
+            .map((r) => ({ start: Number(r.start), end: Number(r.end) }))
+            .filter((r) => Number.isFinite(r.start) && Number.isFinite(r.end) && r.end > r.start)
+            .sort((a, b) => a.start - b.start);
+        const merged = [];
+        for (const r of raw) {
+            const last = merged[merged.length - 1];
+            if (last && r.start <= last.end) last.end = Math.max(last.end, r.end);
+            else merged.push({ ...r });
+        }
+        return merged.some((r) => address >= r.start && end <= r.end);
+    }
+
     async readRanges({ ranges = undefined, address = undefined, length = undefined }) {
         if (
             address !== undefined ||
@@ -248,8 +297,8 @@ class AgentDebugInspection {
                 const start = memoryAddress(item?.address);
                 const size = integer(item?.length, 64, 1, MAX_MEMORY_READ, "length");
                 total += size;
-                if (start + size > READABLE_MEMORY_END)
-                    throw fail("MEMORY_REGION_NOT_ALLOWED", "Range outside code or SRAM");
+                if (!this._isAllowedRange(start, size))
+                    throw fail("MEMORY_REGION_NOT_ALLOWED", "Range outside code, SRAM, or mapped external memory");
                 return { start, end: start + size, index };
             })
             .sort((a, b) => a.start - b.start);
@@ -261,6 +310,7 @@ class AgentDebugInspection {
                 start = sorted[i].start;
             let end = sorted[i++].end;
             while (i < sorted.length && sorted[i].start <= end) end = Math.max(end, sorted[i++].end);
+            const group = sorted.slice(first, i);
             this.assertCurrent(context);
             let value, error;
             try {
@@ -269,7 +319,31 @@ class AgentDebugInspection {
                 error = { code: e.code || "MEMORY_READ_FAILED", message: e.message };
             }
             this.assertCurrent(context);
-            for (const item of sorted.slice(first, i)) {
+            if (error && group.length > 1) {
+                // One unmapped range in a merged span must not fail its valid neighbors.
+                for (const item of group) {
+                    const size = item.end - item.start;
+                    this.assertCurrent(context);
+                    try {
+                        const single = await this.readMemory({ address: item.start, length: size });
+                        results[item.index] = {
+                            address: hex(item.start),
+                            length: size,
+                            hex: single.hex,
+                            unreadableBytes: single.unreadableBytes
+                        };
+                    } catch (e) {
+                        this.assertCurrent(context);
+                        results[item.index] = {
+                            address: hex(item.start),
+                            length: size,
+                            error: { code: e.code || "MEMORY_READ_FAILED", message: e.message }
+                        };
+                    }
+                }
+                continue;
+            }
+            for (const item of group) {
                 const data = value?.hex.slice(2 * (item.start - start), 2 * (item.end - start));
                 const size = item.end - item.start;
                 results[item.index] = {
@@ -279,17 +353,31 @@ class AgentDebugInspection {
                 };
             }
         }
-        return this.identified({ results }, context);
+        const failedIndices = [];
+        for (let i = 0; i < results.length; i++) {
+            if (results[i]?.error) failedIndices.push(i);
+        }
+        const failed = failedIndices.length;
+        const succeeded = results.length - failed;
+        return this.identified(
+            {
+                status: failed ? (succeeded ? "partial" : "error") : "ok",
+                succeeded,
+                failed,
+                ...(failed ? { failedIndices } : {}),
+                results
+            },
+            context
+        );
     }
 
-    // Raw reads stay in the Code and SRAM regions of the Cortex-M map. Peripheral, external-device and system
-    // addresses may have read side effects (clearing a status flag, popping a FIFO); peripherals.read checks
-    // those per register against the SVD instead.
+    // Raw reads stay in the Code and SRAM regions of the Cortex-M map (plus ELF-mapped external memory).
+    // Peripheral and system addresses may have read side effects; peripherals.read checks those per register.
     async readMemory(params = {}) {
         if (params.ranges !== undefined) return this.readRanges(params);
         const address = memoryAddress(params?.address);
         const length = integer(params?.length, 64, 1, MAX_MEMORY_READ, "length");
-        if (address + length > READABLE_MEMORY_END)
+        if (!this._isAllowedRange(address, length))
             throw Object.assign(
                 fail("MEMORY_REGION_NOT_ALLOWED", "Raw memory reads are limited to 0x00000000-0x3FFFFFFF"),
                 { details: { address: hex(address), length, limit: hex(READABLE_MEMORY_END - 1) } }
@@ -315,6 +403,8 @@ const MAX_EXPRESSION = 1024;
 const MAX_MEMORY_READ = 4096;
 // End (exclusive) of the Cortex-M Code (0x00000000-0x1FFFFFFF) and SRAM (0x20000000-0x3FFFFFFF) regions.
 const READABLE_MEMORY_END = 0x40000000;
+const EXTERNAL_MEMORY_START = 0x60000000;
+const EXTERNAL_MEMORY_END = 0xe0000000;
 
 function hex(value) {
     return `0x${value.toString(16).toUpperCase().padStart(8, "0")}`;

@@ -139,10 +139,12 @@ class AgentFlashService {
         const needsLease = facet.agentIdentityRequiresLease !== false;
         let lease = null;
         if (needsLease) {
+            this.coordinator.assertAvailable?.("agentRead", ["rtt"]);
             const rttYielded = this.yieldOwnRtt?.("agentRead");
             if (rttYielded) await rttYielded;
             assertCurrent();
             lease = this.coordinator.acquire("agentRead");
+            if (this.coordinator._idleClosing) await this.coordinator.waitForIdleRelease();
         }
         try {
             assertCurrent();
@@ -198,10 +200,20 @@ class AgentFlashService {
         ) {
             throw Object.assign(
                 new Error(verify ? "Flash verification confirmation is required" : "Flash confirmation is required"),
-                { code: "FLASH_CONFIRMATION_REQUIRED", category: "user_decision", retryable: false }
+                {
+                    code: "FLASH_CONFIRMATION_REQUIRED",
+                    stage: "authorize",
+                    category: "user_decision",
+                    retryable: false
+                }
             );
         }
-        return this.authorization.authorize(plan, params.confirmationId, { remember });
+        try {
+            return this.authorization.authorize(plan, params.confirmationId, { remember });
+        } catch (error) {
+            if (error && typeof error === "object" && !error.stage) error.stage = "authorize";
+            throw error;
+        }
     }
 
     async acquireDownloadLease(assertCurrent, state = null) {
@@ -223,7 +235,9 @@ class AgentFlashService {
             }
         }
         assertCurrent();
-        return this.coordinator.acquire("download");
+        const downloadLease = this.coordinator.acquire("download");
+        if (this.coordinator._idleClosing) await this.coordinator.waitForIdleRelease();
+        return downloadLease;
     }
 
     async _finalizeExecution({
@@ -291,7 +305,13 @@ class AgentFlashService {
             // Plans come from flash.authorize; execution never issues a confirmation itself. Without an ID,
             // a workspace permission or the explicit full-access grant must apply to the current connection.
             const remember = !verify && !!params.remember;
-            if (!params.confirmationId && remember) throw new Error("Flash confirmation is required");
+            if (!params.confirmationId && remember)
+                throw Object.assign(new Error("Flash confirmation is required"), {
+                    code: "FLASH_CONFIRMATION_REQUIRED",
+                    stage: "authorize",
+                    category: "user_decision",
+                    retryable: false
+                });
             temporary = await fs.mkdtemp(path.join(os.tmpdir(), "emberprobe-flash-"));
             const snapshot = path.join(temporary, "firmware.elf");
             const inspected = await inspectElf(params.elf, { snapshot });
@@ -341,7 +361,8 @@ class AgentFlashService {
                     concretePlan = bindFlashPlan(attached.identity, backend.id, inspected, operationName);
                     if (expectedAttachment !== attachmentFingerprint(concretePlan))
                         throw Object.assign(new Error("Flash attachment does not match the authorized plan"), {
-                            code: "FLASH_CONFIRMATION_INVALID"
+                            code: "FLASH_CONFIRMATION_INVALID",
+                            stage: "authorize"
                         });
                     if (
                         !params.confirmationId &&
@@ -353,6 +374,7 @@ class AgentFlashService {
                             new Error("The attached MCU or link speed changed. Request a new Flash confirmation."),
                             {
                                 code: "FLASH_CONFIRMATION_REQUIRED",
+                                stage: "authorize",
                                 category: "user_decision",
                                 retryable: false
                             }
@@ -437,10 +459,8 @@ class AgentFlashService {
             try {
                 if (temporary) await fs.rm(temporary, { recursive: true, force: true });
             } finally {
-                if (lease) {
-                    lease.release();
-                    this.notifyRtt?.();
-                }
+                if (lease) lease.release();
+                if (lease || leaseState.rttYielded) this.notifyRtt?.();
             }
         }
     }

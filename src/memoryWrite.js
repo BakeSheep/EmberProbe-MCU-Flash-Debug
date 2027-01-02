@@ -168,6 +168,11 @@ async function variableWriteTransaction(
         address: item.address,
         size: item.bytes.length
     }));
+    const progress = items.map((item) => ({
+        name: item.name,
+        remaining: item.bytes.length,
+        state: "notWritten"
+    }));
     let writtenItems = 0;
     let resultUnknown = false;
     try {
@@ -200,11 +205,13 @@ async function variableWriteTransaction(
         const before = (await session._readItems(readItems, session.clock.now(), guard)).samples;
         const beforeByName = new Map(before.map((sample) => [sample.name, sample.bytes]));
         const individualReadbacks = [];
-        for (const item of items) {
+        for (let index = 0; index < items.length; index++) {
+            const item = items[index];
             await verify();
             current();
             assertSidebarWriteCurrent(sidebarGuard);
             resultUnknown = true;
+            progress[index].state = "unknown";
             if (session.writer.writeItem)
                 individualReadbacks.push({
                     name: item.name,
@@ -217,6 +224,8 @@ async function variableWriteTransaction(
                     preconditions.length || item.runtimeWrite ? verify : null
                 );
             resultUnknown = false;
+            progress[index].remaining = 0;
+            progress[index].state = "written";
             writtenItems++;
         }
         current();
@@ -227,16 +236,17 @@ async function variableWriteTransaction(
         current();
         return { before, after, halted: !nonHalting };
     } catch (error) {
-        if (guardedWrite) {
+        if (error && typeof error === "object") {
             if (error.details?.resultUnknown === false) resultUnknown = false;
-            error.retryable = false;
+            if (guardedWrite || writtenItems > 0 || resultUnknown) error.retryable = false;
             error.details = {
                 ...error.details,
                 written: writtenItems > 0 ? true : resultUnknown ? null : false,
                 writtenItems,
                 totalItems: items.length,
                 resultUnknown,
-                verified: false
+                verified: false,
+                ...(error.details?.results ? {} : { results: progress })
             };
         }
         // Callers must know whether a cancelled transaction already changed target memory.
@@ -285,7 +295,11 @@ async function peripheralTransaction(session, request, timeoutMs = 5000) {
     // The budget is checked between OpenOCD commands; each command is bounded by the Tcl RPC timeout.
     const budgetMs = Math.min(Math.max(Number(timeoutMs) || 5000, 1), 5000);
     const deadline = session.clock.now() + budgetMs;
-    const guard = { targetEpoch: session.targetEpoch, requireSampling: false };
+    const guard = {
+        targetEpoch: request?.expectedTargetEpoch ?? session.targetEpoch,
+        requireSampling: false
+    };
+    session._assertReadGuard(guard);
     await session._acquireExclusive(deadline);
     let attempted = null;
     let acknowledged = false;

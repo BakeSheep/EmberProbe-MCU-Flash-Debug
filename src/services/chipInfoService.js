@@ -93,7 +93,10 @@ class ChipInfoService {
                     });
             };
             assertCurrent();
-            if (!session) lease = this.coordinator.acquire("chipInfo");
+            if (!session) {
+                lease = this.coordinator.acquire("chipInfo");
+                if (this.coordinator._idleClosing) await this.coordinator.waitForIdleRelease();
+            }
             this.post({ state: "reading", key: "chip.reading" });
             const cwd = this.commandContext().cwd;
             const observed = await (session
@@ -210,8 +213,10 @@ class ChipInfoService {
         let diagnostics = null;
         try {
             if (chipResolved && chipResolved.facet?.usesOpenOcdFlow !== true) {
+                this.coordinator.assertAvailable?.("chipInfo", ["rtt"]);
                 await this.yieldRtt?.("chipInfo");
                 lease = this.coordinator.acquire("chipInfo");
+                if (this.coordinator._idleClosing) await this.coordinator.waitForIdleRelease();
                 this.post({ state: "reading", key: "chip.reading" });
                 const options = await this.customOptions(chipResolved.backend, !forAgent);
                 router.assertOperationCurrent(chipResolved, "chipInfo");
@@ -236,8 +241,10 @@ class ChipInfoService {
             if (!target) reject("chip.needConfig", "CONFIG_INCOMPLETE");
             const probe = this.context.workspaceState.get(this.cacheKeys.debugger) || (await this.resolveProbe?.());
             if (!probe) reject("chip.needConfig", "CONFIG_INCOMPLETE");
+            this.coordinator.assertAvailable?.("chipInfo", ["rtt"]);
             await this.yieldRtt?.("chipInfo");
             lease = this.coordinator.acquire("chipInfo");
+            if (this.coordinator._idleClosing) await this.coordinator.waitForIdleRelease();
             router?.assertOperationCurrent(chipResolved, "chipInfo");
             const cfg = frontendConfiguration(this.vscode);
             const configured = cfg.get("openocdPath", "openocd");
@@ -386,8 +393,10 @@ class ChipInfoService {
         let lease;
         let transitioned = false;
         try {
+            this.coordinator.assertAvailable?.("chipInfo", ["rtt"]);
             await this.yieldRtt?.("chipInfo");
             lease = this.coordinator.acquire("chipInfo");
+            if (this.coordinator._idleClosing) await this.coordinator.waitForIdleRelease();
             this.post({ state: "reading", key: "chip.controlling" });
             const cfg = frontendConfiguration(this.vscode);
             const options = custom

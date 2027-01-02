@@ -70,12 +70,27 @@ class RttLineFormatter {
         this.timestamps = timestamps === true;
         this.clock = clock;
         this.formatTime = formatTime;
+        this.encoding = encoding;
         this.decoder = newDecoder(encoding);
+        this.decoders = new Map([[0, this.decoder]]);
         this.virtualTerminals = virtualTerminals === true;
         this.terminal = 0;
         this.heldMarker = false; // 0xFF ended the last chunk, its id comes next.
         this.atLineStart = true;
         this.pendingCr = false;
+    }
+
+    isAtLineStart() {
+        return this.atLineStart && !this.pendingCr;
+    }
+
+    _decoderFor(terminal) {
+        let dec = this.decoders.get(terminal);
+        if (!dec) {
+            dec = newDecoder(this.encoding);
+            this.decoders.set(terminal, dec);
+        }
+        return dec;
     }
 
     setTimestamps(enabled) {
@@ -102,17 +117,22 @@ class RttLineFormatter {
         for (let index = data.indexOf(VIRTUAL_TERMINAL_MARKER); index >= 0;) {
             if (index + 1 === data.length) {
                 this.heldMarker = true;
-                return out + this._format(this.decoder.decode(data.subarray(start, index), { stream: true }));
+                return (
+                    out +
+                    this._format(this._decoderFor(this.terminal).decode(data.subarray(start, index), { stream: true }))
+                );
             }
             const id = VIRTUAL_TERMINAL_IDS.indexOf(data[index + 1]);
             if (id >= 0) {
-                out += this._format(this.decoder.decode(data.subarray(start, index), { stream: true }));
+                out += this._format(
+                    this._decoderFor(this.terminal).decode(data.subarray(start, index), { stream: true })
+                );
                 out += this._switchTerminal(id);
                 start = index + 2;
             }
             index = data.indexOf(VIRTUAL_TERMINAL_MARKER, id >= 0 ? index + 2 : index + 1);
         }
-        return out + this._format(this.decoder.decode(data.subarray(start), { stream: true }));
+        return out + this._format(this._decoderFor(this.terminal).decode(data.subarray(start), { stream: true }));
     }
 
     // Output of two terminals never shares a line, so each line carries one prefix.
@@ -162,7 +182,15 @@ class RttLineFormatter {
     flush() {
         const held = this.heldMarker ? Buffer.of(VIRTUAL_TERMINAL_MARKER) : Buffer.alloc(0);
         this.heldMarker = false;
-        let out = this._format(this.decoder.decode(held));
+        let out = this._format(this._decoderFor(this.terminal).decode(held));
+        for (const [id, dec] of this.decoders) {
+            if (id === this.terminal) continue;
+            const rem = dec.decode();
+            if (rem) {
+                out += this._switchTerminal(id);
+                out += this._format(rem);
+            }
+        }
         if (this.pendingCr) {
             this.pendingCr = false;
             out += "\r";
@@ -176,16 +204,25 @@ class RttLineFormatter {
 class RttRawFormatter {
     constructor({ encoding = "utf-8" } = {}) {
         this.decoder = newDecoder(encoding);
+        this.atLineStart = true;
+    }
+
+    isAtLineStart() {
+        return this.atLineStart;
     }
 
     setTimestamps() {}
 
     push(chunk) {
-        return Buffer.isBuffer(chunk) ? this.decoder.decode(chunk, { stream: true }) : String(chunk ?? "");
+        const out = Buffer.isBuffer(chunk) ? this.decoder.decode(chunk, { stream: true }) : String(chunk ?? "");
+        if (out) this.atLineStart = out.endsWith("\n") || out.endsWith("\r");
+        return out;
     }
 
     flush() {
-        return this.decoder.decode();
+        const out = this.decoder.decode();
+        if (out) this.atLineStart = out.endsWith("\n") || out.endsWith("\r");
+        return out;
     }
 }
 
@@ -196,6 +233,10 @@ class RttHexFormatter {
         this.clock = clock;
         this.formatTime = formatTime;
         this.offset = 0;
+    }
+
+    isAtLineStart() {
+        return true;
     }
 
     setTimestamps(enabled) {
@@ -256,6 +297,10 @@ class RttDefmtFormatter {
 
     get timestamps() {
         return this._lines.timestamps;
+    }
+
+    isAtLineStart() {
+        return !this._partial && this._lines.isAtLineStart();
     }
 
     setTimestamps(enabled) {

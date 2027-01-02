@@ -63,7 +63,13 @@ class DebugDataBreakpointGroups {
             const duplicate = [...this.entries.values()].find(
                 (entry) => entry.dataId === spec.dataId && entry.accessType === spec.access
             );
-            if (duplicate) return this.snapshot();
+            if (duplicate) {
+                if (duplicate.enabled && duplicate.condition === spec.condition) return this.snapshot();
+                duplicate.enabled = true;
+                duplicate.condition = spec.condition;
+                duplicate.identity = spec.identity;
+                return this.commit(previous);
+            }
             if (this.entries.size >= 1024) throw this.sidebar.invalid();
             const id = String(this.nextId++);
             this.entries.set(id, {
@@ -158,6 +164,10 @@ class DebugDataBreakpointGroups {
         this.native.reconcile(listed);
         this.sidebar.reconcile(listed);
         this.publish();
+    }
+    clearExecutionErrors() {
+        this.native.clearExecutionErrors();
+        this.sidebar.clearExecutionErrors();
     }
     executionFailed(error) {
         this.native.executionFailed(error);

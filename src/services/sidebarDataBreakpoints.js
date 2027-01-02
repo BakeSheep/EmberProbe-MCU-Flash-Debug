@@ -2,7 +2,7 @@
 
 const { CACHE_KEYS } = require("../cacheKeys");
 const { normalizeWatchList } = require("../validation");
-const { parseMemberPath, resolveLayoutPath } = require("../elfSymbols");
+const { parseMemberPath, resolveLayoutPath, createSymbolResolver } = require("../elfSymbols");
 
 class SidebarDataBreakpoints {
     constructor({ host, bridge, vscode }) {
@@ -48,8 +48,26 @@ class SidebarDataBreakpoints {
     }
     validateName(name) {
         const { symbols } = this.host.readElfSymbols();
-        const [entry] = normalizeWatchList([{ name }], symbols);
         const unsupported = () => new Error(this.host._t("sb.dataUnsupported"));
+        let lookupName = name;
+        let gdbName = null;
+        const parsed = parseMemberPath(name);
+        const base = parsed ? parsed.base : name;
+        const suffix = parsed ? name.slice(base.length) : "";
+        let resolvedSymbol = null;
+        try {
+            resolvedSymbol = createSymbolResolver(symbols)(base, name);
+            if (resolvedSymbol && resolvedSymbol.name !== base) {
+                lookupName = resolvedSymbol.name + suffix;
+                // Keep readable C++ qualified name for GDB when linkage name is mangled (_Z...).
+                if (resolvedSymbol.displayName && resolvedSymbol.displayName !== resolvedSymbol.name) {
+                    gdbName = resolvedSymbol.displayName + suffix;
+                }
+            }
+        } catch {
+            // Fall through to normalizeWatchList so ambiguous/missing names keep consistent error handling.
+        }
+        const [entry] = normalizeWatchList([{ name: lookupName }], symbols);
         if (!entry || entry.isComposite || entry.bitSize !== undefined) throw unsupported();
         // GDB can address a declared reference directly. Synthetic .value paths and STL summaries
         // require a real C++ path before they can be used as data breakpoints.
@@ -60,6 +78,16 @@ class SidebarDataBreakpoints {
                 ? symbol?.isReference
                 : resolveLayoutPath(symbol, symbol?.compositeLayout, path)?.node?.isReference;
             if (!entry.isReference || !declaredReference) throw unsupported();
+        }
+        if (gdbName) return gdbName;
+        if (
+            resolvedSymbol &&
+            resolvedSymbol.displayName &&
+            resolvedSymbol.displayName !== resolvedSymbol.name &&
+            /^_Z/.test(resolvedSymbol.name) &&
+            entry.name.startsWith(resolvedSymbol.name)
+        ) {
+            return resolvedSymbol.displayName + entry.name.slice(resolvedSymbol.name.length);
         }
         return entry.name;
     }

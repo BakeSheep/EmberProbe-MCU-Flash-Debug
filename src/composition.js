@@ -196,8 +196,12 @@ function createProbeServices(host, context, vscode) {
         nativeBackend: () => host._backendRouter?.activeBackend?.()?.facets?.chipInfo?.usesNativeReadFlow === true,
         nativeSettings: () => JSON.stringify(host._samplingConfiguration.chipChoiceSettings()),
         nativeSessionCurrent: (session) => host._nativeSamplingService.isCurrent(session.options),
-        nativeSession: () =>
-            [host.debugLaunch.managedServer, host._sampling.session, host._rtt?.currentNativeSession()].find(
+        nativeSession: () => {
+            const samplingSession =
+                host._sampling.closing || host._sampling.exitUnconfirmed || host._sampling.starting
+                    ? null
+                    : host._sampling.session;
+            return [host.debugLaunch.managedServer, samplingSession, host._rtt?.currentNativeSession()].find(
                 (session) => {
                     const id = session?.options?.backendId || session?.backendId || session?.options?.samplingBackend;
                     return (
@@ -205,7 +209,8 @@ function createProbeServices(host, context, vscode) {
                         !session.stopped
                     );
                 }
-            ),
+            );
+        },
         nativeRead: (cwd) => host._nativeSamplingService.readChip(cwd),
         coordinator: probeCoordinator,
         t: (key, params) => host._t(key, params),
@@ -218,7 +223,14 @@ function createProbeServices(host, context, vscode) {
         commandContext: () => host._commandContext(),
         onPost: (message) => host._webviewView?.webview.postMessage(message),
         onDiagnostics: (diag, info) => host._writeChipDiagnostics(diag, info),
-        isDebugActive: () => !!host.debugLaunch.liveSession(),
+        isDebugActive: () =>
+            Boolean(
+                host._debugBridge?.hasAnySession ||
+                host.debugLaunch.starting ||
+                host.debugLaunch.liveSession() ||
+                host.debugLaunch.managedServer ||
+                probeCoordinator.isActive("debugServer")
+            ),
         yieldRtt: (operation) => host._rtt?.yieldOwnSession(operation),
         getBackendRouter: () => host._backendRouter
     });
@@ -361,9 +373,30 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
         fullAccess,
         getBackendRouter: () => host._backendRouter,
         getBackendRegistry: () => host._backendRegistry,
+        getMaxFrequencyHz: () => host._sampling?._samplingLimits?.().maxFrequencyHz,
         beforeChange: (values) => host._assertConnectionEditable(values),
         onChanged: async (changes) => {
-            host.connectionConfigurationChanged();
+            const connectionKeys = new Set([
+                "debugger",
+                "mcu",
+                "openocdPath",
+                "transport",
+                "probeSerial",
+                "adapterSpeedKhz",
+                "cmsisDapQuirk",
+                "dapPowerDownOnExit",
+                "openocdFlashPreset",
+                "xrdap.spec",
+                ...(host._backendRegistry?.allSettingKeys?.() || [])
+            ]);
+            connectionKeys.delete("samplingAdapterSpeedKhz");
+            const changedKeys = changes ? Object.keys(changes) : [];
+            const samplingSpeedChanged = changedKeys.includes("samplingAdapterSpeedKhz");
+            const connectionChanged =
+                !changes || changes.reset === true || changedKeys.some((key) => connectionKeys.has(key));
+            if (connectionChanged || samplingSpeedChanged) {
+                host.connectionConfigurationChanged(samplingSpeedChanged, !connectionChanged);
+            }
             try {
                 await host._elfView.refreshBindings();
             } catch (error) {

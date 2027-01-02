@@ -106,9 +106,9 @@ function writeFixture() {
                 outputDirectory: null,
                 files: [],
                 failedChannels: []
-            },
-            error: null
+            }
         });
+        assert.strictEqual("error" in routes["rtt.status"]({}), false);
         controller._servers = [{ channel: 0, port: 12345 }];
         controller.error = Object.assign(new Error("failure"), { code: "RTT_START_TIMEOUT", details: { port: 12345 } });
         const status = routes["rtt.status"]({});
@@ -793,6 +793,76 @@ function writeFixture() {
         });
         assert.throws(() => routes["rtt.read"]({ channel: 0, from: "middle" }), { code: "INVALID_PARAMS" });
     });
+
+    await scenario(
+        "rtt_read validates cursor/generation pairing, VT 0xFF boundary, non-UTF-8 tails, small maxBytes, fast-fail wait, and write pre-validation",
+        async () => {
+            const clock = new FakeClock();
+            const controller = new RttController({}, { clock });
+            controller.state = "running";
+            controller.channels = {
+                up: [
+                    { index: 0, downChannel: 0, encoding: "utf-8" },
+                    { index: 1, downChannel: 1, encoding: "gbk" }
+                ],
+                down: [{ index: 0, size: 16 }]
+            };
+            const buf0 = new RttBuffer({ generation: 21 });
+            buf0.append(Buffer.from([0x61, 0xff])); // 'a' + SEGGER VT marker 0xFF
+            controller._buffers.set(0, buf0);
+            const buf1 = new RttBuffer({ generation: 21 });
+            // Invalid byte 0xff followed by complete GBK char (0xd6, 0xd0 = '中') and split trailing lead byte 0xd6.
+            buf1.append(Buffer.from([0xff, 0xd6, 0xd0, 0xd6]));
+            controller._buffers.set(1, buf1);
+            const routes = createAgentRoutes({ _rtt: controller });
+
+            // Unpaired cursor / generation and from='start' + cursor are rejected.
+            throwsCode(() => routes["rtt.read"]({ channel: 0, cursor: 0 }), "INVALID_PARAMS");
+            throwsCode(() => routes["rtt.read"]({ channel: 0, generation: 21 }), "INVALID_PARAMS");
+            throwsCode(() => routes["rtt.read"]({ channel: 0, from: "start", cursor: 0 }), "INVALID_PARAMS");
+            throwsCode(() => routes["rtt.read"]({ channel: 0, from: "start", generation: 21 }), "INVALID_PARAMS");
+
+            // 0xFF is NOT a UTF-8 lead byte so it must not be held back indefinitely.
+            const vtRead = routes["rtt.read"]({ channel: 0, maxBytes: 16 });
+            assert.strictEqual(vtRead.nextCursor, 2);
+
+            // Non-UTF-8 encoding holds back trailing split multibyte byte even after an earlier invalid byte.
+            const gbkRead = routes["rtt.read"]({ channel: 1, maxBytes: 16 });
+            assert.strictEqual(gbkRead.nextCursor, 3, "trailing split GBK lead byte must be held for next read");
+            assert.ok(gbkRead.text.includes("中"));
+
+            // Small maxBytes (< 4) caps ASCII output strictly and reports more: true.
+            buf0.append(Buffer.from("abcdef", "utf8"));
+            const tiny = routes["rtt.read"]({ channel: 0, generation: 21, cursor: 2, maxBytes: 2 });
+            assert.strictEqual(tiny.text, "ab");
+            assert.strictEqual(tiny.more, true);
+            assert.strictEqual(tiny.nextCursor, 4);
+
+            // Batch wait fails fast (0 ms) when every requested channel already errored.
+            const startNow = clock.now();
+            const failedBatch = await routes["rtt.read"]({
+                channels: [{ channel: 99 }],
+                waitMs: 5000
+            });
+            assert.strictEqual(clock.now(), startNow, "all-error batch must not wait for waitMs");
+            assert.strictEqual(failedBatch.channels[0].error.code, "RTT_UNKNOWN_CHANNEL");
+
+            // rtt_write rejects malformed base64, missing down buffer, and oversize payload BEFORE issuing confirmationId.
+            const wf = writeFixture();
+            wf.host._rtt.status = () => ({
+                state: "running",
+                block: { address: 0x20000000 },
+                channels: { up: [{ index: 0 }, { index: 1 }], down: [{ index: 0, size: 16 }] },
+                buffers: []
+            });
+            await rejectsCode(wf.routes["rtt.write"]({ channel: 0, dataBase64: "abc" }), "INVALID_PARAMS");
+            await rejectsCode(wf.routes["rtt.write"]({ channel: 1, text: "hi" }), "RTT_INPUT_UNAVAILABLE");
+            await rejectsCode(
+                wf.routes["rtt.write"]({ channel: 0, text: "0123456789abcdef" }), // 16 bytes + "\n" > 15 usable bytes
+                "RTT_WRITE_TOO_LARGE"
+            );
+        }
+    );
 
     console.log("RTT Agent tests passed");
 })().catch((error) => {

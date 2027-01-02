@@ -314,12 +314,25 @@ async function updateWorkspaceConfig(host, routes, params, context) {
         if (!params.settings || typeof params.settings !== "object" || Array.isArray(params.settings)) {
             throw Object.assign(new Error("settings must be a plain object"), { code: "INVALID_PARAMS" });
         }
-        for (const [key, value] of Object.entries(params.settings)) {
+        const entries = Object.entries(params.settings);
+        if (!entries.length) {
+            throw Object.assign(new Error("settings must contain at least one key"), { code: "INVALID_PARAMS" });
+        }
+        for (const [rawKey, value] of entries) {
+            const key = rawKey.startsWith("emberprobe.") ? rawKey.slice("emberprobe.".length) : rawKey;
+            if (!key) {
+                throw Object.assign(new Error(`Unsupported configuration key: ${rawKey}`), {
+                    code: "UNSUPPORTED_CONFIG"
+                });
+            }
             if (Object.hasOwn(configValues, key)) {
                 throw Object.assign(new Error(`Duplicate configuration key: ${key}`), { code: "INVALID_PARAMS" });
             }
             configValues[key] = value;
         }
+    }
+    if (Object.hasOwn(configValues, "svd") && params.svdHash !== undefined) {
+        throw Object.assign(new Error("Pass either svd or svdHash, not both"), { code: "INVALID_PARAMS" });
     }
 
     let resetScopes = null;
@@ -365,34 +378,46 @@ async function updateWorkspaceConfig(host, routes, params, context) {
     }
     const updated = [];
     const details = {};
+    const step = async (fn) => {
+        try {
+            return await fn();
+        } catch (error) {
+            if (updated.length && error && typeof error === "object") {
+                error.details = { ...(error.details || {}), partiallyUpdated: [...updated] };
+            }
+            throw error;
+        }
+    };
 
     if (Object.keys(configValues).length) {
-        details.config = await routes["config.set"]({ values: configValues }, context);
+        details.config = await step(() => routes["config.set"]({ values: configValues }, context));
         updated.push(...Object.keys(configValues));
     }
     if (params.svdHash !== undefined) {
-        details.svd = await routes["svd.bind"]({ hash: params.svdHash });
+        details.svd = await step(() => routes["svd.bind"]({ hash: params.svdHash }));
         updated.push("svdHash");
     }
     if (params.memorySource !== undefined) {
-        details.memorySource = await routes["memory.source.set"]({ file: params.memorySource });
+        details.memorySource = await step(() => routes["memory.source.set"]({ file: params.memorySource }));
         updated.push("memorySource");
     }
     if (probeId !== undefined) {
-        if (probeId === "") {
-            await host._connectedProbes.select("");
-            details.probe = { deviceId: "", state: "cleared" };
-        } else details.probe = await routes["probe.select"]({ deviceId: probeId });
+        await step(async () => {
+            if (probeId === "") {
+                await host._connectedProbes.select("");
+                details.probe = { deviceId: "", state: "cleared" };
+            } else details.probe = await routes["probe.select"]({ deviceId: probeId });
+        });
         updated.push("probeSerial");
     }
     if (params.debugSession !== undefined) {
-        details.debugSession = await routes["debug.select"](params.debugSession);
+        details.debugSession = await step(() => routes["debug.select"](params.debugSession));
         updated.push("debugSession");
     }
     if (resetScopes) {
         const resetResults = {};
         for (const scope of resetScopes) {
-            resetResults[scope] = await routes[PERMISSION_ROUTE[scope]]({ action: "reset" });
+            resetResults[scope] = await step(() => routes[PERMISSION_ROUTE[scope]]({ action: "reset" }));
         }
         details.resetPermissions = resetResults;
         updated.push("resetPermissions");
@@ -445,17 +470,19 @@ async function operationStatus(host, params) {
         ...(diagnosticsPath ? { diagnosticsPath } : {}),
         ...(logPath ? { logPath } : {}),
         ...(result ? { result } : {}),
-        error: error
+        ...(error
             ? {
-                  code: error.code,
-                  message: error.message,
-                  failureLine: details?.failureLine,
-                  ...(details?.logPath ? { logPath: details.logPath } : {}),
-                  ...(details?.diagnosticsPath ? { diagnosticsPath: details.diagnosticsPath } : {}),
-                  ...(details?.notReadyIps?.length ? { notReadyIps: details.notReadyIps } : {}),
-                  ...(details?.warningSummary ? { warningSummary: details.warningSummary } : {})
+                  error: {
+                      code: error.code,
+                      message: error.message,
+                      failureLine: details?.failureLine,
+                      ...(details?.logPath ? { logPath: details.logPath } : {}),
+                      ...(details?.diagnosticsPath ? { diagnosticsPath: details.diagnosticsPath } : {}),
+                      ...(details?.notReadyIps?.length ? { notReadyIps: details.notReadyIps } : {}),
+                      ...(details?.warningSummary ? { warningSummary: details.warningSummary } : {})
+                  }
               }
-            : undefined
+            : {})
     };
 }
 
@@ -467,7 +494,7 @@ function taskSnapshot(host, params) {
     const task = params?.task ?? "";
     if (typeof task !== "string" || task.length > 128)
         throw Object.assign(new Error("Invalid task filter"), { code: "DEBUG_INSPECTION_INVALID" });
-    const snapshot = host._rtosViewService.refresh(params?.includeStackUsage !== false);
+    const snapshot = host._rtosViewService.refresh(params?.includeStackUsage !== false, task || undefined);
     if (!task) return snapshot;
     return Promise.resolve(snapshot).then((value) => ({
         ...value,
@@ -511,7 +538,23 @@ function createAgentRoutes(host, probes = listProbes) {
     let inspection;
     const rtt = new RttAgentService(host);
     // One instance keeps the handle table shared by inspect, evaluate and memory reads.
-    const debugInspection = () => (inspection ||= new AgentDebugInspection(host._debugBridge));
+    const debugInspection = () =>
+        (inspection ||= new AgentDebugInspection(host._debugBridge, {
+            elfMemoryProvider: () => {
+                try {
+                    const memory = host.readElfSymbols?.()?.memory;
+                    const sections = [...(memory?.flash?.sections || []), ...(memory?.ram?.sections || [])];
+                    return sections
+                        .map((s) => ({
+                            start: Number(s.address) >>> 0,
+                            end: (Number(s.address) >>> 0) + (Number(s.size) || 0)
+                        }))
+                        .filter((r) => r.end > r.start);
+                } catch {
+                    return [];
+                }
+            }
+        }));
     let watchpoints;
     const dataBreakpoints = () =>
         (watchpoints ||= new AgentDataBreakpoints({

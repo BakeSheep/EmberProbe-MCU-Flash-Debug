@@ -540,6 +540,51 @@ class FakeDebugBridge {
         }
     });
 
+    await scenario(
+        "SVD alpha dimIndex, modify semantics, read-only siblings, wide register range, alias overlap, and narrow paused reads",
+        async () => {
+            const { parseSvd } = require("../src/services/svdPeripheralService");
+            const xml = device(
+                peripheral(
+                    "GPIO",
+                    `<register><name>PORT_%s</name><dim>3</dim><dimIncrement>4</dimIncrement><dimIndex>A-C</dimIndex>` +
+                        `<addressOffset>0</addressOffset><access>read-write</access><modifiedWriteValues>modify</modifiedWriteValues>` +
+                        `<writeConstraint><range><minimum>0x100</minimum><maximum>0xFFFF</maximum></range></writeConstraint>` +
+                        `<fields>` +
+                        `<field><name>EN</name><bitOffset>0</bitOffset><bitWidth>1</bitWidth><access>read-write</access></field>` +
+                        `<field><name>EN_ALIAS</name><bitOffset>0</bitOffset><bitWidth>1</bitWidth><access>read-write</access></field>` +
+                        `<field><name>STAT</name><bitOffset>1</bitOffset><bitWidth>1</bitWidth><access>read-only</access></field>` +
+                        `</fields></register>` +
+                        `<register><name>BYTE0</name><addressOffset>0x20</addressOffset><size>8</size><access>read-write</access></register>` +
+                        `<register><name>BYTE1</name><addressOffset>0x21</addressOffset><size>8</size><access>read-write</access></register>`
+                )
+            );
+            const parsed = parseSvd(xml);
+            assert(parsed.registersByPath.has("gpio.port_a"));
+            assert(parsed.registersByPath.has("gpio.port_c"));
+            const f = makePeripheral(xml);
+            try {
+                f.memory.set(0x40000000, Buffer.from([0x00, 0x02, 0x00, 0x00])); // 0x0200 in [0x100..0xFFFF]
+                await f.service.writeFromUi({ writes: [{ target: "GPIO.PORT_A.EN", value: "1" }] });
+                assert.strictEqual(Buffer.from(f.memory.get(0x40000000)).readUInt32LE(0), 0x0201);
+                await rejectsCode(
+                    f.service.writeFromUi({
+                        writes: [
+                            { target: "GPIO.PORT_A.EN", value: "1" },
+                            { target: "GPIO.PORT_A.EN_ALIAS", value: "0" }
+                        ]
+                    }),
+                    "DUPLICATE_PERIPHERAL_WRITE"
+                );
+                const readsBefore = f.counts().reads;
+                await f.service.read({ targets: ["GPIO.BYTE0", "GPIO.BYTE1"] });
+                assert.strictEqual(f.counts().reads - readsBefore, 2, "8-bit registers are not merged over paused DAP");
+            } finally {
+                f.service.dispose();
+            }
+        }
+    );
+
     console.log("SVD peripheral tests passed");
 })().catch((error) => {
     console.error(error);

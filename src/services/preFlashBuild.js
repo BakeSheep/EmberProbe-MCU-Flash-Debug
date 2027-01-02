@@ -377,80 +377,91 @@ async function runPreFlashBuild({ host, vscode, elfPath, context, projectRoot, p
             return await runCmakePreset(cli, preset, assertCurrent);
         }
         const cmakeTools = vscode?.extensions?.getExtension?.(CMAKE_TOOLS_EXTENSION_ID);
+        let fallbackToCli = false;
         if (vscode?.workspace?.buildBeforeFlash || (cmakeTools && vscode?.commands?.executeCommand)) {
             if (cmakeTools && !cmakeTools.isActive && typeof cmakeTools.activate === "function") {
                 await cmakeTools.activate();
             }
             assertCurrent?.();
-            const raw = vscode.workspace.buildBeforeFlash
-                ? await vscode.workspace.buildBeforeFlash(elfPath)
-                : await vscode.commands.executeCommand("cmake.build");
-            const isObj = raw && typeof raw === "object";
-            const exitCode = isObj ? raw.exitCode : raw;
-            const stage = isObj && typeof raw.stage === "string" ? raw.stage : "build";
-            const buildDir = isObj && typeof raw.buildDir === "string" ? raw.buildDir : undefined;
-            const diagnosticTail =
-                isObj && typeof raw.diagnosticTail === "string"
-                    ? sanitizeBuildTail(raw.diagnosticTail, workspaceRoot)
-                    : undefined;
-            if (exitCode === 0) {
-                return {
-                    tool: "cmake-tools",
-                    stage,
-                    exitCode: 0,
-                    code: 0,
-                    ...(buildDir ? { buildDir } : {}),
-                    ...(diagnosticTail ? { diagnosticTail } : {})
-                };
+            let raw;
+            try {
+                raw = vscode.workspace.buildBeforeFlash
+                    ? await vscode.workspace.buildBeforeFlash(elfPath, { projectRoot, context })
+                    : await vscode.commands.executeCommand("cmake.build");
+            } catch (error) {
+                if (vscode.workspace.buildBeforeFlash && error?.fallbackToCli === true) {
+                    fallbackToCli = true;
+                } else {
+                    throw error;
+                }
             }
-            if (exitCode == null) {
-                throw createBuildError(
-                    "flash.buildCancelled",
-                    "CMake build did not finish or was cancelled",
-                    undefined,
-                    {
+            if (!fallbackToCli) {
+                const isObj = raw && typeof raw === "object";
+                const exitCode = isObj ? raw.exitCode : raw;
+                const stage = isObj && typeof raw.stage === "string" ? raw.stage : "build";
+                const buildDir = isObj && typeof raw.buildDir === "string" ? raw.buildDir : undefined;
+                const diagnosticTail =
+                    isObj && typeof raw.diagnosticTail === "string"
+                        ? sanitizeBuildTail(raw.diagnosticTail, workspaceRoot)
+                        : undefined;
+                if (exitCode === 0) {
+                    return {
+                        tool: "cmake-tools",
                         stage,
+                        exitCode: 0,
+                        code: 0,
                         ...(buildDir ? { buildDir } : {}),
                         ...(diagnosticTail ? { diagnosticTail } : {})
+                    };
+                }
+                if (exitCode == null) {
+                    throw createBuildError(
+                        "flash.buildCancelled",
+                        "CMake build did not finish or was cancelled",
+                        undefined,
+                        {
+                            stage,
+                            ...(buildDir ? { buildDir } : {}),
+                            ...(diagnosticTail ? { diagnosticTail } : {})
+                        }
+                    );
+                }
+                const usedCmakeToolsCommand = !vscode.workspace.buildBeforeFlash;
+                const availablePresets =
+                    usedCmakeToolsCommand && !diagnosticTail ? readCmakePresets(workspaceRoot, deps) : [];
+                const fallbackDiagnostic =
+                    usedCmakeToolsCommand && !diagnosticTail
+                        ? exitCode === -1
+                            ? availablePresets.length
+                                ? `VS Code CMake Tools returned exit code -1 without build output (usually no active kit or CMake preset). Pass an explicit preset to project_build (available: ${availablePresets.join(", ")}), or select a preset in CMake Tools.`
+                                : "VS Code CMake Tools returned exit code -1 without build output (usually no active kit or CMake preset, or CMake configure has not run). Select a kit/preset in CMake Tools or pass preset to project_build."
+                            : `VS Code CMake Tools build failed with exit code ${exitCode} without returning compiler output.${
+                                  availablePresets.length
+                                      ? ` Re-run project_build with an explicit preset (${availablePresets.join(", ")}) for CLI diagnostics.`
+                                      : " Check the IDE CMake output panel or pass an explicit preset to project_build."
+                              }`
+                        : undefined;
+                const effectiveTail = diagnosticTail || fallbackDiagnostic;
+                throw createBuildError(
+                    "flash.buildFailed",
+                    `CMake build failed (exit code ${exitCode})`,
+                    { code: exitCode },
+                    {
+                        ...(usedCmakeToolsCommand ? { tool: "cmake-tools" } : {}),
+                        stage,
+                        exitCode,
+                        ...(buildDir ? { buildDir } : {}),
+                        ...(availablePresets.length ? { availablePresets } : {}),
+                        ...(effectiveTail ? { diagnosticTail: effectiveTail } : {})
                     }
                 );
             }
-            const usedCmakeToolsCommand = !vscode.workspace.buildBeforeFlash;
-            const availablePresets =
-                usedCmakeToolsCommand && !diagnosticTail ? readCmakePresets(workspaceRoot, deps) : [];
-            const fallbackDiagnostic =
-                usedCmakeToolsCommand && !diagnosticTail
-                    ? exitCode === -1
-                        ? availablePresets.length
-                            ? `VS Code CMake Tools returned exit code -1 without build output (usually no active kit or CMake preset). Pass an explicit preset to project_build (available: ${availablePresets.join(", ")}), or select a preset in CMake Tools.`
-                            : "VS Code CMake Tools returned exit code -1 without build output (usually no active kit or CMake preset, or CMake configure has not run). Select a kit/preset in CMake Tools or pass preset to project_build."
-                        : `VS Code CMake Tools build failed with exit code ${exitCode} without returning compiler output.${
-                              availablePresets.length
-                                  ? ` Re-run project_build with an explicit preset (${availablePresets.join(", ")}) for CLI diagnostics.`
-                                  : " Check the IDE CMake output panel or pass an explicit preset to project_build."
-                          }`
-                    : undefined;
-            const effectiveTail = diagnosticTail || fallbackDiagnostic;
-            throw createBuildError(
-                "flash.buildFailed",
-                `CMake build failed (exit code ${exitCode})`,
-                { code: exitCode },
-                {
-                    ...(usedCmakeToolsCommand ? { tool: "cmake-tools" } : {}),
-                    stage,
-                    exitCode,
-                    ...(buildDir ? { buildDir } : {}),
-                    ...(availablePresets.length ? { availablePresets } : {}),
-                    ...(effectiveTail ? { diagnosticTail: effectiveTail } : {})
-                }
-            );
         }
 
-        const buildDir = (deps.findCmakeBuildDir || findCmakeBuildDir)(
-            elfPath,
-            vscode?.workspace?.workspaceFolders || [],
-            deps
-        );
+        const effectiveFolders = projectRoot
+            ? [{ uri: { fsPath: projectRoot } }, ...(vscode?.workspace?.workspaceFolders || [])]
+            : vscode?.workspace?.workspaceFolders || [];
+        const buildDir = (deps.findCmakeBuildDir || findCmakeBuildDir)(elfPath, effectiveFolders, deps);
         if (!buildDir) {
             throw createBuildError("flash.buildDirNotFound", "No CMakeCache.txt found", undefined, {
                 stage: "configure"

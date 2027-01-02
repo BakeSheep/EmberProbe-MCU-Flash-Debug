@@ -86,7 +86,7 @@ const WORKSPACE_TOOLS = [
         title: "Update workspace config",
         toolset: "core",
         description:
-            "Update bindings, memorySource, svdHash, debugSession, resetPermissions, or extra emberprobe.* settings.",
+            "Update bindings, memorySource, svdHash, debugSession, resetPermissions, or settings (bare or emberprobe.* keys).",
         methods: [
             "workspace.config",
             "config.set",
@@ -128,6 +128,11 @@ const WORKSPACE_TOOLS = [
         request: (args) => {
             if (!Object.keys(args || {}).length) {
                 throw Object.assign(new Error("Provide at least one configuration field to update"), {
+                    code: "INVALID_PARAMS"
+                });
+            }
+            if (args.settings !== undefined && !Object.keys(args.settings || {}).length) {
+                throw Object.assign(new Error("settings must contain at least one key"), {
                     code: "INVALID_PARAMS"
                 });
             }

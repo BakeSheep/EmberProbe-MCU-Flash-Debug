@@ -12,11 +12,11 @@ const WINDOW = Object.freeze({ span: 4096, gap: 1024 });
 // member names the TCB item each list links. Tasks unblocked while the scheduler is suspended are
 // queued on xPendingReadyList by their event item; every other kernel list uses the state item.
 const KERNEL_LISTS = Object.freeze([
-    { name: "pxDelayedTaskList", state: "blocked", pointer: true, member: "xStateListItem" },
-    { name: "pxOverflowDelayedTaskList", state: "blocked", pointer: true, member: "xStateListItem" },
-    { name: "xSuspendedTaskList", state: "suspended", pointer: false, member: "xStateListItem" },
-    { name: "xPendingReadyList", state: "pending-ready", pointer: false, member: "xEventListItem" },
-    { name: "xTasksWaitingTermination", state: "deleted", pointer: false, member: "xStateListItem" }
+    { name: "pxDelayedTaskList", state: "blocked", pointer: true, member: "xStateListItem", optional: false },
+    { name: "pxOverflowDelayedTaskList", state: "blocked", pointer: true, member: "xStateListItem", optional: false },
+    { name: "xSuspendedTaskList", state: "suspended", pointer: false, member: "xStateListItem", optional: false },
+    { name: "xPendingReadyList", state: "pending-ready", pointer: false, member: "xEventListItem", optional: false },
+    { name: "xTasksWaitingTermination", state: "deleted", pointer: false, member: "xStateListItem", optional: true }
 ]);
 // The lists the delayed-list pointers alternate between; resolved only to widen the read window.
 const DELAYED_LISTS = Object.freeze(["xDelayedTaskList1", "xDelayedTaskList2"]);
@@ -38,6 +38,8 @@ class FreeRtosSnapshot {
     }
     async snapshot(options = {}) {
         const includeStackUsage = options.includeStackUsage === undefined ? true : options.includeStackUsage === true;
+        const taskFilter =
+            typeof options.task === "string" && options.task.trim() ? options.task.trim().toLowerCase() : "";
         this.session.paused();
         const generation = this.session.variableStore.snapshot();
         const result = { kernel: { name: "FreeRTOS", supported: false }, tasks: [], partial: false, diagnostics: [] };
@@ -211,8 +213,14 @@ class FreeRtosSnapshot {
                     if (base && end >= base && end % 4 === 0 && base % 4 === 0 && end - base < 16 * 1024 * 1024) {
                         const total = end - base + 4;
                         task.stack.totalBytes = total;
-                        if (includeStackUsage) pendingStackScans.push({ task, base, total });
+                        if (includeStackUsage) pendingStackScans.push({ task, base, total, hasTotal: true });
                     } else this.diagnostic(context, `Stack bounds are unavailable for ${task.name}`);
+                } else if (includeStackUsage) {
+                    const base = number("pxStack");
+                    const top = number("pxTopOfStack");
+                    if (base && top >= base && base % 4 === 0 && top - base < 16 * 1024 * 1024) {
+                        pendingStackScans.push({ task, base, total: Math.max(4, top - base), hasTotal: false });
+                    }
                 }
             };
             const walk = async (address, state, member = "xStateListItem") => {
@@ -232,10 +240,13 @@ class FreeRtosSnapshot {
                 }
                 if (seen.size !== length) throw new Error("FreeRTOS list ended before its declared length");
             };
-            const inspect = async ({ name, state, pointer, member }) => {
+            const inspect = async ({ name, state, pointer, member, optional }) => {
                 try {
                     const { address, error } = statics.lists[name];
-                    if (error) throw new Error(error);
+                    if (error) {
+                        if (optional && /is missing|no symbol|not found|unknown|undefined/i.test(error)) return;
+                        throw new Error(error);
+                    }
                     const head = pointer ? (await this.read(address, 4, context)).readUInt32LE(0) : address;
                     await walk(head, state, member);
                 } catch (error) {
@@ -261,9 +272,19 @@ class FreeRtosSnapshot {
                     this.diagnostic(context, `Current task: ${error.message}`);
                 }
             }
+            if (includeStackUsage && !tcb.fields.pxEndOfStack && result.tasks.length) {
+                result.kernel.stackBoundsAvailable = false;
+            }
             // Phase 2: scan task stacks only after all tasks are enumerated so a slow or
             // timing-out stack scan degrades gracefully without hiding tasks.
-            for (const { task, base, total } of pendingStackScans) {
+            for (const { task, base, total, hasTotal } of pendingStackScans) {
+                if (
+                    taskFilter &&
+                    !String(task.name || "")
+                        .toLowerCase()
+                        .includes(taskFilter)
+                )
+                    continue;
                 try {
                     const scan = Math.min(total, LIMITS.stack);
                     // FreeRTOS Cortex-M stacks grow down; upstream's fill byte is 0xa5.
@@ -273,11 +294,13 @@ class FreeRtosSnapshot {
                     task.stack.fillEstimate = {
                         unusedBytes: unused,
                         scannedBytes: scan,
-                        complete: unused < scan || scan === total
+                        complete: unused < scan || scan === total,
+                        ...(hasTotal ? {} : { bounds: "pxTopOfStack" })
                     };
-                    if (task.stack.fillEstimate.complete)
+                    if (hasTotal && task.stack.fillEstimate.complete)
                         task.stack.fillEstimate.usedPercent = ((total - unused) * 100) / total;
-                    else this.diagnostic(context, `Stack fill scan truncated for ${task.name}`);
+                    else if (!task.stack.fillEstimate.complete)
+                        this.diagnostic(context, `Stack fill scan truncated for ${task.name}`);
                 } catch (error) {
                     this.session.variableStore.check(generation);
                     this.diagnostic(context, `Stack fill scan skipped for ${task.name}: ${error.message}`);
@@ -491,14 +514,21 @@ class FreeRtosSnapshot {
         const result = await this.session.mi.command(`-data-read-memory-bytes ${addressText(address)} ${length}`);
         this.check(context);
         const blocks = result.memory;
-        if (
-            !Array.isArray(blocks) ||
-            blocks.length !== 1 ||
-            numeric(blocks[0].begin) !== address ||
-            !new RegExp(`^[\\da-f]{${length * 2}}$`, "i").test(blocks[0].contents || "")
-        )
-            throw new Error("Incomplete FreeRTOS memory read");
-        return Buffer.from(blocks[0].contents, "hex");
+        if (!Array.isArray(blocks) || !blocks.length) throw new Error("Incomplete FreeRTOS memory read");
+        const out = Buffer.alloc(length);
+        let cursor = address;
+        for (const entry of blocks) {
+            const begin = numeric(entry?.begin);
+            const contents = String(entry?.contents || "");
+            if (begin !== cursor || !contents.length || contents.length % 2 !== 0 || !/^[\da-f]+$/i.test(contents))
+                throw new Error("Incomplete FreeRTOS memory read");
+            const chunk = Buffer.from(contents, "hex");
+            if (cursor - address + chunk.length > length) throw new Error("Incomplete FreeRTOS memory read");
+            chunk.copy(out, cursor - address);
+            cursor += chunk.length;
+        }
+        if (cursor !== address + length) throw new Error("Incomplete FreeRTOS memory read");
+        return out;
     }
 }
 

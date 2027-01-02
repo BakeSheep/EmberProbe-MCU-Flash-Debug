@@ -494,6 +494,7 @@ function createVscodeShim(options = {}) {
     const workspaceConfigStore = options.workspaceConfigStore || null;
     const globalConfig = new Map();
     const workspaceConfig = new Map();
+    const workspaceFolderConfig = new Map();
     if (options.configValues && typeof options.configValues === "object") {
         for (const [key, value] of Object.entries(options.configValues)) {
             workspaceConfig.set(key, structuredClone(value));
@@ -540,6 +541,11 @@ function createVscodeShim(options = {}) {
         });
     }
 
+    function readFolderConfigValue(fullKey) {
+        if (workspaceFolderConfig.has(fullKey)) return structuredClone(workspaceFolderConfig.get(fullKey));
+        return undefined;
+    }
+
     function readWorkspaceConfigValue(fullKey) {
         if (workspaceConfig.has(fullKey)) return structuredClone(workspaceConfig.get(fullKey));
         return workspaceConfigStore ? workspaceConfigStore.get(fullKey) : undefined;
@@ -551,6 +557,8 @@ function createVscodeShim(options = {}) {
     }
 
     function readConfigValue(fullKey) {
+        const folderValue = readFolderConfigValue(fullKey);
+        if (folderValue !== undefined) return folderValue;
         const wsValue = readWorkspaceConfigValue(fullKey);
         if (wsValue !== undefined) return wsValue;
         const globalValue = readGlobalConfigValue(fullKey);
@@ -594,8 +602,18 @@ function createVscodeShim(options = {}) {
                         defaultValue: defaults.has(fullKey) ? structuredClone(defaults.get(fullKey)) : undefined,
                         globalValue: readGlobalConfigValue(fullKey),
                         workspaceValue: readWorkspaceConfigValue(fullKey),
-                        workspaceFolderValue: undefined
+                        workspaceFolderValue: readFolderConfigValue(fullKey)
                     };
+                },
+                async updatePreference(key, value) {
+                    const fullKey = prefix + key;
+                    if (readFolderConfigValue(fullKey) !== undefined) {
+                        await this.update(key, value, ConfigurationTarget.WorkspaceFolder);
+                    } else if (readWorkspaceConfigValue(fullKey) !== undefined) {
+                        await this.update(key, value, ConfigurationTarget.Workspace);
+                    } else if (readGlobalConfigValue(fullKey) !== undefined) {
+                        await this.update(key, value, ConfigurationTarget.Global);
+                    }
                 },
                 async updateGlobalValue(key, transform) {
                     const fullKey = prefix + key;
@@ -622,6 +640,19 @@ function createVscodeShim(options = {}) {
                 },
                 async update(key, value, target = ConfigurationTarget.Workspace) {
                     const fullKey = prefix + key;
+                    if (target === ConfigurationTarget.WorkspaceFolder) {
+                        if (value === undefined) workspaceFolderConfig.delete(fullKey);
+                        else workspaceFolderConfig.set(fullKey, structuredClone(value));
+                        if (rpc) {
+                            rpc.notify("settings.updated", {
+                                key: fullKey,
+                                value: value === undefined ? null : value,
+                                scope: "workspace"
+                            });
+                        }
+                        fireConfigChange([fullKey]);
+                        return;
+                    }
                     const isGlobal = target === ConfigurationTarget.Global;
                     const map = isGlobal ? globalConfig : workspaceConfig;
                     const store = isGlobal ? globalConfigStore : workspaceConfigStore;
@@ -651,23 +682,27 @@ function createVscodeShim(options = {}) {
             const matcher = globToRegExp(pattern);
             for (const dir of dirs) {
                 try {
-                    const watcher = fs.watch(
-                        dir,
-                        { recursive: process.platform !== "linux" },
-                        (eventType, fileName) => {
-                            if (!fileName) return;
-                            const rel = String(fileName).replace(/\\/g, "/");
-                            if (!matcher.test(rel) && !matcher.test(path.posix.basename(rel))) return;
-                            const fullPath = path.join(dir, fileName);
-                            const uri = Uri.file(fullPath);
-                            if (eventType === "rename") {
-                                if (fs.existsSync(fullPath)) onCreate.fire(uri);
-                                else onDelete.fire(uri);
-                            } else {
-                                onChange.fire(uri);
-                            }
+                    const onWatchEvent = (eventType, fileName) => {
+                        if (!fileName) return;
+                        const rel = String(fileName).replace(/\\/g, "/");
+                        if (!matcher.test(rel) && !matcher.test(path.posix.basename(rel))) return;
+                        const fullPath = path.join(dir, fileName);
+                        const uri = Uri.file(fullPath);
+                        if (eventType === "rename") {
+                            if (fs.existsSync(fullPath)) onCreate.fire(uri);
+                            else onDelete.fire(uri);
+                        } else {
+                            onChange.fire(uri);
                         }
-                    );
+                    };
+                    let watcher;
+                    try {
+                        watcher = fs.watch(dir, { recursive: true }, onWatchEvent);
+                    } catch (err) {
+                        if (err?.code === "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM") {
+                            watcher = fs.watch(dir, { recursive: false }, onWatchEvent);
+                        } else throw err;
+                    }
                     watcher.on("error", () => {});
                     watchers.push(watcher);
                 } catch {
@@ -722,9 +757,15 @@ function createVscodeShim(options = {}) {
             if (!rpc || !isTrusted || !root) return false;
             return (await rpc.request("ui.saveWorkspaceDocuments", { root, includeUntitled: false })) === true;
         },
-        async buildBeforeFlash(elfPath) {
-            if (!isTrusted || !rpc) throw new Error("A trusted CLion project is required");
-            return require("./cmake-build").buildBeforeFlash(rpc, workspaceFolders[0]?.uri.fsPath, elfPath);
+        async buildBeforeFlash(elfPath, buildOptions = {}) {
+            if (!isTrusted || !rpc)
+                throw Object.assign(new Error("A trusted CLion project is required"), { code: "WORKSPACE_UNTRUSTED" });
+            return require("./cmake-build").buildBeforeFlash(
+                rpc,
+                workspaceFolders[0]?.uri.fsPath,
+                elfPath,
+                buildOptions
+            );
         },
         fs: {
             async readFile(uri) {
@@ -1146,11 +1187,17 @@ function createVscodeShim(options = {}) {
             getWebviewPanelSerializers: () => webviewPanelSerializers,
             getResolvedViews: () => resolvedViews,
             applyConfigChanges(values, scope = "workspace") {
-                const map = scope === "global" ? globalConfig : workspaceConfig;
+                const isGlobal = scope === "global";
+                const map = isGlobal ? globalConfig : workspaceConfig;
+                const store = isGlobal ? globalConfigStore : workspaceConfigStore;
                 const changed = [];
                 for (const [key, value] of Object.entries(values || {})) {
-                    if (value === undefined || value === null) map.delete(key);
-                    else map.set(key, structuredClone(value));
+                    const next = value === undefined || value === null ? undefined : structuredClone(value);
+                    if (store) {
+                        map.delete(key);
+                        void store.update(key, next).catch(() => {});
+                    } else if (next === undefined) map.delete(key);
+                    else map.set(key, next);
                     changed.push(key);
                 }
                 if (changed.length) fireConfigChange(changed);

@@ -140,7 +140,7 @@ class DebugControlService {
     _sourceLocator(params) {
         const workspace = this._workspaceRoot();
         const requested = String(params.file || "").trim();
-        if (!requested) throw error("A source breakpoint requires --file", "INVALID_BREAKPOINT");
+        if (!requested) throw error("A source breakpoint requires file", "INVALID_BREAKPOINT");
         const file = path.resolve(workspace, requested);
         const relative = path.relative(workspace, file);
         if (leavesDirectory(relative))
@@ -150,11 +150,19 @@ class DebugControlService {
             );
         if (!fs.existsSync(file) || !fs.statSync(file).isFile())
             throw error(`Source breakpoint file does not exist: ${file}`, "BREAKPOINT_SOURCE_NOT_FOUND");
+        const workspaceReal = fs.realpathSync(workspace);
+        const fileReal = fs.realpathSync(file);
+        if (leavesDirectory(path.relative(workspaceReal, fileReal)))
+            throw error(
+                "Source breakpoint paths must stay inside the current workspace",
+                "BREAKPOINT_PATH_OUTSIDE_WORKSPACE"
+            );
         const line = Number(params.line);
-        const column = params.column === undefined ? 1 : Number(params.column);
+        const explicitColumn = params.column !== undefined;
+        const column = explicitColumn ? Number(params.column) : 1;
         if (!Number.isInteger(line) || line < 1 || !Number.isInteger(column) || column < 1)
             throw error("Breakpoint line and column are 1-based positive integers", "INVALID_BREAKPOINT");
-        return { type: "source", file, line, column };
+        return { type: "source", file: fileReal, line, column, explicitColumn };
     }
 
     _locator(params) {
@@ -162,24 +170,21 @@ class DebugControlService {
         if (type === "source") return this._sourceLocator(params);
         if (type === "function") {
             const name = String(params.function || "").trim();
-            if (!name) throw error("A function breakpoint requires --function", "INVALID_BREAKPOINT");
+            if (!name) throw error("A function breakpoint requires function", "INVALID_BREAKPOINT");
             return { type, function: name };
         }
         throw error(`Unsupported breakpoint type: ${type}`, "INVALID_BREAKPOINT");
     }
 
-    _matches(breakpoint, locator) {
+    _matches(breakpoint, locator, strictColumn = true) {
         const item = describeBreakpoint(breakpoint);
         if (item.type !== locator.type) return false;
         if (locator.type === "function") return item.function === locator.function;
         // VS Code's Uri.fsPath lowercases the Windows drive letter while a requested path may not.
         const paths = this.platform === "win32" ? path.win32 : path.posix;
         const identity = (file) => normalizeFileIdentity(paths.resolve(file), this.platform);
-        return (
-            identity(item.file) === identity(locator.file) &&
-            item.line === locator.line &&
-            item.column === locator.column
-        );
+        const columnMatches = !strictColumn && !locator.explicitColumn ? true : item.column === locator.column;
+        return identity(item.file) === identity(locator.file) && item.line === locator.line && columnMatches;
     }
 
     _create(locator, params, enabled = params.enabled !== false) {
@@ -199,7 +204,7 @@ class DebugControlService {
         const session = this.debugBridge.activeSession;
         const breakpoints = [];
         const known = (this.vscode.debug.breakpoints || [])
-            .filter((breakpoint) => !locator || this._matches(breakpoint, locator))
+            .filter((breakpoint) => !locator || this._matches(breakpoint, locator, false))
             .map((breakpoint) => ({
                 breakpoint,
                 item: describeBreakpoint(breakpoint)
@@ -222,6 +227,43 @@ class DebugControlService {
                 })
             );
         }
+        // VS Code returns undefined from getDebugProtocolBreakpoint for FunctionBreakpoint (and CLion shim omits it).
+        // Query the native EmberProbe adapter directly as authoritative fallback when any breakpoint has verified == null.
+        if (
+            session?.type === "emberprobe" &&
+            typeof session.customRequest === "function" &&
+            known.some(({ item }) => item.verified === null || item.verified === undefined)
+        ) {
+            try {
+                const adapter = await session.customRequest("emberprobe.listBreakpoints", {});
+                const paths = this.platform === "win32" ? path.win32 : path.posix;
+                const identity = (file) => normalizeFileIdentity(paths.resolve(file), this.platform);
+                for (const { item } of known) {
+                    if (item.verified !== null && item.verified !== undefined) continue;
+                    let match = null;
+                    if (item.type === "function") {
+                        match = (adapter?.functions || []).find(
+                            (entry) =>
+                                entry.function === item.function && (entry.condition || "") === (item.condition || "")
+                        );
+                    } else if (item.type === "source") {
+                        match = (adapter?.source || []).find(
+                            (entry) =>
+                                identity(entry.file) === identity(item.file) &&
+                                entry.requestedLine === item.line &&
+                                (entry.condition || "") === (item.condition || "")
+                        );
+                    }
+                    if (match) {
+                        item.verified = match.verified === true;
+                        if (match.message && !item.message) item.message = match.message;
+                        if (Number.isInteger(match.line) && item.actualLine === undefined) item.actualLine = match.line;
+                    }
+                }
+            } catch {
+                // Older adapters or unit-test stubs may not implement emberprobe.listBreakpoints.
+            }
+        }
         breakpoints.push(...known.map(({ item }) => item));
         return { status: this.status(), breakpoints };
     }
@@ -232,10 +274,37 @@ class DebugControlService {
             throw error(`Unsupported breakpoint action: ${action}`, "INVALID_BREAKPOINT_ACTION");
         const locator = this._locator(params);
         const matches = (this.vscode.debug.breakpoints || []).filter((breakpoint) =>
-            this._matches(breakpoint, locator)
+            this._matches(breakpoint, locator, action === "add" && locator.explicitColumn)
         );
         if (action === "add") {
-            if (!matches.length) this.vscode.debug.addBreakpoints([this._create(locator, params)]);
+            if (!matches.length) {
+                this.vscode.debug.addBreakpoints([this._create(locator, params)]);
+            } else {
+                const existing = describeBreakpoint(matches[0]);
+                const nextCondition = params.condition || "";
+                const nextHit = params.hitCondition || "";
+                const nextLog = params.logMessage || "";
+                const changed =
+                    !existing.enabled ||
+                    (params.condition !== undefined && existing.condition !== nextCondition) ||
+                    (params.hitCondition !== undefined && existing.hitCondition !== nextHit) ||
+                    (params.logMessage !== undefined && existing.logMessage !== nextLog);
+                if (changed) {
+                    this.vscode.debug.removeBreakpoints(matches);
+                    this.vscode.debug.addBreakpoints([
+                        this._create(
+                            locator,
+                            {
+                                condition: params.condition !== undefined ? params.condition : existing.condition,
+                                hitCondition:
+                                    params.hitCondition !== undefined ? params.hitCondition : existing.hitCondition,
+                                logMessage: params.logMessage !== undefined ? params.logMessage : existing.logMessage
+                            },
+                            true
+                        )
+                    ]);
+                }
+            }
         } else if (action === "remove") {
             if (matches.length) this.vscode.debug.removeBreakpoints(matches);
         } else {

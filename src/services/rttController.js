@@ -442,7 +442,7 @@ class RttController {
                     } finally {
                         this.switchingSamplingHost = false;
                     }
-                    selection = this._selectHost();
+                    selection = this._selectHost(settings);
                     if (interrupts !== this._interrupts) {
                         this._autoHost = selection?.session;
                         return this.status();
@@ -534,12 +534,13 @@ class RttController {
     _yield(operation, ownOnly) {
         this._interrupts++;
         return this._enqueue(async () => {
-            if (this.state === "stopped" || (ownOnly && !this._ownSession)) return;
+            if (this.state === "stopped" || (ownOnly && !this._ownSession)) return false;
             if (this.state === "stop-failed") throw this._exitUnconfirmed();
             this._ownSessionIntent ||= !!this._ownSession;
             this._yieldOperation = operation || null;
             const failure = await this._detachToPending("yielded");
             if (failure) throw failure;
+            return true;
         });
     }
 
@@ -689,8 +690,9 @@ class RttController {
         } catch (error) {
             if (this.state === "stop-failed") return;
             this.error = formatRttError(error);
-            // Another operation took the probe between events; the intent survives and its release tries again.
-            if (error?.retryable) this._postStatus();
+            // Only remain pending-host when another probe operation holds the probe (so its release will trigger
+            // reconcile again). Other errors would otherwise stay permanently stuck in pending-host.
+            if (error?.code === "PROBE_BUSY" || (error?.retryable && this._probeBusy())) this._postStatus();
             else await this._stopInternal("resume-failed");
             return;
         }
@@ -957,7 +959,6 @@ class RttController {
                 const decoder = this._defmtDecoders.get(channel);
                 if (decoder) {
                     decoder.feed(chunk);
-                    return;
                 }
                 this._notifyData(channel);
             },
@@ -970,7 +971,7 @@ class RttController {
                             return this._fail(error);
                     }
                     return this._usesTargetEpochControl() || this._transport?.recoversChannelLostViaStall === true
-                        ? this._recoverStall(run, channel)
+                        ? this._recoverStall(run, channel, error)
                         : this._recoverChannel(run, channel);
                 });
             }
@@ -1066,6 +1067,7 @@ class RttController {
             this._postStatus();
         } catch (error) {
             if (error?.code === "PROBE_CONNECTION_BUSY_TIMEOUT" && this._modeConnectTimer !== null) {
+                if (this._retryTimer !== null) this.clock.cancel(this._retryTimer);
                 this._retryTimer = this.clock.schedule(() => {
                     this._retryTimer = null;
                     void this._enqueue(() => this._applyModes(run, interrupts));
@@ -1186,13 +1188,19 @@ class RttController {
 
     // A stalled stream gets one fresh `rtt stop` and `rtt start` on the same session. A stream that stalls again before
     // any byte arrived ends the run instead of restarting in a loop.
-    async _recoverStall(run, channel) {
+    async _recoverStall(run, channel, causeError = null) {
         if (run !== this._attachRun || this.state !== "running") return;
         if (this._stallRecovered) {
             await this._fail(
-                rttError("RTT_STREAM_STALLED", `RTT channel ${channel} holds data on the target that is not read`, {
-                    channel
-                })
+                causeError && causeError.code
+                    ? causeError
+                    : rttError(
+                          "RTT_STREAM_STALLED",
+                          `RTT channel ${channel} holds data on the target that is not read`,
+                          {
+                              channel
+                          }
+                      )
             );
             return;
         }

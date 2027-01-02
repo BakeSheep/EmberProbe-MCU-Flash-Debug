@@ -306,6 +306,60 @@ async function run() {
     await testDapBridgeLifecycleAndIsolation();
     await testDefaultExecutableFromPackageJson();
     await scenario("Bind pre-flash builds to the selected output and wait for success", testCmakeBuildProxy);
+
+    await scenario(
+        "Breakpoints dispatch DAP requests, populate getDebugProtocolBreakpoint, and attach disconnect preserves target",
+        async () => {
+            const sent = [];
+            const bridge = new DebugBridge({ disconnectTimeoutMs: 1500 });
+            bridge.registerDebugAdapterDescriptorFactory("emberprobe", {
+                createDebugAdapterDescriptor: () => new DebugAdapterExecutable(process.execPath, [MOCK_DAP])
+            });
+            bridge.registerDebugAdapterTrackerFactory("emberprobe", {
+                createDebugAdapterTracker: () => ({
+                    onWillReceiveMessage: (msg) => sent.push(msg)
+                })
+            });
+            const folder = { uri: Uri.file(REPO_ROOT), name: "repo", index: 0 };
+            await bridge.startDebugging(folder, { type: "emberprobe", request: "attach", name: "AttachTest" });
+            const session = bridge.activeDebugSession;
+            assert.ok(session);
+
+            // Programmatic addBreakpoints dispatches real setBreakpoints & setFunctionBreakpoints.
+            const srcBp = {
+                id: "bp-1",
+                enabled: true,
+                location: { uri: Uri.file(path.join(REPO_ROOT, "main.c")), range: { start: { line: 9, character: 0 } } }
+            };
+            const fnBp = { id: "fn-1", enabled: true, functionName: "app_tick" };
+            bridge.addBreakpoints([srcBp, fnBp]);
+            const resolvedSrc = await session.getDebugProtocolBreakpoint(srcBp);
+            const resolvedFn = await session.getDebugProtocolBreakpoint(fnBp);
+            assert.strictEqual(resolvedSrc?.verified, true);
+            assert.strictEqual(resolvedSrc?.line, 10);
+            assert.strictEqual(resolvedFn?.verified, true);
+            assert.ok(sent.some((m) => m.command === "setBreakpoints"));
+            assert.ok(sent.some((m) => m.command === "setFunctionBreakpoints"));
+
+            // Removing clears cached protocol breakpoint and sends empty setBreakpoints.
+            bridge.removeBreakpoints([srcBp]);
+            assert.strictEqual(await session.getDebugProtocolBreakpoint(srcBp), undefined);
+
+            // Attach disconnect sends terminateDebuggee: false.
+            await bridge.stopDebugging(session);
+            const disc = sent.find((m) => m.command === "disconnect");
+            assert.strictEqual(disc?.arguments?.terminateDebuggee, false);
+            await bridge.dispose();
+
+            // cmake-build buildPlan returns coded errors (never uncoded UNKNOWN_ERROR).
+            const { buildPlan } = require("../cmake-build");
+            assert.throws(() => buildPlan(REPO_ROOT, ""), { code: "flash.buildDirNotFound" });
+            assert.throws(
+                () => buildPlan(REPO_ROOT, "/nonexistent/outside.elf"),
+                (err) => Boolean(err.code)
+            );
+        }
+    );
 }
 
 module.exports = { run };

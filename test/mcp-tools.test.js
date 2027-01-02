@@ -412,7 +412,7 @@ const validator = new AjvJsonSchemaValidator();
         assert.strictEqual(fft.method, "chart.fft");
         assert.strictEqual(fft.params.to - fft.params.from, 2000);
         assert.strictEqual(check("chart_history_clear", { panelId: 2 }), true);
-        assert.strictEqual(check("chart_history_clear", {}), false);
+        assert.strictEqual(check("chart_history_clear", {}), true);
 
         assert.strictEqual(check("svd_list", { count: 10, start: 0 }), true);
         assert.strictEqual(check("svd_list", { count: 101 }), false);
@@ -712,6 +712,59 @@ const validator = new AjvJsonSchemaValidator();
             }
         });
         assert.ok(customText.includes("Connection: wireless-dap stm32h7x via tcp:192.168.1.9:3240 serial ABC123"));
+    });
+
+    await scenario("Reject incompatible multi-action params, bad candidatePath, and clamp rtt_read minBytes", () => {
+        const tool = (name) => tools.TOOLS.find((entry) => entry.name === name);
+        assert.throws(() => tool("debug_inspect").request({ action: "stack", frames: 5 }), { code: "INVALID_PARAMS" });
+        assert.throws(() => tool("debug_inspect").request({ action: "breakpoints", threadId: 1 }), {
+            code: "INVALID_PARAMS"
+        });
+        assert.throws(() => tool("probe_list").request({ scanTargets: true, family: "stlink" }), {
+            code: "INVALID_PARAMS"
+        });
+        assert.throws(() => tool("probe_list").request({ deviceId: "USB-1" }), { code: "INVALID_PARAMS" });
+        assert.throws(() => tool("variables_list").request({ symbol: "g_x", query: "g" }), { code: "INVALID_PARAMS" });
+        assert.throws(() => tool("variables_read").request({ variables: ["g_x"], intervalMs: 50 }), {
+            code: "INVALID_PARAMS"
+        });
+        assert.throws(() => tool("cubemx_inspect").request({ mode: "keys", summary: false }), {
+            code: "INVALID_PARAMS"
+        });
+        assert.throws(() => tool("cubemx_inspect").request({ mode: "status", prefix: "PA" }), {
+            code: "INVALID_PARAMS"
+        });
+        assert.throws(() => tool("workspace_config").request({ settings: {} }), { code: "INVALID_PARAMS" });
+        assert.throws(() => tool("chip_read").request({ sections: [] }), { code: "INVALID_PARAMS" });
+        assert.throws(
+            () => tool("chart_history_query").request({ mode: "fft", variables: ["x"], lastSeconds: 5, maxPoints: 10 }),
+            { code: "INVALID_PARAMS" }
+        );
+        assert.throws(() => tool("rtt_read").request({ channels: [{ channel: 0 }], generation: 1 }), {
+            code: "INVALID_PARAMS"
+        });
+        assert.throws(() => tool("rtt_read").request({ maxBytes: 100, minBytes: 200 }), { code: "INVALID_PARAMS" });
+        const clamped = tool("rtt_read").request({ maxBytes: 10000, minBytes: 8000 });
+        assert.strictEqual(clamped.params.maxBytes, 6400);
+        assert.strictEqual(clamped.params.minBytes, 6400);
+
+        const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-mcp-cand-")));
+        const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-mcp-cand-out-")));
+        try {
+            const outsideFile = path.join(outside, "evil.ioc");
+            fs.writeFileSync(outsideFile, "Mcu.Name=STM32\n");
+            throwsCode(
+                () => tool("cubemx_generate").request({ candidatePath: "missing.ioc" }, { workspace: ws }),
+                "FILE_NOT_FOUND"
+            );
+            throwsCode(
+                () => tool("cubemx_generate").request({ candidatePath: outsideFile }, { workspace: ws }),
+                "PATH_OUTSIDE_WORKSPACE"
+            );
+        } finally {
+            fs.rmSync(ws, { recursive: true, force: true });
+            fs.rmSync(outside, { recursive: true, force: true });
+        }
     });
 
     console.log("MCP tool catalog tests passed");

@@ -484,6 +484,84 @@ class FunctionBreakpoint {
         assert.strictEqual((await plainBridge.control("stepOver")).threadId, 7);
         assert.strictEqual(plainQueries, 0, "a non-RTOS session keeps the zero-round-trip path");
         plainBridge.dispose();
+
+        // Reject source breakpoints whose symlink target escapes the workspace.
+        const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-dbg-outside-"));
+        try {
+            const outsideFile = path.join(outsideDir, "secret.c");
+            fs.writeFileSync(outsideFile, "int secret = 1;\n");
+            const linkPath = path.join(root, "escaped.c");
+            let linked = false;
+            try {
+                fs.symlinkSync(outsideFile, linkPath);
+                linked = true;
+            } catch {
+                linked = false;
+            }
+            if (linked) {
+                await rejectsCode(
+                    () =>
+                        service.updateBreakpoints({
+                            action: "add",
+                            type: "source",
+                            file: "escaped.c",
+                            line: 1
+                        }),
+                    "BREAKPOINT_PATH_OUTSIDE_WORKSPACE"
+                );
+            }
+        } finally {
+            fs.rmSync(outsideDir, { recursive: true, force: true });
+        }
+
+        // Function breakpoint verification falls back to emberprobe.listBreakpoints when VS Code returns undefined,
+        // and line-only remove matches editor breakpoints that carry a non-zero column.
+        const fallbackBridge = new DebugSessionBridge({ onStatus() {} });
+        const fallbackSession = {
+            ...session,
+            id: "bp-fallback",
+            type: "emberprobe",
+            getDebugProtocolBreakpoint: async () => undefined,
+            customRequest: async (command) => {
+                if (command === "emberprobe.listBreakpoints") {
+                    return {
+                        source: [],
+                        functions: [{ function: "lab_entry", verified: true, line: 12 }]
+                    };
+                }
+                return {};
+            }
+        };
+        fallbackBridge.setWorkspace(fallbackSession.workspaceFolder);
+        fallbackBridge.attach(fallbackSession);
+        const fallbackService = new DebugControlService({
+            vscode,
+            debugBridge: fallbackBridge,
+            workspaceProvider: () => root
+        });
+        try {
+            await fallbackService.updateBreakpoints({ action: "add", type: "function", function: "lab_entry" });
+            const listed = await fallbackService.listBreakpoints();
+            const fnBp = listed.breakpoints.find((b) => b.type === "function" && b.function === "lab_entry");
+            assert.strictEqual(fnBp?.verified, true, "adapter fallback populates function breakpoint verified");
+
+            fs.writeFileSync(path.join(root, "col_test.c"), "int main(void) { return 0; }\n");
+            await fallbackService.updateBreakpoints({
+                action: "add",
+                type: "source",
+                file: "col_test.c",
+                line: 20,
+                column: 5
+            });
+            await fallbackService.updateBreakpoints({ action: "remove", type: "source", file: "col_test.c", line: 20 });
+            const afterRemove = await fallbackService.listBreakpoints();
+            assert(
+                !afterRemove.breakpoints.some((b) => b.type === "source" && b.line === 20),
+                "line-only remove deletes column-qualified editor breakpoints"
+            );
+        } finally {
+            fallbackBridge.dispose();
+        }
     } finally {
         fs.rmSync(root, { recursive: true, force: true });
     }

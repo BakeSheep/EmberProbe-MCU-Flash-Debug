@@ -105,10 +105,13 @@ function sectionBlock(ranges) {
 }
 
 function regionRange(regions) {
-    const ram = (Array.isArray(regions) ? regions : []).filter(
-        (r) => r.type === "ram" && Number.isSafeInteger(r.origin) && Number.isSafeInteger(r.capacity) && r.capacity > 0
-    );
-    return ram.length ? { address: ram[0].origin, size: ram[0].capacity, name: ram[0].name } : null;
+    const ram = (Array.isArray(regions) ? regions : [])
+        .filter(
+            (r) =>
+                r.type === "ram" && Number.isSafeInteger(r.origin) && Number.isSafeInteger(r.capacity) && r.capacity > 0
+        )
+        .map((r) => ({ address: r.origin, size: r.capacity, name: r.name }));
+    return ram.length ? ram : null;
 }
 
 // Returns { source, address, size, exact } for `rtt setup`. settings: { controlBlockAddress, searchRange: { address,
@@ -128,14 +131,26 @@ function resolveControlBlock({ settings = {}, symbols, sections, regions } = {})
     if (fromSymbol) return fromSymbol;
     const range = settings.searchRange;
     const rangeAddress = parseAddress(range?.address, "searchRange.address");
+    const rangeSize = parseAddress(range?.size, "searchRange.size");
+    if (rangeAddress === null && rangeSize !== null)
+        throw rttError("RTT_INVALID_ADDRESS", "RTT searchRange.size requires searchRange.address");
     if (rangeAddress !== null) {
-        const size = parseAddress(range.size, "searchRange.size");
-        return checkedRange(rangeAddress, size ?? 0, MANUAL_SCAN_MAX_BYTES, "range");
+        return checkedRange(rangeAddress, rangeSize ?? 0, MANUAL_SCAN_MAX_BYTES, "range");
     }
     const fromSections = writableSectionRanges(sections);
     if (fromSections.length) return sectionBlock(fromSections);
-    const fromRegion = regionRange(regions);
-    if (fromRegion) return checkedRange(fromRegion.address, fromRegion.size, AUTO_SCAN_MAX_BYTES, "region");
+    const fromRegions = regionRange(regions);
+    if (fromRegions) {
+        const first = checkedRange(fromRegions[0].address, fromRegions[0].size, AUTO_SCAN_MAX_BYTES, "region");
+        let total = first.size;
+        const more = fromRegions.slice(1).filter((r) => {
+            if (r.size < MIN_CONTROL_BLOCK_SIZE || r.address + r.size > ADDRESS_SPACE) return false;
+            if (total + r.size > AUTO_SCAN_MAX_BYTES) return false;
+            total += r.size;
+            return true;
+        });
+        return more.length ? { ...first, more } : first;
+    }
     throw rttError(
         "RTT_CONTROL_BLOCK_UNKNOWN",
         `No ${CONTROL_BLOCK_SYMBOL} symbol or RAM range to search; set emberprobe.rtt.controlBlockAddress`

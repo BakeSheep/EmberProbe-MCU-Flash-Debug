@@ -41,6 +41,9 @@ const STATUS_QUERY_FOR = {
     "variables.exportCsv": "chart.history.status",
     "cubemx.execute": "cubemx.status",
     "cubemx.start": "cubemx.status",
+    "cubemx.prepare": "cubemx.status",
+    "cubemx.check": "cubemx.status",
+    "cubemx.cancel": "cubemx.status",
     "cubemx.init": "workspace.status",
     "config.set": "config.get",
     "probe.select": "probe.list",
@@ -49,15 +52,19 @@ const STATUS_QUERY_FOR = {
     "svd.download": "svd.list",
     "memory.source.set": "memory.source.get",
     "debug.start": "debug.status",
+    "debug.select": "debug.status",
     "debug.control": "debug.status",
     "target.control": "chip.read",
     "watch.add": "watch.list",
     "watch.remove": "watch.list",
     "chart.history.clear": "chart.history.status",
+    "sampling.start": "sampling.status",
+    "sampling.stop": "sampling.status",
     "sampling.configure": "sampling.status",
     "debug.breakpoints.update": "debug.breakpoints.list",
     "peripherals.write": "peripherals.read",
     "variables.write": "variables.read",
+    "flash.authorize": "workspace.status",
     "flash.execute": "workspace.status",
     "flash.verify": "workspace.status"
 };
@@ -127,6 +134,19 @@ function diagnosticForError(error, context = {}) {
     let likelyCause = error?.likelyCause || preset[1] || "当前错误未能自动归类，请结合 message 与 details 继续判断。";
     let retryable = error?.retryable ?? preset[3] ?? false;
     let suggestedActions = error?.suggestedActions || preset[2] || ["保留本诊断并检查 EmberProbe 与当前硬件后端日志。"];
+
+    if (
+        code === "FLASH_CONFIRMATION_REQUIRED" &&
+        (context.operation === "flash.execute" || context.operation === "flash.verify")
+    ) {
+        if (!error?.category) category = "user_decision";
+        if (!error?.likelyCause)
+            likelyCause = "烧录或校验需要新的显式确认（缺少 confirmationId，或连接的芯片/链路速率已变化）。";
+        if (!error?.suggestedActions)
+            suggestedActions = [
+                "重新调用 flash_program 或 flash_verify 获取新的确认计划，向用户确认后再提交返回的 confirmationId。"
+            ];
+    }
 
     if (code === "PROBE_TARGET_MISMATCH") {
         const mismatchKind =

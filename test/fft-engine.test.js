@@ -1343,3 +1343,34 @@ scenario("DSP-5: Blackman-Harris window, dynamic dB floor, dBc carrier normaliza
     assert.match(report, /-20 dBc/);
     assert.match(report, /Δ -20 dB/);
 });
+
+scenario("DC metadata, bin-2 low-frequency detection with removeDc=false, and constant float dust suppression", () => {
+    // 256 samples at 512 Hz -> df = 2 Hz; bin 2 (4 Hz) under Hann with DC = 0.7 was previously suppressed
+    // by the blanket `cand.bin < minSep && cand.raw <= 2.1 * dcMag` gate even though Hann has zero bin-2 DC leakage.
+    const sig = wave(256, 1000 / 512, (t) => 0.7 + Math.sin((2 * Math.PI * 4 * t) / 1000));
+    const res = computeSeriesFft(sig, { fftSize: 256, window: "hann", removeDc: false });
+    assert.strictEqual(res.status, "ok");
+    assert(Math.abs(res.dc - 0.7) < 1e-6, "reports signed DC mean");
+    assert(Math.abs(res.magnitudes[0] - 0.7) < 1e-6, "bin 0 reflects DC");
+    assert.strictEqual(res.peaks.length, 1, "bin 2 tone is not falsely suppressed by DC gate");
+    assert.strictEqual(res.peaks[0].bin, 2);
+    assert(Math.abs(res.peaks[0].amplitude - 1.0) < 0.05);
+
+    // Bin 3 (6 Hz) under Blackman with DC = 2.0 (minSep = 4, offsetWeights.blackman.length = 3).
+    const sigBm = wave(256, 1000 / 512, (t) => 2.0 + Math.sin((2 * Math.PI * 6 * t) / 1000));
+    const resBm = computeSeriesFft(sigBm, { fftSize: 256, window: "blackman", removeDc: false });
+    assert(Math.abs(resBm.dc - 2.0) < 1e-6);
+    assert.strictEqual(resBm.peaks.length, 1);
+    assert.strictEqual(resBm.peaks[0].bin, 3);
+
+    // Resampled constant float 2.01 must not emit a ~1e-16 phantom peak.
+    const times = Float64Array.from({ length: 256 }, (_, i) => i * 8 + (i % 2 === 0 ? 0 : 0.4));
+    const values = Float64Array.from({ length: 256 }, () => 2.01);
+    const flat = computeSeriesFft(
+        { name: "flat", item: { type: "f32" }, times, values, present: new Uint8Array(256).fill(1) },
+        { fftSize: 256, window: "hann", removeDc: false }
+    );
+    assert.strictEqual(flat.status, "ok");
+    assert(Math.abs(flat.dc - 2.01) < 1e-9);
+    assert.deepStrictEqual(flat.peaks, []);
+});

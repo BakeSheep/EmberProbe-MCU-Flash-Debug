@@ -2102,6 +2102,76 @@ function makeController(host, options = {}) {
         assert.strictEqual(controller.error.code, "RTT_DEFMT_ELF_REQUIRED");
     });
 
+    await scenario(
+        "own-session resume fails cleanly on non-busy retryable errors and stall recovery preserves underlying cause",
+        async () => {
+            const host = fakeHost();
+            const clock = new FakeClock();
+            const order = [];
+            let resumeAttempt = 0;
+            const { controller } = makeController(host, { clock, net: { connect: () => idleSocket() } });
+            controller._ManagedOpenOcdSession = class extends ownSessionClass(order) {
+                async start() {
+                    if (resumeAttempt > 0) {
+                        throw Object.assign(new Error("USB disconnected"), {
+                            code: "PROBE_COMMUNICATION_FAILED",
+                            retryable: true
+                        });
+                    }
+                    return super.start();
+                }
+            };
+            await controller.start();
+            assert.strictEqual(controller.status().state, "running");
+            const yielded = await controller.yieldOwnSession("agentRead");
+            assert.strictEqual(yielded, true);
+            assert.strictEqual(controller.status().state, "pending-host");
+
+            // Probe is now idle, but resuming fails with a non-PROBE_BUSY retryable error -> must not stay stuck.
+            resumeAttempt = 1;
+            controller.onSessionsChanged();
+            await clock.advance(1000);
+            await flushQueue(controller);
+            assert.strictEqual(controller.status().state, "stopped");
+            assert.strictEqual(controller.status().reason, "resume-failed");
+            assert.strictEqual(controller.status().error.code, "PROBE_COMMUNICATION_FAILED");
+
+            // _recoverStall preserves causeError instead of masking it as RTT_STREAM_STALLED.
+            const host2 = fakeHost();
+            const managed2 = fakeHostSession();
+            host2.debugLaunch.managedServer = managed2.session;
+            let pollCount = 0;
+            let triggerLost;
+            const ctrl2 = new RttController(host2, {
+                vscode: fakeVscode,
+                clock: new FakeClock(),
+                rttSettings: () => ({ controlBlockAddress: "0x20000400" }),
+                transport: {
+                    recoversChannelLostViaStall: true,
+                    startBlock: async () => ({ channels: oneChannel }),
+                    openChannels: async (_s, { onOpened, onChannelLost }) => {
+                        onOpened();
+                        triggerLost = onChannelLost;
+                    },
+                    isChannelConnected: () => true,
+                    close: async () => {
+                        pollCount++;
+                    }
+                }
+            });
+            await ctrl2.start();
+            const cause = Object.assign(new Error("Probe transport lost"), { code: "PROBE_COMMUNICATION_FAILED" });
+            triggerLost(0, cause);
+            await flushQueue(ctrl2);
+            // Second stall without intermediate data fails with the underlying causeError rather than RTT_STREAM_STALLED.
+            triggerLost(0, cause);
+            await flushQueue(ctrl2);
+            assert.strictEqual(ctrl2.status().state, "stopped");
+            assert.strictEqual(ctrl2.status().error.code, "PROBE_COMMUNICATION_FAILED");
+            assert.ok(pollCount >= 1);
+        }
+    );
+
     console.log("RTT controller tests passed");
 })().catch((error) => {
     console.error(error);

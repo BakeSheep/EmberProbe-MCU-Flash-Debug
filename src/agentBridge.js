@@ -9,9 +9,12 @@ const MAX_BODY = 64 * 1024;
 const CHANNELS = new Set(["skill", "mcp"]);
 
 function jsonReplacer(_key, value) {
-    if (typeof value === "number" && !Number.isFinite(value)) {
-        if (Number.isNaN(value)) return "NaN";
-        return value > 0 ? "Infinity" : "-Infinity";
+    if (typeof value === "number") {
+        if (Object.is(value, -0)) return "-0";
+        if (!Number.isFinite(value)) {
+            if (Number.isNaN(value)) return "NaN";
+            return value > 0 ? "Infinity" : "-Infinity";
+        }
     }
     return value;
 }

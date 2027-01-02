@@ -21,6 +21,7 @@ const PROTECTED_KEYS = new Set([
     "retryable",
     "resultUnknown",
     "nextCursor",
+    "resultCursor",
     "nextStart",
     "failureReasons",
     "failedIndices",
@@ -96,6 +97,7 @@ function fallbackSummary(value, note) {
             "stage",
             "status",
             "nextCursor",
+            "resultCursor",
             "nextStart",
             "failureReasons",
             "failedIndices",
@@ -103,13 +105,16 @@ function fallbackSummary(value, note) {
             "failed",
             "nextActions",
             "stateVersion",
+            "historyRevision",
             "confirmationRequired",
             "confirmationId",
             "expiresAt",
             "choices",
             "generation",
             "beforeCursor",
-            "afterCursor"
+            "afterCursor",
+            "panelId",
+            "workspaceId"
         ]) {
             if (value[key] !== undefined) out[key] = value[key];
         }

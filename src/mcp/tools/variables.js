@@ -65,6 +65,11 @@ const VARIABLE_TOOLS = [
         resolveMethod: (args) => (args?.symbol ? "variables.describe" : "variables.list"),
         request: (args) => {
             if (args.symbol) {
+                if (args.query !== undefined || args.userOnly !== undefined) {
+                    throw Object.assign(new Error("variables_list(symbol) cannot be combined with query or userOnly"), {
+                        code: "INVALID_PARAMS"
+                    });
+                }
                 return {
                     method: "variables.describe",
                     params: {
@@ -112,6 +117,11 @@ const VARIABLE_TOOLS = [
                     },
                     timeoutMs: Math.min(2147483647, count * intervalMs + 30000)
                 };
+            }
+            if (args.intervalMs !== undefined || args.summaryOnly !== undefined) {
+                throw Object.assign(new Error("intervalMs and summaryOnly apply only when count >= 2"), {
+                    code: "INVALID_PARAMS"
+                });
             }
             return { method: "variables.read", params: { variables: toSpecs(args.variables) } };
         }
@@ -183,21 +193,21 @@ const VARIABLE_TOOLS = [
                 action: str("", { enum: ["start", "stop", "configure"] }),
                 intervalMs: {
                     type: "number",
-                    description: "start only",
+                    description: "start",
                     minimum: 1000 / XRDAP_MAX_FREQUENCY_HZ,
                     maximum: 10000
                 },
                 frequencyHz: {
                     type: "number",
-                    description: "configure only",
+                    description: "configure",
                     minimum: MIN_FREQUENCY_HZ,
                     maximum: XRDAP_MAX_FREQUENCY_HZ
                 },
-                unlimited: bool("configure only"),
-                pointerExpandedOnly: bool("configure only"),
+                unlimited: bool("configure"),
+                pointerExpandedOnly: bool("configure"),
                 clock: {
                     ...object({ adaptive: bool(), speedKhz: int("", 1000, 50000, { multipleOf: 1000 }) }, ["adaptive"]),
-                    description: "configure only"
+                    description: "configure"
                 }
             },
             ["action"]
@@ -248,7 +258,7 @@ const VARIABLE_TOOLS = [
         title: "Query chart history or FFT",
         toolset: "core",
         description:
-            "Read archived chart data without hardware access: mode raw (points array + rows count), page summary (merge means weighted by count), or fft (1..8 series). Continue with cursor + panelId.",
+            "Read archived chart data (no probe): raw, summary, or fft (1..8 series). Continue with cursor (+ panelId, or omit for background).",
         methods: ["chart.history.query", "chart.fft"],
         cancellable: true,
         inputSchema: {
@@ -260,7 +270,10 @@ const VARIABLE_TOOLS = [
                 from: { type: ["number", "string"] },
                 to: { type: ["number", "string"] },
                 maxPoints: int("", 1, 1000, { default: 200 }),
-                cursor: str("", { minLength: 1 })
+                cursor: str("", { minLength: 1 }),
+                removeDc: { type: "boolean" },
+                window: str(),
+                fftSize: { type: ["integer", "string"] }
             }),
             oneOf: [{ required: ["variables"] }, { required: ["cursor"] }],
             if: { required: ["mode"], properties: { mode: { const: "fft" } } },
@@ -270,28 +283,44 @@ const VARIABLE_TOOLS = [
         request: (args) => {
             const { mode = "raw", ...rest } = args;
             if (mode === "fft") {
-                const to = timestamp(args.to, "to") ?? Date.now();
+                if (args.maxPoints !== undefined) {
+                    throw Object.assign(new Error("maxPoints does not apply to chart_history_query(mode='fft')"), {
+                        code: "INVALID_PARAMS"
+                    });
+                }
+                const to = timestamp(args.to, "to");
                 let from = timestamp(args.from, "from");
                 if (args.lastSeconds !== undefined) {
                     if (from !== undefined)
                         throw Object.assign(new Error("lastSeconds cannot be combined with from"), {
                             code: "INVALID_CSV_RANGE"
                         });
-                    from = to - args.lastSeconds * 1000;
-                }
-                if (from === undefined)
+                    if (to !== undefined) from = to - args.lastSeconds * 1000;
+                } else if (from === undefined) {
                     throw Object.assign(new Error("FFT mode requires from/to or lastSeconds"), {
                         code: "INVALID_PARAMS"
                     });
+                }
                 return {
                     method: "chart.fft",
                     params: {
                         ...(args.panelId !== undefined ? { panelId: args.panelId } : {}),
                         variables: args.variables,
-                        from,
-                        to
+                        ...(from !== undefined ? { from } : {}),
+                        ...(to !== undefined ? { to } : {}),
+                        ...(from === undefined && args.lastSeconds !== undefined
+                            ? { lastSeconds: args.lastSeconds }
+                            : {}),
+                        ...(args.removeDc !== undefined ? { removeDc: args.removeDc } : {}),
+                        ...(args.window !== undefined ? { window: args.window } : {}),
+                        ...(args.fftSize !== undefined ? { fftSize: args.fftSize } : {})
                     }
                 };
+            }
+            if (args.removeDc !== undefined || args.window !== undefined || args.fftSize !== undefined) {
+                throw Object.assign(new Error("removeDc/window/fftSize apply only to mode='fft'"), {
+                    code: "INVALID_PARAMS"
+                });
             }
             return {
                 method: "chart.history.query",
@@ -324,22 +353,23 @@ const VARIABLE_TOOLS = [
         resolveMethod: () => "variables.exportCsv",
         request: (args, context) => {
             if (args.outputPath !== undefined) csvOutputPath(context, args.outputPath);
-            const to = timestamp(args.to, "to") ?? Date.now();
+            const to = timestamp(args.to, "to");
             let from = timestamp(args.from, "from");
             if (args.lastSeconds !== undefined) {
                 if (from !== undefined)
                     throw Object.assign(new Error("lastSeconds cannot be combined with from"), {
                         code: "INVALID_CSV_RANGE"
                     });
-                from = to - args.lastSeconds * 1000;
+                if (to !== undefined) from = to - args.lastSeconds * 1000;
             }
             /** @type {Record<string, any>} */
             const params = {
                 variables: args.variables || [],
-                to,
+                ...(to !== undefined ? { to } : {}),
                 ...(args.outputPath !== undefined ? { outputPath: args.outputPath } : { boundedInline: true })
             };
             if (from !== undefined) params.from = from;
+            else if (args.lastSeconds !== undefined) params.lastSeconds = args.lastSeconds;
             if (args.panelId !== undefined) params.panelId = args.panelId;
             return { method: "variables.exportCsv", params };
         },
@@ -349,10 +379,10 @@ const VARIABLE_TOOLS = [
         name: "chart_history_clear",
         title: "Clear chart history",
         toolset: "core",
-        description: "Clear archived history for an explicit panelId; sampling continues.",
+        description: "Clear archived history for panelId, or focused/background history if omitted.",
         methods: ["chart.history.clear"],
         destructive: true,
-        inputSchema: object({ panelId }, ["panelId"]),
+        inputSchema: object({ panelId }),
         resolveMethod: () => "chart.history.clear",
         request: (args) => ({ method: "chart.history.clear", params: args })
     }

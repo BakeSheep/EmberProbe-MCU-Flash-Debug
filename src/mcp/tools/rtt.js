@@ -8,7 +8,7 @@ const RTT_TOOLS = [
         title: "Read RTT",
         toolset: "core",
         description:
-            "Read RTT via generation and nextCursor while more. For replies use rtt_write.beforeCursor and generation. Optional waitMs/minBytes.",
+            "Read RTT via generation and nextCursor (pass as cursor) while more; for replies use rtt_write.beforeCursor + generation.",
         methods: ["rtt.read"],
         cancellable: (args) => (args?.waitMs ?? 0) > 0,
         inputSchema: object({
@@ -21,24 +21,38 @@ const RTT_TOOLS = [
             channel: int("", 0, 255),
             generation: int("", 0),
             cursor: int("", 0),
-            from: str("start (default) or latest (jump to tail / wait for new bytes)", { enum: ["start", "latest"] }),
+            from: str("start|latest", { enum: ["start", "latest"] }),
             maxBytes: int("", 1, 65536),
             encoding: str("", { enum: ["utf8", "base64"], default: "utf8" }),
             waitMs: int("", 0, 10000),
             minBytes: int("", 1, 65536)
         }),
         resolveMethod: () => "rtt.read",
-        request: (args) => ({
-            method: "rtt.read",
-            params: {
+        request: (args) => {
+            if (
+                args.channels !== undefined &&
+                (args.channel !== undefined || args.generation !== undefined || args.cursor !== undefined)
+            ) {
+                throw Object.assign(new Error("rtt_read cannot combine channels with channel, generation, or cursor"), {
+                    code: "INVALID_PARAMS"
+                });
+            }
+            if (args.maxBytes !== undefined && args.minBytes !== undefined && args.minBytes > args.maxBytes) {
+                throw Object.assign(new Error("minBytes must not exceed maxBytes"), { code: "INVALID_PARAMS" });
+            }
+            const cap = Math.floor((args.encoding === "base64" ? 28672 : 6400) / (args.channels?.length || 1));
+            const maxBytes = Math.min(args.maxBytes ?? 16384, cap);
+            const params = {
                 ...args,
-                maxBytes: Math.min(
-                    args.maxBytes ?? 16384,
-                    Math.floor((args.encoding === "base64" ? 28672 : 6400) / (args.channels?.length || 1))
-                )
-            },
-            ...(args.waitMs ? { timeoutMs: Math.max(20000, args.waitMs + 15000) } : {})
-        })
+                maxBytes,
+                ...(args.minBytes !== undefined ? { minBytes: Math.min(args.minBytes, maxBytes) } : {})
+            };
+            return {
+                method: "rtt.read",
+                params,
+                ...(args.waitMs ? { timeoutMs: Math.max(20000, args.waitMs + 15000) } : {})
+            };
+        }
     },
     {
         name: "rtt_control",
@@ -53,15 +67,15 @@ const RTT_TOOLS = [
                 action: str("", { enum: ["start", "stop", "configure", "record_start", "record_stop"] }),
                 channels: {
                     type: "array",
-                    description: "configure only: up channels",
+                    description: "configure: up channels",
                     items: { type: "integer", minimum: 0, maximum: 255 },
                     minItems: 1,
                     maxItems: MAX_RTT_CHANNELS,
                     uniqueItems: true
                 },
-                timestamps: bool("configure only"),
-                outputDirectory: str("record_start only", { minLength: 1, maxLength: 512 }),
-                raw: bool("record_start only")
+                timestamps: bool("configure"),
+                outputDirectory: str("record_start", { minLength: 1, maxLength: 512 }),
+                raw: bool("record_start: .bin vs .log")
             },
             ["action"]
         ),

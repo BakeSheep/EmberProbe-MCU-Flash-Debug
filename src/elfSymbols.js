@@ -305,13 +305,19 @@ function encodeValue(value, type) {
         if (typeof value === "bigint") integer = value;
         else if (typeof value === "number") {
             if (!Number.isSafeInteger(value))
-                invalid(`${type} requires a safe integer Number or an exact decimal string: ${value}`);
+                invalid(`${type} requires a safe integer Number or an exact integer string: ${value}`);
             integer = BigInt(value);
-        } else if (typeof value === "string" && /^[+-]?\d+$/.test(value.trim())) {
+        } else if (
+            typeof value === "string" &&
+            /^[+-]?(?:\d+|0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+)$/.test(value.trim())
+        ) {
+            const trimmed = value.trim();
+            const neg = trimmed.startsWith("-");
+            const body = trimmed.replace(/^[+-]/, "");
             try {
-                integer = BigInt(value.trim());
+                integer = neg ? -BigInt(body) : BigInt(body);
             } catch {
-                invalid(`Invalid decimal integer for ${type}: ${value}`);
+                invalid(`Invalid integer for ${type}: ${value}`);
             }
         } else invalid(`${type} requires an integer value: ${value}`);
         const min = type === "u64" ? 0n : -(1n << 63n);
@@ -324,23 +330,32 @@ function encodeValue(value, type) {
     // Number() turns null, "", " ", false, [] and [n] into numbers; a missing value must never write 0.
     if (!(typeof value === "number" || typeof value === "bigint" || (typeof value === "string" && value.trim())))
         invalid(`${type} requires a number or a non-empty numeric string: ${value}`);
+    const isFloat = type === "f32" || type === "f64";
     let number;
-    if (type === "f64" && typeof value === "string") {
+    let explicitNonFinite = false;
+    if (isFloat && typeof value === "string") {
         const alias = value.trim().toLowerCase();
-        if (alias === "nan") number = NaN;
-        else if (alias === "inf" || alias === "+inf") number = Infinity;
-        else if (alias === "-inf") number = -Infinity;
-        else number = Number(value);
-    } else number = Number(value);
-    if (type !== "f64" && !Number.isFinite(number)) invalid(`Value is not a finite number: ${value}`);
-    if (type === "f64" && typeof value === "string" && !value.trim()) invalid(`Value is not a number: ${value}`);
-    if (
-        type === "f64" &&
-        Number.isNaN(number) &&
-        !(typeof value === "number" && Number.isNaN(value)) &&
-        !(typeof value === "string" && value.trim().toLowerCase() === "nan")
-    )
-        invalid(`Value is not a number: ${value}`);
+        if (alias === "nan" || alias === "+nan" || alias === "-nan") {
+            number = NaN;
+            explicitNonFinite = true;
+        } else if (alias === "inf" || alias === "+inf" || alias === "infinity" || alias === "+infinity") {
+            number = Infinity;
+            explicitNonFinite = true;
+        } else if (alias === "-inf" || alias === "-infinity") {
+            number = -Infinity;
+            explicitNonFinite = true;
+        } else {
+            number = Number(value);
+        }
+    } else {
+        number = Number(value);
+        if (isFloat && typeof value === "number" && !Number.isFinite(value)) explicitNonFinite = true;
+    }
+    if (!isFloat && !Number.isFinite(number)) invalid(`Value is not a finite number: ${value}`);
+    if (isFloat) {
+        if (Number.isNaN(number) && !explicitNonFinite) invalid(`Value is not a number: ${value}`);
+        if (!Number.isFinite(number) && !explicitNonFinite) invalid(`Value out of range for ${type}: ${value}`);
+    }
     const ranges = {
         u8: [0, 0xff],
         i8: [-128, 127],
@@ -349,7 +364,7 @@ function encodeValue(value, type) {
         u32: [0, 0xffffffff],
         i32: [-2147483648, 2147483647]
     };
-    if (type !== "f32" && type !== "f64") {
+    if (!isFloat) {
         if (!Number.isInteger(number)) invalid(`${type} requires an integer value: ${value}`);
         const [min, max] = ranges[type];
         if (number < min || number > max) invalid(`Value out of range for ${type}: ${value}`);
@@ -374,7 +389,8 @@ function encodeValue(value, type) {
             view.setInt32(0, number, true);
             break;
         case "f32":
-            if (!Number.isFinite(Math.fround(number))) invalid(`Value out of range for f32: ${value}`);
+            if (!explicitNonFinite && !Number.isFinite(Math.fround(number)))
+                invalid(`Value out of range for f32: ${value}`);
             view.setFloat32(0, number, true);
             break;
         case "f64":
@@ -420,18 +436,19 @@ function decodeValue(bytes, type) {
     return decodeScalarAt(view, 0, type);
 }
 
-// Exact or special text for 64-bit scalars; null for other values.
+// Exact or special text for 64-bit integers and special floating-point values (NaN, ±Infinity, -0).
 function decodeValueText(bytes, type) {
     const need = typeByteLength(type);
     if (!bytes || bytes.length < need) return null;
     const view = new DataView(Uint8Array.from(bytes).buffer);
     if (type === "u64") return view.getBigUint64(0, true).toString(10);
     if (type === "i64") return view.getBigInt64(0, true).toString(10);
-    if (type === "f64") {
-        const value = view.getFloat64(0, true);
+    if (type === "f32" || type === "f64") {
+        const value = type === "f32" ? view.getFloat32(0, true) : view.getFloat64(0, true);
         if (Number.isNaN(value)) return "NaN";
         if (value === Infinity) return "Infinity";
         if (value === -Infinity) return "-Infinity";
+        if (Object.is(value, -0)) return "-0";
     }
     return null;
 }
@@ -504,6 +521,24 @@ function nearestFunction(functions, address, machine = EM_ARM) {
 // (callers cut the member suffix off it), and scope:{file:'main.c',name:'cfg'} resolves it by compilation unit.
 function parseMemberPath(pathStr) {
     const str = String(pathStr || "").trim();
+    if (!str) return null;
+    // Support C-style pointer dereference syntax: *ptr, **ptr, (*ptr).field, (*ptr)[0].
+    if (str.startsWith("*")) {
+        const inner = parseMemberPath(str.slice(1).trim());
+        if (!inner) return null;
+        return { ...inner, segments: [...inner.segments, { kind: "dereference" }] };
+    }
+    if (str.startsWith("(*")) {
+        const close = str.indexOf(")");
+        if (close > 2) {
+            const inner = parseMemberPath(str.slice(1, close).trim());
+            const suffix = str.slice(close + 1);
+            if (inner && (!suffix || /^(\.|\[|->)/.test(suffix))) {
+                const tail = suffix ? parseMemberPath("__root__" + suffix) : { segments: [] };
+                if (tail) return { ...inner, segments: [...inner.segments, ...tail.segments] };
+            }
+        }
+    }
     const scope = variableScope(str);
     if (scope) {
         const inner = parseMemberPath(scope.name);
@@ -514,7 +549,7 @@ function parseMemberPath(pathStr) {
             scope: { file: scope.file, name: inner.base }
         };
     }
-    if (!str || !/^[A-Za-z_]/.test(str)) return null;
+    if (!/^[A-Za-z_]/.test(str)) return null;
     // Matches baseName followed by .member or [index/range/*]. base may be a C++ qualified name (ns::Foo::bar), a
     // template name (Holder<int>::object) or a mangled name (_Z...).
     let depth = 0;
@@ -526,7 +561,7 @@ function parseMemberPath(pathStr) {
         } else if (ch === ">") {
             if (depth <= 0) return null;
             depth--;
-        } else if (depth === 0 && ch === "." && /^\.\d+(?=\.|\[|$)/.test(str.slice(i))) {
+        } else if (depth === 0 && ch === "." && /^\.\d+(?=\.|\[|->|$)/.test(str.slice(i))) {
             // GCC C function statics retain their numeric ELF suffix in the base.
             i += str.slice(i).match(/^\.\d+/)[0].length - 1;
         } else if (depth === 0 && (ch === "." || ch === "[" || str.slice(i, i + 2) === "->")) {
@@ -989,7 +1024,13 @@ function decodeComposite(bytes, layout, symbol = {}) {
                 typeName: lyt.typeName,
                 byteSize: lyt.byteSize,
                 offset,
-                elementType: elemType,
+                elementType: {
+                    kind: elemType.kind,
+                    typeName: elemType.typeName || "",
+                    byteSize: elemType.byteSize || 0,
+                    ...(elemType.watchType ? { watchType: elemType.watchType } : {}),
+                    ...(elemType.isPointer ? { isPointer: true, pointerTarget: elemType.pointerTarget } : {})
+                },
                 ...(lyt.truncated ? { truncated: true } : {}),
                 ...(elemType.unobservable && !elements.length ? { unobservable: elemType.unobservable } : {}),
                 dimensions: lyt.dimensions,

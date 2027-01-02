@@ -558,9 +558,9 @@ class WebviewHostManager {
         return entry.handle;
     }
 
-    setVisibility(viewId, visible) {
+    setVisibility(viewId, visible, active = visible) {
         if (typeof visible !== "boolean") return;
-        this._views.get(viewId)?.setVisibility(visible);
+        this._views.get(viewId)?.setVisibility(visible, typeof active === "boolean" ? active : visible);
     }
 
     closePanel(viewId) {
@@ -630,7 +630,10 @@ class WebviewHostManager {
                     if (ws.send({ kind: "message", data: message })) delivered = true;
                 }
                 if (!delivered) {
-                    if (pendingMessages.length >= MAX_PENDING_MESSAGES) pendingMessages.shift();
+                    if (pendingMessages.length >= MAX_PENDING_MESSAGES) {
+                        pendingMessages.shift();
+                        entryState.droppedMessages = true;
+                    }
                     pendingMessages.push(message);
                 }
                 return delivered;
@@ -684,6 +687,7 @@ class WebviewHostManager {
             }
         };
 
+        const entryState = { droppedMessages: false };
         return {
             viewId,
             viewType,
@@ -691,6 +695,7 @@ class WebviewHostManager {
             handle,
             sockets,
             pendingMessages,
+            entryState,
             get title() {
                 return title;
             },
@@ -699,10 +704,11 @@ class WebviewHostManager {
             setState: (next) => {
                 state = next && typeof next === "object" ? next : {};
             },
-            setVisibility: (visible) => {
-                if (disposed || handle.visible === visible) return;
+            setVisibility: (visible, active = visible) => {
+                const nextActive = visible ? active !== false : false;
+                if (disposed || (handle.visible === visible && handle.active === nextActive)) return;
                 handle.visible = visible;
-                handle.active = visible;
+                handle.active = nextActive;
                 if (kind === "panel") onDidChangeViewState.fire({ webviewPanel: handle });
                 else onDidChangeVisibility.fire();
             },
@@ -873,7 +879,11 @@ class WebviewHostManager {
         entry.sockets.add(ws);
         this._sockets.add(ws);
         ws.send({ kind: "theme", themeKind: this._themeKind, css: this._themeCss });
-        if (entry.pendingMessages.length) {
+        if (entry.entryState?.droppedMessages) {
+            entry.entryState.droppedMessages = false;
+            entry.pendingMessages.length = 0;
+            ws.send({ kind: "reload" });
+        } else if (entry.pendingMessages.length) {
             const queued = entry.pendingMessages.splice(0);
             for (const msg of queued) ws.send({ kind: "message", data: msg });
         }

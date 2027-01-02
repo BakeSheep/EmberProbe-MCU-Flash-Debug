@@ -22,11 +22,21 @@ const PROBE_TOOLS = [
         resolveMethod: (args) => (args?.scanTargets === true ? "probe.scan.targets" : "probe.list"),
         request: (args) => {
             if (args.scanTargets === true) {
+                if (args.family !== undefined || args.vidPid !== undefined) {
+                    throw Object.assign(new Error("probe_list(scanTargets=true) does not accept family or vidPid"), {
+                        code: "INVALID_PARAMS"
+                    });
+                }
                 return {
                     method: "probe.scan.targets",
                     params: args.deviceId ? { deviceId: args.deviceId } : {},
                     timeoutMs: 60000
                 };
+            }
+            if (args.deviceId !== undefined) {
+                throw Object.assign(new Error("deviceId applies only when scanTargets is true"), {
+                    code: "INVALID_PARAMS"
+                });
             }
             const params = {};
             if (args.family !== undefined) params.family = args.family;
@@ -69,14 +79,29 @@ const PROBE_TOOLS = [
         methods: ["chip.read"],
         hardware: true,
         inputSchema: object({
-            sections: { type: "array", items: str("", { enum: ["identity", "debug", "runtime"] }) },
-            fields: strings()
+            sections: {
+                type: "array",
+                minItems: 1,
+                uniqueItems: true,
+                items: str("", { enum: ["identity", "debug", "runtime"] })
+            },
+            fields: strings("", { minItems: 1 })
         }),
         resolveMethod: () => "chip.read",
-        request: (args) => ({
-            method: "chip.read",
-            params: { sections: args.sections || (args.fields?.length ? [] : ["identity"]), fields: args.fields || [] }
-        })
+        request: (args) => {
+            if (Array.isArray(args.sections) && !args.sections.length) {
+                throw Object.assign(new Error("sections must contain at least one section"), {
+                    code: "INVALID_PARAMS"
+                });
+            }
+            return {
+                method: "chip.read",
+                params: {
+                    sections: args.sections || (args.fields?.length ? [] : ["identity"]),
+                    fields: args.fields || []
+                }
+            };
+        }
     },
     {
         name: "fault_read",

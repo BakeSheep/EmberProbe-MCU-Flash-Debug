@@ -286,6 +286,101 @@ const { createAgentRoutes } = require("../src/services/agentRoutes");
             archive.clear("chart");
             await assert.rejects(query({ cursor: first.nextCursor }), { code: "HISTORY_CURSOR_STALE" });
         });
+
+        await scenario(
+            "Cursor preserves maxPoints, FFT exposes DC + validates series, and clear works headless",
+            async () => {
+                host._focusedLivePanel = () => null;
+                host._livePanels.clear();
+                host._debugSamplingScope = () => "dc_scope";
+                const items = [
+                    { name: "dc_4hz", type: "f32" },
+                    { name: "big_u64", type: "u64" }
+                ];
+                host._historyFeed.itemsByScope = new Map([["dc_scope", items]]);
+                host._historyFeed.clear = async (entry) => {
+                    archive.clear(host._debugSamplingScope(entry.watchKey));
+                    return (entry.historyRevision = (entry.historyRevision || 0) + 1);
+                };
+                host._sampling.agentChart = { watchKey: "dc_scope", archiveOnly: true, historyItems: items };
+                for (let i = 0; i < 128; i++) {
+                    const t = 20000 + i * 8; // 125 Hz
+                    const v = 2.0 + Math.sin((2 * Math.PI * 4 * i) / 125);
+                    archive.append(
+                        [
+                            { name: "dc_4hz [f32]", value: v, valueText: String(v) },
+                            {
+                                name: "big_u64 [u64]",
+                                value: Number(9007199254740993n + BigInt(i)),
+                                valueText: String(9007199254740993n + BigInt(i))
+                            }
+                        ],
+                        t,
+                        "dc_scope"
+                    );
+                }
+                archive.append(
+                    [{ name: "dc_4hz [f32]", value: null, valueText: "<unavailable: bad>" }],
+                    21024,
+                    "dc_scope"
+                );
+                await archive.flush();
+
+                // Cursor preserves maxPoints = 5 across continuation without passing maxPoints again.
+                const p1 = await query({ variables: ["dc_4hz"], from: 20000, to: 21050, maxPoints: 5 });
+                assert.equal(p1.points.length, 5);
+                assert.ok(p1.nextCursor);
+                const p2 = await query({ cursor: p1.nextCursor });
+                assert.equal(p2.points.length, 5, "continuation keeps original maxPoints instead of reverting to 200");
+
+                // Large u64 summary is numeric (not nonNumeric) and <unavailable> is missing (not nonNumeric).
+                const sum = await query({
+                    variables: ["dc_4hz", "big_u64"],
+                    from: 20000,
+                    to: 21050,
+                    summaryOnly: true
+                });
+                assert.equal(sum.summary[0].nonNumeric, 0, "<unavailable> must not be counted as nonNumeric");
+                assert.equal(sum.summary[1].nonNumeric, 0, "u64 > 2^53 must not be counted as nonNumeric");
+                assert.equal(sum.summary[1].min, "9007199254740993");
+
+                // Fallback scanHistory works even when chartHistory worker is marked failed.
+                const prevFailed = worker.failed;
+                worker.failed = true;
+                try {
+                    const fallbackSum = await query({
+                        variables: ["dc_4hz"],
+                        from: 20000,
+                        to: 21050,
+                        summaryOnly: true
+                    });
+                    assert.equal(fallbackSum.summary[0].count, 128);
+                } finally {
+                    worker.failed = prevFailed;
+                }
+
+                // FFT accepts "name [type]", exposes dc + dcMagnitude on removeDc: false, rejects unknown series,
+                // and runs concurrently without cancelling itself.
+                const [fftA, fftB] = await Promise.all([
+                    routes["chart.fft"]({ variables: ["dc_4hz [f32]"], from: 20000, to: 21050, removeDc: false }),
+                    routes["chart.fft"]({ variables: ["dc_4hz"], from: 20000, to: 21050, removeDc: true })
+                ]);
+                assert.equal(fftA.series[0].status, "ok");
+                assert.ok(Math.abs(fftA.series[0].dc - 2.0) < 0.05);
+                assert.ok(Math.abs(fftA.series[0].dcMagnitude - 2.0) < 0.05);
+                assert.equal(fftA.series[0].removeDc, false);
+                assert.ok(Math.abs(fftB.series[0].dc - 2.0) < 0.05);
+                assert.equal(fftB.series[0].dcMagnitude, undefined);
+                await assert.rejects(routes["chart.fft"]({ variables: ["no_such_var"], from: 20000, to: 21050 }), {
+                    code: "CSV_SERIES_NOT_FOUND"
+                });
+
+                // Headless chart_history_clear works without panelId.
+                const cleared = await routes["chart.history.clear"]({});
+                assert.equal(cleared.omitPanelId, true);
+                assert.equal(archive.status("dc_scope").rows, 0);
+            }
+        );
     } finally {
         await worker.dispose();
         await archive.dispose();

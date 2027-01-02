@@ -340,4 +340,59 @@ scenario("Decode real ARM bitfields, UTF characters and anonymous union members"
     }
 });
 
+{
+    // Compact elementType in decodeComposite, object-map paging in resultPages, and exact u64/-0 summaries.
+    const nestedLayout = {
+        kind: "array",
+        typeName: "Item[2]",
+        byteSize: 16,
+        totalElements: 2,
+        dimensions: [2],
+        elementType: {
+            kind: "struct",
+            typeName: "Item",
+            byteSize: 8,
+            compositeLayout: {
+                kind: "struct",
+                typeName: "Item",
+                byteSize: 8,
+                members: [
+                    { name: "a", offset: 0, byteSize: 4, watchType: "u32", kind: "scalar" },
+                    { name: "b", offset: 4, byteSize: 4, watchType: "u32", kind: "scalar" }
+                ]
+            }
+        }
+    };
+    const decoded = decodeComposite(Buffer.alloc(16), nestedLayout, { name: "items" });
+    assert.strictEqual(decoded.elementType.compositeLayout, undefined, "decoded array must not duplicate DWARF schema");
+
+    const { createResultPages } = require("../src/mcp/resultPages");
+    const { FakeClock } = require("./helpers/fake-clock");
+    const pages = createResultPages(new FakeClock());
+    const hugeValues = {};
+    for (let i = 0; i < 60; i++) hugeValues[`v_${i}`] = { payload: "x".repeat(1200), index: i };
+    const p1 = pages.first("scope", { timestamp: 1, values: hugeValues }, "variables.read");
+    assert.ok(p1.resultCursor, "oversized values map must paginate");
+    assert.ok(p1.values && !p1.jsonPart, "values map uses structured object pagination instead of raw jsonPart");
+    assert.strictEqual(p1.resultTotal, 60);
+    const p2 = pages.read("scope", p1.resultCursor);
+    assert.ok(p2.values && Object.keys(p2.values).length > 0);
+
+    const { newSummary, addValue } = require("../src/services/agentHistory");
+    const u64Summary = newSummary();
+    addValue(u64Summary, "18446744073709551614");
+    addValue(u64Summary, "18446744073709551615");
+    assert.strictEqual(u64Summary.count, 2);
+    assert.strictEqual(u64Summary.nonNumeric, 0);
+    assert.strictEqual(u64Summary.min, "18446744073709551614");
+    assert.strictEqual(u64Summary.max, "18446744073709551615");
+    assert.strictEqual(u64Summary.last, "18446744073709551615");
+
+    const negZeroSummary = newSummary();
+    addValue(negZeroSummary, -0);
+    assert.ok(Object.is(negZeroSummary.min, -0));
+    assert.ok(Object.is(negZeroSummary.max, -0));
+    assert.ok(Object.is(negZeroSummary.last, -0));
+}
+
 console.log("Composite decode & navigation tests passed");

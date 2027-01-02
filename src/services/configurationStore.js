@@ -4,7 +4,7 @@ const fs = require("fs");
 const { configuredFrequencyHz } = require("../samplingFrequency");
 const path = require("path");
 const { isDeepStrictEqual } = require("node:util");
-const { AjvJsonSchemaValidator } = require("@modelcontextprotocol/sdk/validation/ajv-provider.js");
+const { createSchemaValidator } = require("../schemaValidator");
 const { ELF_EXTENSIONS } = require("../hardware/targetDetection");
 const { SETTINGS, SETTING_SCHEMAS, HOST_CONFIRMATION_KEYS, AGENT_FORBIDDEN_KEYS } = require("../workspaceSettings");
 const { normalizeRttSettings, resolveControlBlock } = require("../rttControlBlock");
@@ -14,6 +14,11 @@ const { configuredBackend, configuredNativeHelper } = require("./hardwareBackend
 
 const STATE_KEYS = { elf: "elfPath", svd: "svdPath", mcu: "mcuCore", debugger: "debugger", iocPath: "iocPath" };
 let validateSettings;
+
+function normalizeConfigKey(key) {
+    if (typeof key !== "string") return "";
+    return key.startsWith("emberprobe.") ? key.slice("emberprobe.".length) : key;
+}
 
 function normalizeCfgName(key, value) {
     if (typeof value !== "string") return value;
@@ -67,6 +72,7 @@ class ConfigurationStore {
         this.fullAccess = options.fullAccess || (() => false);
         this.getBackendRouter = options.getBackendRouter || null;
         this.getBackendRegistry = options.getBackendRegistry || null;
+        this.getMaxFrequencyHz = options.getMaxFrequencyHz || null;
         this._fallbackRouter = null;
         this.revision = 0;
     }
@@ -83,6 +89,15 @@ class ConfigurationStore {
         const cfg = frontendConfiguration(this.vscode);
         const folder = this.vscode.workspace.workspaceFolders?.[0];
         const resource = folder ? frontendConfiguration(this.vscode, folder.uri) : cfg;
+        let maxFrequencyHz;
+        if (this.getMaxFrequencyHz && !this._resolvingMaxFreq) {
+            this._resolvingMaxFreq = true;
+            try {
+                maxFrequencyHz = this.getMaxFrequencyHz();
+            } finally {
+                this._resolvingMaxFreq = false;
+            }
+        }
         return {
             ...Object.fromEntries(
                 Object.entries(SETTINGS).map(([key, definition]) => [
@@ -98,7 +113,7 @@ class ConfigurationStore {
             backend: configuredBackend(cfg, this.getBackendRegistry?.(), this.context.workspaceState),
             probeRsNativePath: configuredNativeHelper(cfg),
             iocPath: this.context.workspaceState.get("mcu.iocPath") || "",
-            sampleFrequencyHz: configuredFrequencyHz(cfg)
+            sampleFrequencyHz: configuredFrequencyHz(cfg, maxFrequencyHz)
         };
     }
 
@@ -223,7 +238,18 @@ class ConfigurationStore {
         };
         const router = this._router();
         const settings = {};
-        for (const [key, value] of Object.entries(values)) {
+        const seenKeys = new Set();
+        for (const [rawKey, value] of Object.entries(values)) {
+            const key = normalizeConfigKey(rawKey);
+            if (!key)
+                throw Object.assign(new Error("Unsupported configuration key: " + rawKey), {
+                    code: "UNSUPPORTED_CONFIG"
+                });
+            if (seenKeys.has(key))
+                throw Object.assign(new Error(`Duplicate configuration key: ${key}`), {
+                    code: "INVALID_CONFIG_VALUE"
+                });
+            seenKeys.add(key);
             if (AGENT_FORBIDDEN_KEYS.has(key))
                 throw Object.assign(
                     new Error(`Configuration key cannot be modified through the Agent Bridge: ${key}`),
@@ -234,7 +260,9 @@ class ConfigurationStore {
                 );
             if (Object.hasOwn(SETTINGS, key)) settings[key] = normalizeSetting(key, value, router);
             else if (!Object.hasOwn(STATE_KEYS, key))
-                throw Object.assign(new Error("Unsupported configuration key: " + key), { code: "UNSUPPORTED_CONFIG" });
+                throw Object.assign(new Error("Unsupported configuration key: " + rawKey), {
+                    code: "UNSUPPORTED_CONFIG"
+                });
             else if (key === "iocPath")
                 addState(key, await require("./cubemxEnvironment").workspaceIoc(this.vscode, value));
             else if (key === "elf") addState(key, this.workspacePath(value, ELF_EXTENSIONS));
@@ -255,7 +283,7 @@ class ConfigurationStore {
                 addState(key, normalized);
             }
         }
-        validateSettings ||= new AjvJsonSchemaValidator().getValidator({ type: "object", properties: SETTING_SCHEMAS });
+        validateSettings ||= createSchemaValidator().getValidator({ type: "object", properties: SETTING_SCHEMAS });
         const validation = validateSettings(settings);
         if (!validation.valid)
             throw Object.assign(new Error(validation.errorMessage), { code: "INVALID_CONFIG_VALUE" });

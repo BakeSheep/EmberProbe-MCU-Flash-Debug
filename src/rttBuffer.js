@@ -20,7 +20,10 @@ function utf8Boundary(bytes, end) {
     }
     if (lead < 0) return end;
     const byte = bytes[lead];
-    const width = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+    // Only valid UTF-8 lead bytes (0xC2..0xF4) start multi-byte sequences; 0xC0..0xC1 and 0xF5..0xFF
+    // (including SEGGER virtual terminal marker 0xFF) are never valid lead bytes and must not be held back.
+    const width =
+        byte >= 0xf0 && byte <= 0xf4 ? 4 : byte >= 0xe0 && byte <= 0xef ? 3 : byte >= 0xc2 && byte <= 0xdf ? 2 : 1;
     return width > continuation + 1 ? lead : end;
 }
 

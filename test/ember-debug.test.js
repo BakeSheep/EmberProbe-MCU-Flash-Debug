@@ -1,6 +1,7 @@
 "use strict";
 const assert = require("assert");
 const { assertColumn, rejectsCode, throwsCode } = require("./helpers/assertions");
+const { scenario } = require("./helpers/scenario");
 const { EventEmitter } = require("events");
 const { PassThrough } = require("stream");
 const { MiClient, parseRecord, quote } = require("../src/debug/mi");
@@ -424,6 +425,67 @@ function session() {
     const selIdx = tcp.mi.commands.indexOf("-target-select extended-remote 127.0.0.1:3333");
     assert(rtIdx >= 0 && rtIdx < selIdx, "TCP debug session sets remotetimeout 10 before -target-select");
     await tcp.adapter.close();
+
+    await scenario(
+        "Reject stepping a blocked RTOS task and clean up HW breakpoints + resume on managed stop",
+        async () => {
+            const blocked = session();
+            blocked.mi.threads = [
+                { id: "1", name: "IDLE" },
+                { id: "2", name: "Worker" }
+            ];
+            await blocked.adapter.handle("launch", { ...config, rtos: "FreeRTOS" });
+            blocked.adapter.onRecord({
+                kind: "*",
+                class: "stopped",
+                data: { reason: "breakpoint-hit", "thread-id": "2" }
+            });
+            for (const cmd of ["next", "stepIn", "stepOut"]) {
+                await rejectsCode(blocked.adapter.handle(cmd, { threadId: 1 }), "DEBUG_THREAD_NOT_CURRENT");
+            }
+            await blocked.adapter.handle("setFunctionBreakpoints", { breakpoints: [{ name: "main" }] });
+            const listed = await blocked.adapter.handle("emberprobe.listBreakpoints", {});
+            assert.strictEqual(listed.functions.length, 1);
+            assert.strictEqual(listed.functions[0].verified, true);
+            await blocked.adapter.handle("disconnect", { terminateDebuggee: false });
+            assert(
+                blocked.mi.commands.some((c) => c.startsWith("-break-delete ")),
+                "disconnect clears HW breakpoints"
+            );
+            assert(
+                blocked.mi.commands.some((c) => c.includes("monitor resume")),
+                "managed OpenOCD resumes target on stop"
+            );
+            await blocked.adapter.close();
+        }
+    );
+
+    await scenario("Hover evaluate enforces may-call-functions off and rewrites std::array subscripts", async () => {
+        const ev = session();
+        await ev.adapter.handle("launch", { ...config });
+        ev.adapter.onRecord({ kind: "*", class: "stopped", data: { reason: "breakpoint-hit", "thread-id": "1" } });
+        ev.adapter.mayCallFunctionsDirty = true;
+        const origCmd = ev.mi.command.bind(ev.mi);
+        ev.mi.command = async (cmd) => {
+            ev.mi.commands.push(cmd);
+            if (cmd === "-gdb-show may-call-functions") return { value: "on" };
+            if (cmd === "-gdb-set may-call-functions off" || cmd === "-gdb-set may-call-functions on") return {};
+            if (cmd.startsWith("-var-create") && cmd.includes("g_nestedTrend[0][1]")) {
+                return { name: "var_empty", value: "", numchild: "0", type: "int" };
+            }
+            if (cmd.startsWith("-data-evaluate-expression") && cmd.includes("_M_elems[0]._M_elems[1]")) {
+                return { value: "42" };
+            }
+            if (cmd.startsWith("-data-evaluate-expression") && cmd.includes("g_nestedTrend[0][1]")) {
+                throw new Error("Cannot call function operator[] while may-call-functions is off");
+            }
+            return origCmd(cmd);
+        };
+        const res = await ev.adapter.handle("evaluate", { expression: "app::g_nestedTrend[0][1]", context: "hover" });
+        assert.strictEqual(res.result, "42");
+        assert(ev.mi.commands.includes("-gdb-set may-call-functions off"));
+        await ev.adapter.close();
+    });
 
     console.log("Independent EmberProbe MI and DAP tests passed");
 })().catch((error) => {

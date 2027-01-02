@@ -38,9 +38,7 @@ class NativeRttStream {
                 if (!this.active) return;
                 const chunks = result?.chunks;
                 const completed =
-                    result?.failedChannel === undefined
-                        ? this.channels.length
-                        : this.channels.indexOf(result.failedChannel);
+                    result?.failedChannel == null ? this.channels.length : this.channels.indexOf(result.failedChannel);
                 if (!Array.isArray(chunks) || chunks.length !== completed) throw new Error("Invalid native RTT batch");
                 let remaining = 4096;
                 for (const [index, chunk] of chunks.entries()) {

@@ -30,14 +30,32 @@ const DEBUG_TOOLS = [
         },
         request: (args) => {
             const action = args.action || "snapshot";
-            if (action === "breakpoints") return { method: "debug.breakpoints.list", params: {} };
+            const disallow = (keys) => {
+                const bad = keys.filter((key) => args[key] !== undefined);
+                if (bad.length) {
+                    throw Object.assign(
+                        new Error(`debug_inspect(action='${action}') does not accept: ${bad.join(", ")}`),
+                        { code: "INVALID_PARAMS" }
+                    );
+                }
+            };
+            if (action === "breakpoints") {
+                disallow(["threadId", "frames", "frame", "reference", "start", "count", "filter"]);
+                return { method: "debug.breakpoints.list", params: {} };
+            }
             if (action === "snapshot") {
+                disallow(["frame", "reference", "start", "filter"]);
                 const params = {};
                 if (args.threadId !== undefined) params.threadId = args.threadId;
                 if (args.frames !== undefined) params.frames = args.frames;
                 if (args.count !== undefined) params.count = args.count;
                 return { method: "debug.snapshot", params };
             }
+            if (action === "threads")
+                disallow(["frames", "threadId", "frame", "reference", "start", "count", "filter"]);
+            else if (action === "stack") disallow(["frames", "frame", "reference", "filter"]);
+            else if (action === "scopes") disallow(["frames", "threadId", "reference", "start", "count", "filter"]);
+            else if (action === "variables") disallow(["frames", "threadId", "frame"]);
             const { frames: _frames, ...rest } = args;
             return { method: "debug.inspect", params: { ...rest, action } };
         }

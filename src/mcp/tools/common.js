@@ -66,11 +66,17 @@ const cubemx2Operation = object(
 
 const cubemx2CandidateHash = str("", { pattern: "^[0-9a-f]{64}$" });
 
+const ISO_UTC_OR_OFFSET = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/i;
+
 function timestamp(value, name) {
     if (value === undefined) return undefined;
+    if (typeof value === "string" && !ISO_UTC_OR_OFFSET.test(value))
+        throw Object.assign(new Error(`${name} must be epoch milliseconds or an ISO 8601 timestamp with a timezone`), {
+            code: "INVALID_CSV_RANGE"
+        });
     const parsed = typeof value === "number" ? value : Date.parse(value);
     if (!Number.isFinite(parsed))
-        throw Object.assign(new Error(`${name} must be epoch milliseconds or an ISO 8601 timestamp`), {
+        throw Object.assign(new Error(`${name} must be epoch milliseconds or an ISO 8601 timestamp with a timezone`), {
             code: "INVALID_CSV_RANGE"
         });
     return parsed;
@@ -89,8 +95,46 @@ function sampleTooLong(count, intervalMs) {
     });
 }
 
-function candidateHash(file) {
-    return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+const MAX_CANDIDATE_BYTES = 1024 * 1024;
+
+function candidateHash(file, workspace) {
+    const resolved = workspace ? path.resolve(workspace, file) : path.resolve(file);
+    let stat;
+    try {
+        stat = fs.statSync(resolved);
+    } catch (error) {
+        if (error?.code === "ENOENT" || error?.code === "ENOTDIR") {
+            throw Object.assign(new Error(`Candidate file does not exist: ${resolved}`), {
+                code: "FILE_NOT_FOUND",
+                stage: "validation"
+            });
+        }
+        throw error;
+    }
+    if (!stat.isFile()) {
+        throw Object.assign(new Error(`Candidate path must be a regular file: ${resolved}`), {
+            code: "INVALID_PARAMS",
+            stage: "validation"
+        });
+    }
+    if (workspace) {
+        const workspaceReal = fs.realpathSync(workspace);
+        const fileReal = fs.realpathSync(resolved);
+        const rel = path.relative(workspaceReal, fileReal);
+        if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
+            throw Object.assign(new Error("Candidate path must be inside the current workspace"), {
+                code: "PATH_OUTSIDE_WORKSPACE",
+                stage: "validation"
+            });
+        }
+    }
+    if (stat.size > MAX_CANDIDATE_BYTES) {
+        throw Object.assign(new Error(`Candidate file exceeds ${MAX_CANDIDATE_BYTES} byte limit`), {
+            code: "REQUEST_TOO_LARGE",
+            stage: "validation"
+        });
+    }
+    return crypto.createHash("sha256").update(fs.readFileSync(resolved)).digest("hex");
 }
 
 function workspacePath(context, file) {

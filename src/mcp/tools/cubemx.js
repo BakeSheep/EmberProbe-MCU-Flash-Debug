@@ -16,7 +16,7 @@ function cubemxRequest(method, args, context, timeoutMs = 30000) {
     const params = {};
     if (args.candidatePath) {
         params.candidatePath = workspacePath(context, args.candidatePath);
-        params.candidateHash = candidateHash(params.candidatePath);
+        params.candidateHash = candidateHash(params.candidatePath, context?.workspace);
     } else if (args.candidateHash) params.candidateHash = args.candidateHash;
     params.requestId = args.requestId || crypto.randomUUID();
     return { method, params, timeoutMs };
@@ -86,13 +86,29 @@ const CUBEMX_TOOLS = [
         request: (args) => {
             const mode = args.mode || "summary";
             if (mode === "status") {
+                if (args.prefix !== undefined) {
+                    throw Object.assign(new Error("prefix does not apply to cubemx_inspect(mode='status')"), {
+                        code: "INVALID_PARAMS"
+                    });
+                }
                 const params = {};
                 if (args.operationId !== undefined) params.operationId = args.operationId;
                 if (args.requestId !== undefined) params.requestId = args.requestId;
                 params.summary = args.summary ?? true;
                 return { method: "cubemx.status", params };
             }
+            if (args.operationId !== undefined || args.requestId !== undefined || args.summary !== undefined) {
+                throw Object.assign(
+                    new Error("operationId, requestId, and summary apply only to cubemx_inspect(mode='status')"),
+                    { code: "INVALID_PARAMS" }
+                );
+            }
             if (mode === "commands" || mode === "quick_check") {
+                if (args.prefix !== undefined) {
+                    throw Object.assign(new Error(`prefix does not apply to cubemx_inspect(mode='${mode}')`), {
+                        code: "INVALID_PARAMS"
+                    });
+                }
                 return { method: "cubemx.inspect", params: { mode } };
             }
             return {
@@ -244,14 +260,14 @@ const CUBEMX_TOOLS = [
             ...object(
                 {
                     name: str("", { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$" }),
-                    directory: str("New/empty relative dir", { maxLength: 512 }),
-                    mcu: str("Classic .ioc MCU, e.g. STM32F407VGTx", {
+                    directory: str("Relative dir", { maxLength: 512 }),
+                    mcu: str(".ioc MCU (e.g. STM32F407VGTx)", {
                         pattern: "^STM32[A-Za-z0-9()_-]{4,40}$"
                     }),
-                    cpn: str("CubeMX2 .ioc2 CPN, e.g. STM32C593RGT6", {
+                    cpn: str(".ioc2 CPN (e.g. STM32C593RGT6)", {
                         pattern: "^STM32[A-Z0-9]{4,32}$"
                     }),
-                    content: str("Existing .ioc text", { minLength: 1, maxLength: 1048576 }),
+                    content: str(".ioc text", { minLength: 1, maxLength: 1048576 }),
                     confirmationId: confirmation.confirmationId
                 },
                 ["name"]

@@ -75,13 +75,24 @@ async function describeVariable(host, { name, start, count }) {
     if (typeof name !== "string" || !name.trim() || name.length > 512) throw invalid("Provide one ELF symbol");
     start = integer(start, 0, 0, 10000000, "start");
     count = integer(count, 50, 1, 200, "count");
-    const result = await host._elfView.prepareLayouts([name]);
-    const symbol = createSymbolResolver(result.symbols)(name, name);
-    const layout = symbol.compositeLayout;
+    const elfSymbols = require("../elfSymbols");
+    const parsed = elfSymbols.parseMemberPath(name);
+    const baseName = parsed ? parsed.base : name;
+    const result = await host._elfView.prepareLayouts([baseName]);
+    const symbol = createSymbolResolver(result.symbols)(baseName, name);
+    let layout = symbol.compositeLayout;
+    let targetNode = null;
+    if (parsed?.segments?.length && layout) {
+        const resolved = elfSymbols.resolveLayoutPath(symbol, layout, parsed);
+        if (resolved) {
+            targetNode = resolved.node;
+            layout = resolved.node.compositeLayout || (resolved.node.kind === "array" ? resolved.node : null);
+        }
+    }
     const children = layout?.members || [];
     const members = children
         .slice(start, start + count)
-        .map(({ name, offset, byteSize, typeName, watchType, bitSize, bitOffset, compositeLayout }) => ({
+        .map(({ name, offset, byteSize, typeName, watchType, bitSize, bitOffset, compositeLayout, unobservable }) => ({
             name,
             offset,
             byteSize,
@@ -89,16 +100,21 @@ async function describeVariable(host, { name, start, count }) {
             watchType,
             bitSize,
             bitOffset,
-            kind: compositeLayout?.kind
+            kind: compositeLayout?.kind,
+            ...(unobservable ? { unobservable } : {})
         }));
+    const length = layout?.totalElements ?? layout?.length;
+    const elementSize = layout?.elementType?.byteSize ?? layout?.elementSize;
     return fitPage(
         {
             ...describe(symbol),
-            typeName: symbol.typeName,
+            ...(parsed?.segments?.length ? { requestedPath: name } : {}),
+            typeName: targetNode?.typeName || symbol.typeName,
             origin: symbol.origin,
-            kind: layout?.kind,
-            length: layout?.length,
-            elementSize: layout?.elementSize,
+            kind: layout?.kind || targetNode?.kind,
+            ...(length !== undefined ? { length } : {}),
+            ...(elementSize !== undefined ? { elementSize } : {}),
+            ...(targetNode?.unobservable ? { unobservable: targetNode.unobservable } : {}),
             start,
             total: children.length,
             members,

@@ -78,8 +78,23 @@ function cleanupStaleSamplingArchives(parentDir, currentPid = process.pid, isAli
 }
 
 function sampleValueText(sample) {
-    if (sample.value == null && (sample.valueText == null || sample.valueText === "-")) return null;
-    if (sample.valueText != null) return String(sample.valueText);
+    if (sample.value == null) {
+        if (sample.valueText == null || sample.valueText === "-") return null;
+        if (/^<unavailable\b/i.test(String(sample.valueText).trim())) return null;
+        return String(sample.valueText);
+    }
+    if (sample.stringPreview) {
+        if (typeof sample.value === "number" && Object.is(sample.value, -0)) return "-0";
+        return String(sample.value);
+    }
+    if (sample.valueText != null) {
+        const text = String(sample.valueText);
+        if (/^<unavailable\b/i.test(text.trim())) {
+            if (typeof sample.value === "number" && Object.is(sample.value, -0)) return "-0";
+            return String(sample.value);
+        }
+        return text;
+    }
     if (typeof sample.value === "number" && Object.is(sample.value, -0)) return "-0";
     return String(sample.value);
 }
@@ -718,6 +733,11 @@ class SamplingArchive {
             if (outputBytes > maxOutputBytes) throw tooLarge();
             await output.write(header);
             const columns = new Map(names.map((name, index) => [name, index])),
+                fromByCol = names.map((name) =>
+                    Number.isFinite(request.channelFilters?.[name]?.historyFromMs)
+                        ? request.channelFilters[name].historyFromMs
+                        : -Infinity
+                ),
                 cells = new Array(names.length).fill(""),
                 present = new Array(names.length).fill(false),
                 channelColumn = [];
@@ -740,7 +760,13 @@ class SamplingArchive {
                 lastValueOnly: true,
                 definition(type, id, state) {
                     if (type === 1 && state.scopes[id] === scope) scopeId = id;
-                    if (type === 2) channelColumn[id] = columns.get(state.channels[id].key) ?? -1;
+                    if (type === 2) {
+                        const channel = state.channels[id];
+                        const col = columns.get(channel.key) ?? -1;
+                        const filter = col >= 0 ? request.channelFilters?.[channel.key] : null;
+                        channelColumn[id] =
+                            filter?.identity && channel.identity && channel.identity !== filter.identity ? -1 : col;
+                    }
                 },
                 row(at, next, rowScope, rowGeneration, t) {
                     if (rowScope !== scopeId || rowGeneration !== generation || t < fromMs || t > toMs) return false;
@@ -752,6 +778,7 @@ class SamplingArchive {
                 select: (id) => channelColumn[id] >= 0,
                 value(id, kind, number, text) {
                     const column = channelColumn[id];
+                    if (rowTime < fromByCol[column]) return;
                     present[column] = kind !== 0;
                     // Finite numbers never need quoting or formula guards; other text keeps the CSV rules.
                     cells[column] =

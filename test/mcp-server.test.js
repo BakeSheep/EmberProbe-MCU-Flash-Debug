@@ -1357,6 +1357,39 @@ const inspection = new AgentDebugInspection(debugBridge);
                 flashCommon.preflight = realPreflight;
             }
         });
+
+        await scenario(
+            "Report offending property names on schema failure, preserve error stage, and reject mixed flash_plan args",
+            async () => {
+                const { client } = await connect({ env: { EMBERPROBE_WORKSPACE: workspace } });
+                try {
+                    const unknownProp = await client.callTool({
+                        name: "chart_export_csv",
+                        arguments: { maxPoints: 100 }
+                    });
+                    assert.strictEqual(unknownProp.isError, true);
+                    assert.strictEqual(unknownProp.structuredContent.error.code, "INVALID_PARAMS");
+                    assert.match(unknownProp.structuredContent.error.message, /maxPoints/);
+
+                    const badEnum = await client.callTool({
+                        name: "target_control",
+                        arguments: { action: "erase" }
+                    });
+                    assert.strictEqual(badEnum.isError, true);
+                    assert.match(badEnum.structuredContent.error.message, /"pause", "continue", "reset"/);
+
+                    const mixedFlash = await client.callTool({
+                        name: "flash_plan",
+                        arguments: { profile: "app", elf: "build/app.elf" }
+                    });
+                    assert.strictEqual(mixedFlash.isError, true);
+                    assert.strictEqual(mixedFlash.structuredContent.error.code, "INVALID_PARAMS");
+                    assert.match(mixedFlash.structuredContent.error.message, /elf/);
+                } finally {
+                    await client.close();
+                }
+            }
+        );
     } finally {
         await bridge.service.dispose();
         await other.service.dispose();

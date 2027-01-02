@@ -304,8 +304,12 @@ async function readFaultInfo(memory, canWrite, { probeLabel = "Cortex-M" } = {})
         }
     } finally {
         if (restoreRunning) {
-            const cleanup = memory.forCleanup();
-            if (stateOf(await readWord(cleanup, DHCSR)) === "halted") await changeHaltState(cleanup, false);
+            try {
+                const cleanup = memory.forCleanup();
+                if (stateOf(await readWord(cleanup, DHCSR)) === "halted") await changeHaltState(cleanup, false);
+            } catch {
+                // Cleanup errors must not mask the primary fault read failure.
+            }
         }
     }
     return result;

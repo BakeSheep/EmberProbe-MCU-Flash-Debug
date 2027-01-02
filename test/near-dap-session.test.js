@@ -1368,14 +1368,13 @@ class FakeNearDapDevice {
                 await session.start();
                 assert.strictEqual(dev.streamStopCount, 0);
 
-                // 4B + 8B inline write with non-overlapping pointer descriptor precondition -> ZERO stream stops!
-                const bytes8 = Buffer.alloc(8);
-                bytes8.writeUInt32LE(0xaabbccdd, 0);
-                bytes8.writeUInt32LE(0x12345678, 4);
+                // 4B + 2B inline write with non-overlapping pointer descriptor precondition -> ZERO stream stops!
+                const bytes2 = Buffer.alloc(2);
+                bytes2.writeUInt16LE(0xcafe, 0);
                 const res = await session.writeAndVerify(
                     [
                         { name: "v0", address: 0x20000000, bytes: Buffer.from([99, 0, 0, 0]) },
-                        { name: "v8", address: 0x20000004, bytes: bytes8 }
+                        { name: "v2", address: 0x20000004, bytes: bytes2 }
                     ],
                     5000,
                     [{ address: 0x20000100, bytes: [0x00, 0x00, 0x00, 0x20] }]
@@ -1384,10 +1383,15 @@ class FakeNearDapDevice {
                 assert.strictEqual(dev.streamStopCount, 0, "inline write must not stop the active hardware stream");
                 assert.strictEqual(res.before[0].bytes.readUInt32LE(0), 100);
                 assert.strictEqual(res.after[0].bytes.readUInt32LE(0), 99);
-                assert.strictEqual(res.after[1].bytes.readUInt32LE(0), 0xaabbccdd);
-                assert.strictEqual(res.after[1].bytes.readUInt32LE(4), 0x12345678);
+                assert.strictEqual(res.after[1].bytes.readUInt16LE(0), 0xcafe);
                 assert.strictEqual(session.stats().nearDapStreamStats.inlineWrites, 1);
                 assert.ok(dev.inlineMemOps.some((op) => op.op === STREAM_MEM_OP_WRITE && op.addr === 0x20000000));
+
+                // Torn non-atomic 8-byte running writes are rejected
+                await assert.rejects(
+                    session.writeAndVerify([{ name: "v8", address: 0x20000008, bytes: Buffer.alloc(8, 1) }]),
+                    (err) => err.code === "NEARDAP_UNSUPPORTED_WRITE_ITEM"
+                );
 
                 // Mid-write SWD fault must NOT silently fall back or retry
                 dev.failInlineWriteOnAddr = 0x20000000;

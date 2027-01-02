@@ -128,6 +128,29 @@ class DebugLaunch {
         );
     }
 
+    _assertStartNotBusy(interactive, warn) {
+        if (this.host._agentOps.readRunning) {
+            if (!interactive)
+                throw Object.assign(new Error("The debug probe is busy with agentRead"), {
+                    code: "PROBE_BUSY",
+                    activeOperation: "agentRead",
+                    details: { activeOperation: "agentRead", requestedOperation: "debugStart" }
+                });
+            return warn("msg.agentReadBusy");
+        }
+        if (this.commandPending || this.starting) {
+            if (!interactive)
+                throw Object.assign(new Error("A debug session is already starting"), {
+                    code: "PROBE_BUSY",
+                    activeOperation: "debugStart",
+                    details: { activeOperation: "debugStart", requestedOperation: "debugStart" }
+                });
+            return warn("msg.debugBusy");
+        }
+        this.host._probeCoordinator?.assertAvailable("debugStart", ["agentRead", "rtt", "liveWatch", "liveStart"]);
+        return true;
+    }
+
     async start(resource, configuration, interactive = true, startOptions) {
         let probePrepared = false;
         let startAccepted = false;
@@ -146,8 +169,7 @@ class DebugLaunch {
                 throw new Error("Use an explicit F5 external attach configuration");
             this.host._externalDebug?.assertPhysicalAvailable();
             const operation = router.requireOperation(feature);
-            if (this.host._agentOps.readRunning) return warn("msg.agentReadBusy");
-            if (this.commandPending || this.starting) return warn("msg.debugBusy");
+            if (!this._assertStartNotBusy(interactive, warn)) return false;
             this.commandPending = true;
             this.host._postProbeOperationStatus();
             ownsPending = true;
@@ -310,6 +332,7 @@ class DebugLaunch {
             probePrepared = true;
             assertBackend();
             this.startLease = this.host._probeCoordinator.acquire("debugStart");
+            if (this.host._probeCoordinator._idleClosing) await this.host._probeCoordinator.waitForIdleRelease();
             const cwd = effectiveConfig.cwd || workspaceFolder.uri.fsPath;
             const managed =
                 typeof debugFacet.startManagedDebug === "function"
@@ -1188,6 +1211,7 @@ class DebugLaunch {
                 code: "PROBE_BUSY"
             });
         }
+        this.host._probeCoordinator?.assertAvailable("debugStart", ["agentRead", "rtt", "liveWatch", "liveStart"]);
         const agentStopped = this.host._agentOps.stopReadIfRunning();
         if (agentStopped) await agentStopped;
         // RTT releases its probe hold and re-attaches to the managed debug server once it is ready.

@@ -24,7 +24,18 @@ function decodeRead(data, encoding) {
             /* Try again with one more byte held back. */
         }
     }
-    return { text: new TextDecoder(encoding, { ignoreBOM: true }).decode(data), bytes: data.length };
+    // Earlier invalid bytes can fail strict.decode across the whole chunk; still hold back an incomplete tail.
+    const lenient = new TextDecoder(encoding, { ignoreBOM: true });
+    const full = lenient.decode(data);
+    if (full.endsWith("\uFFFD")) {
+        for (let held = 1; held < Math.min(MAX_UTF8_BYTES, data.length); held++) {
+            const prefix = lenient.decode(data.subarray(0, data.length - held));
+            if (prefix + "\uFFFD" === full && !prefix.endsWith("\uFFFD")) {
+                return { text: prefix, bytes: data.length - held };
+            }
+        }
+    }
+    return { text: full, bytes: data.length };
 }
 
 function validate(params, keys) {
@@ -49,11 +60,14 @@ function entryByteCount(reply) {
 function readSatisfied(result, minBytes) {
     if (Array.isArray(result?.channels)) {
         let total = 0;
+        let okCount = 0;
         for (const item of result.channels) {
             if (item.error) continue;
+            okCount++;
             if (item.reset === true || (item.droppedBytes || 0) > 0 || item.more === true) return true;
             total += entryByteCount(item);
         }
+        if (result.channels.length > 0 && okCount === 0) return true;
         return total >= minBytes;
     }
     if (!result) return false;
@@ -68,9 +82,11 @@ function publicError(error) {
     const source = error.details || {};
     for (const key of ["resultUnknown", "writeAcknowledged"])
         if (typeof source[key] === "boolean") details[key] = source[key];
-    for (const key of ["attempted", "expectedFlags", "actualFlags"])
+    for (const key of ["attempted", "expectedFlags", "actualFlags", "channel", "maxBytes", "size"])
         if (Number.isSafeInteger(source[key]) && source[key] >= 0 && source[key] <= 0xffffffff)
             details[key] = source[key];
+    if (typeof source.state === "string" && source.state) details.state = source.state;
+    if (Array.isArray(source.candidates)) details.candidates = source.candidates.slice(0, 16);
     if (source.attempted === null) details.attempted = null;
     if (Array.isArray(source.completedChannels))
         details.completedChannels = source.completedChannels.filter(
@@ -201,7 +217,7 @@ class RttAgentService {
             targetTelemetry,
             recovery,
             ...this.host._rttTerminals?.agentSettings?.(),
-            error: publicError(error)
+            ...(error ? { error: publicError(error) } : {})
         };
     }
 
@@ -209,17 +225,32 @@ class RttAgentService {
         if (params?.channels !== undefined) {
             const { channels, encoding, maxBytes = 16384 } = params;
             const limit = Math.min(maxBytes, Math.floor((encoding === "base64" ? 40000 : 8800) / channels.length));
+            const failedIndices = [];
+            const results = channels.map((c, index) => {
+                validate(c, ["channel", "generation", "cursor"]);
+                if (c.channel === undefined) invalid("channel is required");
+                try {
+                    return this._readSync({ ...c, encoding, maxBytes: limit });
+                } catch (error) {
+                    if (error.code === "INVALID_PARAMS") throw error;
+                    failedIndices.push(index);
+                    return {
+                        channel: c.channel,
+                        error: {
+                            code: error.code || "RTT_READ_FAILED",
+                            message: String(error.message || error)
+                        }
+                    };
+                }
+            });
+            const failed = failedIndices.length;
+            const succeeded = results.length - failed;
             return {
-                channels: channels.map((c) => {
-                    validate(c, ["channel", "generation", "cursor"]);
-                    if (c.channel === undefined) invalid("channel is required");
-                    try {
-                        return this._readSync({ ...c, encoding, maxBytes: limit });
-                    } catch (error) {
-                        if (error.code === "INVALID_PARAMS") throw error;
-                        return { channel: c.channel, error: { code: error.code || "RTT_READ_FAILED" } };
-                    }
-                })
+                status: failed ? (succeeded ? "partial" : "error") : "ok",
+                succeeded,
+                failed,
+                ...(failed ? { failedIndices } : {}),
+                channels: results
             };
         }
         for (const [key, min, max] of [
@@ -235,8 +266,28 @@ class RttAgentService {
         const { channel = 0, generation, cursor, from, maxBytes = 16384, encoding = "utf8" } = params;
         if (encoding !== "utf8" && encoding !== "base64") invalid("encoding must be utf8 or base64");
         if (from !== undefined && from !== "start" && from !== "latest") invalid("from must be 'start' or 'latest'");
+        if (from !== undefined && (cursor !== undefined || generation !== undefined))
+            invalid("from cannot be combined with cursor or generation");
+        if ((cursor !== undefined) !== (generation !== undefined))
+            invalid("Pass both generation and cursor together (from a previous rtt_read or rtt_write)");
         // A UTF-8 read needs room for one whole character, or a small limit could never pass a multi-byte one.
         const limit = encoding === "utf8" ? Math.max(maxBytes, MAX_UTF8_BYTES) : maxBytes;
+        const boundUtf8 = (data, reply) => {
+            const fullEnd = utf8Boundary(data, data.length);
+            let end = fullEnd;
+            let truncated = false;
+            if (maxBytes < MAX_UTF8_BYTES && end > maxBytes) {
+                const tight = utf8Boundary(data, Math.min(data.length, maxBytes));
+                if (tight > 0) {
+                    end = tight;
+                    truncated = true;
+                }
+            }
+            return {
+                end,
+                more: reply.more === true || truncated
+            };
+        };
         const format = this.host._rtt.channelFormat?.(channel) ?? "text";
         if (encoding === "utf8" && format === "defmt" && typeof this.host._rtt.readDecoded === "function") {
             const { data, ...reply } = this.host._rtt.readDecoded(channel, {
@@ -246,10 +297,11 @@ class RttAgentService {
                 maxBytes: limit,
                 encoding: "utf8"
             });
-            const end = utf8Boundary(data, data.length);
+            const { end, more } = boundUtf8(data, reply);
             return {
                 channel,
                 ...reply,
+                more,
                 nextCursor: reply.cursor + end,
                 text: data.subarray(0, end).toString("utf8"),
                 format: "defmt"
@@ -271,10 +323,11 @@ class RttAgentService {
         }
         // RttBuffer handles limit truncation; also retain an incomplete sequence at the current buffer end. A held
         // tail leaves `more` as it was: more bytes must arrive first, so a caller looping on `more` would only spin.
-        const end = utf8Boundary(data, data.length);
+        const { end, more } = boundUtf8(data, reply);
         return {
             channel,
             ...reply,
+            more,
             nextCursor: reply.cursor + end,
             text: data.subarray(0, end).toString("utf8")
         };
@@ -309,7 +362,12 @@ class RttAgentService {
 
         const effectiveParams = from === "latest" ? this._pinLatest(params, batch) : params;
         const initial = this._readSync(effectiveParams);
-        if (waitMs === 0 || readSatisfied(initial, minBytes) || context?.aborted) {
+        if (
+            waitMs === 0 ||
+            readSatisfied(initial, minBytes) ||
+            (batch && initial.status === "error") ||
+            context?.aborted
+        ) {
             return initial;
         }
         const watchedChannels = batch
@@ -374,7 +432,11 @@ class RttAgentService {
                     return;
                 }
                 if (final || readSatisfied(latest, minBytes)) {
-                    finish(latest);
+                    const stopped =
+                        Array.isArray(latest?.channels) &&
+                        latest.status === "error" &&
+                        rtt.status?.()?.state !== "running";
+                    finish(stopped ? { ...latest, stopped: true } : latest);
                 }
             };
 
@@ -403,7 +465,13 @@ class RttAgentService {
     // writes. The ID is bound to the bytes, the channel and the current attachment.
     async write(params = {}) {
         validate(params, ["channel", "text", "dataBase64", "lineEnding", "confirmationId", "remember"]);
-        const plan = this._writePlan(params);
+        let plan;
+        try {
+            plan = this._writePlan(params);
+        } catch (error) {
+            if (error && typeof error === "object" && !error.stage) error.stage = "plan";
+            throw error;
+        }
         const authorization = this.host._rttInputAuthorization;
         if (params.confirmationId === undefined && params.remember === undefined) {
             const request = authorization.request(plan);
@@ -412,12 +480,24 @@ class RttAgentService {
         if (params.remember !== undefined && typeof params.remember !== "boolean") invalid("remember must be boolean");
         if (params.confirmationId !== undefined && typeof params.confirmationId !== "string")
             invalid("confirmationId must be a string");
-        const mode = authorization.authorize(plan, params.confirmationId, params.remember === true);
+        let mode;
+        try {
+            mode = authorization.authorize(plan, params.confirmationId, params.remember === true);
+        } catch (error) {
+            if (error && typeof error === "object" && !error.stage) error.stage = "authorize";
+            throw error;
+        }
         const before = this._bufferCursor(plan.channel);
-        const result = await this.host._rttTerminals.writeAgentInput(plan.channel, plan.bytes, {
-            echo: plan.echo,
-            ...(plan.identity.targetEpoch === undefined ? {} : { targetEpoch: plan.identity.targetEpoch })
-        });
+        let result;
+        try {
+            result = await this.host._rttTerminals.writeAgentInput(plan.channel, plan.bytes, {
+                echo: plan.echo,
+                ...(plan.identity.targetEpoch === undefined ? {} : { targetEpoch: plan.identity.targetEpoch })
+            });
+        } catch (error) {
+            if (error && typeof error === "object" && !error.stage) error.stage = "execute";
+            throw error;
+        }
         if (mode === "workspace" && params.remember === true) await authorization.remember(plan);
         const after = this._bufferCursor(plan.channel);
         return {
@@ -463,8 +543,11 @@ class RttAgentService {
             );
         } else {
             if (params.lineEnding !== undefined) invalid("lineEnding applies to text only");
-            if (typeof params.dataBase64 !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(params.dataBase64))
-                invalid("dataBase64 must be base64");
+            if (
+                typeof params.dataBase64 !== "string" ||
+                !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(params.dataBase64)
+            )
+                invalid("dataBase64 must be valid base64");
             bytes = Buffer.from(params.dataBase64, "base64");
         }
         if (!bytes.length) invalid("RTT input is empty");
@@ -481,7 +564,20 @@ class RttAgentService {
                 code: "RTT_UNKNOWN_CHANNEL",
                 details: { channel }
             });
-        const downChannel = up.downChannel ?? channel;
+        const downChannel = Number.isInteger(up.downChannel) ? up.downChannel : up.index;
+        const downEntry = (status.channels?.down || []).find((entry) => entry.index === downChannel);
+        const down = Number(downEntry?.size) || 0;
+        if (!down)
+            throw Object.assign(new Error(`RTT channel ${channel} has no down buffer`), {
+                code: "RTT_INPUT_UNAVAILABLE",
+                details: { channel }
+            });
+        const max = Math.min(down - 1, MAX_INPUT_BYTES);
+        if (bytes.length > max)
+            throw Object.assign(new Error(`RTT input of ${bytes.length} bytes exceeds ${max}`), {
+                code: "RTT_WRITE_TOO_LARGE",
+                details: { channel, bytes: bytes.length, maxBytes: max }
+            });
         const generation = (status.buffers || []).find((entry) => entry.channel === channel)?.generation ?? null;
         const connection = this.host._rtt.inputConnectionIdentity?.() || null;
         const anonymous = connection?.anonymous === true;

@@ -3,6 +3,7 @@
 // Each entry is [category, likelyCause, suggestedActions, retryable].
 const { DIAGNOSTICS_DATA } = require("./diagnosticsData");
 const { DIAGNOSTICS_EXTENDED } = require("./diagnosticsExtended");
+const { DIAGNOSTICS_EXTRA } = require("./diagnosticsExtra");
 
 const DIAGNOSTICS = {
     FLASH_PREFLIGHT_FAILED: [
@@ -115,7 +116,7 @@ const DIAGNOSTICS = {
         "rtt_input",
         "上一次 RTT 输入仍在发送。",
         ["先用 {{method:rtt.read}} 读取固件回复，稍后再发送；不要自动重发。"],
-        true
+        false
     ],
     RTT_INPUT_CONFIRMATION_INVALID: [
         "user_decision",
@@ -209,9 +210,9 @@ const DIAGNOSTICS = {
         "extension",
         "EmberProbe 扩展未激活、当前工作区未启用 Agent 访问，或找不到包含当前目录的 Agent Bridge。",
         [
-            "确认已安装并启用 EmberProbe 扩展，并在 IDE 中打开包含当前目录的工作区。",
-            "若 details.bridgeDisabledFor 非空，请在 EmberProbe 侧边栏为该工作区启用 Agent 访问。",
-            "重新加载当前工作区后重试。"
+            "若当前工作目录不在目标工程内，先调用 workspace_list 选择已打开的项目窗口并传 workspaceId。",
+            "确认已安装并启用 EmberProbe 扩展，并在 IDE 中打开目标工作区。",
+            "若 details.bridgeDisabledFor 非空，请在 EmberProbe 侧边栏为该工作区启用 Agent 访问。"
         ],
         true
     ],
@@ -377,7 +378,7 @@ const DIAGNOSTICS = {
     ],
     UNSUPPORTED_CONFIG: [
         "configuration",
-        "配置键不受支持或不属于有效的 emberprobe.* 设置。",
+        "配置键不受支持或不属于有效的 EmberProbe 设置（支持裸键名如 rtos、rtt.timestamps，也可带 emberprobe. 前缀）。",
         ["用 {{config}} 查看受支持的配置字段后修正键名。"],
         false
     ],
@@ -843,7 +844,8 @@ const DIAGNOSTICS = {
         false
     ],
     ...DIAGNOSTICS_DATA,
-    ...DIAGNOSTICS_EXTENDED
+    ...DIAGNOSTICS_EXTENDED,
+    ...DIAGNOSTICS_EXTRA
 };
 
 module.exports = { DIAGNOSTICS };

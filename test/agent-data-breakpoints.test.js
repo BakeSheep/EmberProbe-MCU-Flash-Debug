@@ -203,6 +203,74 @@ function fixture() {
         await rejectsCode(service.update({ type: "data", action: "remove", id: "1" }), "DEBUG_SESSION_NOT_ACTIVE");
     });
 
+    await scenario(
+        "prepareLayouts loads composite leaves, resolves C++ displayName, and rolls back unverified watchpoints",
+        async () => {
+            const { calls, session, host, service } = fixture();
+            const prepared = [];
+            let layoutsLoaded = false;
+            host._elfView = {
+                async prepareLayouts(names) {
+                    prepared.push(...names);
+                    layoutsLoaded = true;
+                }
+            };
+            host.readElfSymbols = () => ({
+                symbols: [
+                    {
+                        name: "_ZN3lab11g_shapeAreaE",
+                        displayName: "lab::g_shapeArea",
+                        watchType: "f32",
+                        size: 4,
+                        address: 0x20000010
+                    },
+                    {
+                        name: "g_labStatus",
+                        isComposite: true,
+                        size: 8,
+                        address: 0x20000020,
+                        ...(layoutsLoaded
+                            ? {
+                                  compositeLayout: {
+                                      kind: "struct",
+                                      byteSize: 8,
+                                      members: [{ name: "updates", offset: 0, byteSize: 4, watchType: "u32" }]
+                                  }
+                              }
+                            : {})
+                    }
+                ]
+            });
+            const addedCpp = await service.update({ type: "data", action: "add", variable: "lab::g_shapeArea" });
+            assert.strictEqual(addedCpp.entries[0].variable, "lab::g_shapeArea");
+            const addedLeaf = await service.update({ type: "data", action: "add", variable: "g_labStatus.updates" });
+            assert(prepared.includes("g_labStatus.updates"));
+            assert(addedLeaf.entries.some((e) => e.variable === "g_labStatus.updates"));
+
+            // If hardware watchpoint slots are exhausted (verified: false), rollback and reject.
+            const origReq = session.customRequest.bind(session);
+            session.customRequest = async (cmd, args) => {
+                const res = await origReq(cmd, args);
+                if (args.action === "add") {
+                    const last = session.entries.at(-1);
+                    if (last) {
+                        last.verified = false;
+                        last.message = "No free DWT comparator";
+                    }
+                    return { generation: session.generation, entries: session.entries.map((e) => ({ ...e })) };
+                }
+                return res;
+            };
+            const countBefore = session.entries.length;
+            await rejectsCode(
+                service.update({ type: "data", action: "add", variable: "lab::g_shapeArea", access: "read" }),
+                "DATA_BREAKPOINT_FAILED"
+            );
+            assert.strictEqual(session.entries.length, countBefore, "failed unverified watchpoint was rolled back");
+            assert(calls.some((c) => c.action === "remove"));
+        }
+    );
+
     console.log("Agent data breakpoint tests passed");
 })().catch((error) => {
     console.error(error);

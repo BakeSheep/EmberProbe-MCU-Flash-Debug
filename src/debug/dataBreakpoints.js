@@ -99,13 +99,23 @@ class DebugDataBreakpoints {
             return { node, snapshot, expression: node.expression };
         }
         // Expression-only requests support Watch scalars. Keep this grammar narrower than
-        // GDB-generated paths: named storage, numeric indices, and member selection only.
+        // GDB-generated paths: named storage, CU file scope, numeric indices, and member selection only.
         let expression = variablePath(args.name);
         const identifier = "(?:[A-Za-z_][\\w]*|'[^'\\r\\n]+')";
+        const fileScope = "([A-Za-z0-9_./\\\\-]+\\.[A-Za-z0-9_+]+)::";
+        const unquotedFile = expression.match(new RegExp(`^${fileScope}(.+)$`));
+        if (unquotedFile) expression = `'${unquotedFile[1]}'::${unquotedFile[2]}`;
         const named = `(?:::)?${identifier}(?:::${identifier})*`;
         if (!new RegExp(`^${named}(?:(?:\\.|->)${identifier}|\\[\\d+\\])*$`).test(expression)) throw this.invalid();
-        if (args.frameId === undefined && !expression.startsWith("::") && !/^'[^']+'::/.test(expression))
-            expression = `::${expression}`;
+        if (args.frameId === undefined && !expression.startsWith("::") && !/^'[^']+'::/.test(expression)) {
+            const split = expression.match(/^([A-Za-z_][\w]*(?:::[A-Za-z_][\w]*)+)(.*)$/);
+            if (split) {
+                // Quote C++ qualified globals so GDB resolves them in both C and C++ stack frames.
+                expression = `'${split[1]}'${split[2]}`;
+            } else {
+                expression = `::${expression}`;
+            }
+        }
         let frame = args.frameId === undefined ? undefined : session.selectedFrame;
         if (args.frameId !== undefined) frame = session.reference(args.frameId, "frame");
         frame ||= { thread: session.thread, level: 0 };
@@ -426,6 +436,15 @@ class DebugDataBreakpoints {
             const bkpt = listed.get(item.number);
             if (bkpt) this.update(item, bkpt);
             else this.deleted(item);
+        }
+    }
+    clearExecutionErrors() {
+        for (const item of this.owned.values()) {
+            if (!item.executionError) continue;
+            item.executionError = "";
+            item.dap.verified = item.hardware && item.enabled !== "n" && !item.changed;
+            if (item.dap.verified) delete item.dap.message;
+            this.event(item);
         }
     }
     executionFailed(error) {

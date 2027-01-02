@@ -367,7 +367,10 @@ function nextLivePanelId(entries) {
 function selectFocusedPanel(entries) {
     let focused = null;
     const values = entries instanceof Map ? entries.values() : entries || [];
-    for (const entry of values) if (!focused || Number(entry.focusOrder) > Number(focused.focusOrder)) focused = entry;
+    for (const entry of values) {
+        if (entry?.disposed || entry?.ready === false) continue;
+        if (!focused || Number(entry.focusOrder) > Number(focused.focusOrder)) focused = entry;
+    }
     return focused;
 }
 
@@ -497,6 +500,7 @@ class LiveWatchService {
                         name: sample.name,
                         value: tree.value,
                         valueText: tree.valueText,
+                        ...(tree.stringPreview ? { stringPreview: true } : {}),
                         ...(tree.isPointer ? { isPointer: true, pointerTarget: tree.pointerTarget } : {}),
                         ...(tree.pointerText ? { pointerText: tree.pointerText, pointerInfo: tree.pointerInfo } : {}),
                         ...(tree.pointerString ? { pointerString: tree.pointerString } : {}),

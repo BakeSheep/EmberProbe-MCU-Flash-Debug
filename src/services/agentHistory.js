@@ -61,11 +61,14 @@ async function readHistory(archive, scope, params, now, run, context) {
     if (archive.closed) invalid("Archive closed", "SAMPLING_ARCHIVE_CLOSED");
     const cursors = pageStore(archive);
     const generation = archive.generations.get(scope) || 0;
-    const limit = params.maxPoints ?? 200;
-    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) invalid("maxPoints must be 1..1000");
     let page;
+    let limit;
     if (params.cursor !== undefined) {
-        if (Object.keys(params).some((k) => !["cursor", "maxPoints", "panelId", "summaryOnly"].includes(k)))
+        if (
+            Object.keys(params).some(
+                (k) => !["cursor", "maxPoints", "panelId", "summaryOnly", "channelFilters"].includes(k)
+            )
+        )
             invalid("Pass the cursor without changing its selection");
         page = cursors.get(params.cursor);
         if (
@@ -78,7 +81,11 @@ async function readHistory(archive, scope, params, now, run, context) {
             invalid("History changed or cursor expired. Start a new query", "HISTORY_CURSOR_STALE");
         if (params.summaryOnly !== undefined && params.summaryOnly !== page.summaryOnly)
             invalid("Cursor mode does not match the original query");
+        limit = params.maxPoints ?? page.maxPoints ?? 200;
+        if (!Number.isInteger(limit) || limit < 1 || limit > 1000) invalid("maxPoints must be 1..1000");
     } else {
+        limit = params.maxPoints ?? 200;
+        if (!Number.isInteger(limit) || limit < 1 || limit > 1000) invalid("maxPoints must be 1..1000");
         const status = archive.status(scope);
         const query = selection(status, params, now);
         const range = await archive.historyRange(query, status.bytes);
@@ -86,6 +93,8 @@ async function readHistory(archive, scope, params, now, run, context) {
             ...query,
             scope,
             generation,
+            maxPoints: limit,
+            ...(params.channelFilters ? { channelFilters: params.channelFilters } : {}),
             ...range,
             expires: now + 300000,
             historyTruncated: !!(status.limitReached || status.error || range.historyTruncated)
@@ -115,8 +124,9 @@ async function readHistory(archive, scope, params, now, run, context) {
     let nextCursor;
     if (result.next !== undefined) {
         nextCursor = randomUUID();
+        for (const [key, entry] of cursors) if (entry.expires <= now) cursors.delete(key);
         if (cursors.size >= 64) cursors.delete(cursors.keys().next().value);
-        cursors.set(nextCursor, { ...page, start: result.next });
+        cursors.set(nextCursor, { ...page, maxPoints: limit, start: result.next, expires: now + 300000 });
     }
     return {
         names,
@@ -140,6 +150,7 @@ async function scanHistory({
     generation,
     dictionary,
     names,
+    channelFilters,
     from,
     to,
     start,
@@ -150,12 +161,22 @@ async function scanHistory({
 }) {
     if (cancel && Atomics.load(cancel, 0)) invalid("History query cancelled", "HISTORY_CANCELLED");
     const id = dictionary.scopes.indexOf(scope);
-    const columns = dictionary.channels.map((c) => names.indexOf(c.key));
+    const columns = dictionary.channels.map((c) => {
+        const col = names.indexOf(c.key);
+        if (col < 0) return -1;
+        const filter = channelFilters?.[c.key];
+        if (filter?.identity && c.identity && c.identity !== filter.identity) return -1;
+        return col;
+    });
+    const fromByCol = names.map((name) =>
+        Number.isFinite(channelFilters?.[name]?.historyFromMs) ? channelFilters[name].historyFromMs : -Infinity
+    );
     const summary = names.map(newSummary);
     const points = summaryOnly ? undefined : [];
     const stop = Symbol("page");
     let base = start ? start - 1 : 0,
         row,
+        rowTime = 0,
         offset,
         selected,
         bytes = 0,
@@ -166,15 +187,17 @@ async function scanHistory({
         row(at, _end, s, g, t) {
             if (id !== s || g !== generation || t < from || t > to) return false;
             offset = base + at;
+            rowTime = t;
             selected = false;
             row = [t, ...names.map(() => null)];
             return true;
         },
         select: (key) => columns[key] >= 0,
         value(key, kind, number, text) {
+            const col = columns[key];
+            if (rowTime < fromByCol[col]) return;
             selected = true;
-            row[columns[key] + 1] =
-                kind === 0 ? null : kind === 4 ? text : Number.isFinite(number) ? number : String(number);
+            row[col + 1] = kind === 0 ? null : kind === 4 ? text : Number.isFinite(number) ? number : String(number);
         },
         rowEnd() {
             if (!selected) return;
@@ -218,22 +241,98 @@ async function scanHistory({
     return { rows, points, summary, next };
 }
 
+const EXACT_INT_BOUNDS = new WeakMap();
+
 function newSummary() {
     return { count: 0, missing: 0, nonNumeric: 0, min: null, max: null, mean: null, last: null };
 }
+
+function numericMin(a, b) {
+    if (a < b) return a;
+    if (b < a) return b;
+    return Object.is(a, -0) || Object.is(b, -0) ? -0 : a;
+}
+
+function numericMax(a, b) {
+    if (a > b) return a;
+    if (b > a) return b;
+    return Object.is(a, -0) && Object.is(b, -0) ? -0 : 0;
+}
+
+function addBigInt(s, big) {
+    const num = Number(big);
+    const formatted = Number.isSafeInteger(num) ? num : big.toString(10);
+    s.last = formatted;
+    let bounds = EXACT_INT_BOUNDS.get(s);
+    if (!bounds) {
+        if (s.count === 0) {
+            bounds = { min: big, max: big };
+            EXACT_INT_BOUNDS.set(s, bounds);
+        } else if (
+            typeof s.min === "number" &&
+            Number.isInteger(s.min) &&
+            typeof s.max === "number" &&
+            Number.isInteger(s.max)
+        ) {
+            const curMin = BigInt(s.min);
+            const curMax = BigInt(s.max);
+            bounds = { min: big < curMin ? big : curMin, max: big > curMax ? big : curMax };
+            EXACT_INT_BOUNDS.set(s, bounds);
+        }
+    } else {
+        if (big < bounds.min) bounds.min = big;
+        if (big > bounds.max) bounds.max = big;
+    }
+    if (bounds) {
+        const minNum = Number(bounds.min);
+        const maxNum = Number(bounds.max);
+        s.min = Number.isSafeInteger(minNum) ? minNum : bounds.min.toString(10);
+        s.max = Number.isSafeInteger(maxNum) ? maxNum : bounds.max.toString(10);
+    } else {
+        s.min = s.count ? Math.min(Number(s.min), num) : num;
+        s.max = s.count ? Math.max(Number(s.max), num) : num;
+    }
+    s.count++;
+    s.mean = s.count === 1 ? num : s.mean + (num - s.mean) / s.count;
+}
+
 function addValue(s, v) {
     if (v == null) {
         s.missing++;
         return;
     }
-    s.last = v;
-    if (!Number.isFinite(v)) {
+    if (typeof v === "string") {
+        const trimmed = v.trim();
+        if (/^[+-]?\d+$/.test(trimmed)) {
+            addBigInt(s, BigInt(trimmed));
+            return;
+        }
+        if (trimmed === "-0" || trimmed === "-0.0") {
+            v = -0;
+        } else {
+            const parsed = Number(trimmed);
+            if (!trimmed || !Number.isFinite(parsed)) {
+                s.last = v;
+                s.nonNumeric++;
+                return;
+            }
+            v = parsed;
+        }
+    }
+    if (typeof v !== "number" || !Number.isFinite(v)) {
+        s.last = v;
         s.nonNumeric++;
         return;
     }
-    s.min = s.count ? Math.min(s.min, v) : v;
-    s.max = s.count ? Math.max(s.max, v) : v;
+    if (EXACT_INT_BOUNDS.has(s) && Number.isInteger(v) && !Object.is(v, -0)) {
+        addBigInt(s, BigInt(v));
+        return;
+    }
+    EXACT_INT_BOUNDS.delete(s);
+    s.last = v;
+    s.min = s.count ? numericMin(Number(s.min), v) : v;
+    s.max = s.count ? numericMax(Number(s.max), v) : v;
     s.count++;
-    s.mean = s.count === 1 ? v : s.mean * ((s.count - 1) / s.count) + v / s.count;
+    s.mean = s.count === 1 ? v : s.mean + (v - s.mean) / s.count;
 }
 module.exports = { readHistory, scanHistory, newSummary, addValue };

@@ -659,7 +659,12 @@ class CubeMxService {
         }
 
         if (this.jobs.has(plan.root)) throw failure("CUBEMX_BUSY", "This project is already generating or checking");
-        this.authorization.authorize(plan, params.confirmationId, params.remember);
+        try {
+            this.authorization.authorize(plan, params.confirmationId, params.remember);
+        } catch (error) {
+            if (error && typeof error === "object" && !error.stage) error.stage = "authorize";
+            throw error;
+        }
 
         // Claim the project slot synchronously (no await between the busy check and the claim)
         // so concurrent starts on the same project serialize deterministically.
@@ -749,7 +754,7 @@ class CubeMxService {
                 if (existing.status === "interrupted") {
                     throw failure(
                         existing.error?.code || "CUBEMX_OPERATION_INTERRUPTED",
-                        "Previous operation was interrupted by an extension restart; query its record with cubemx.status and review recovery material before retrying",
+                        "Previous operation was interrupted by an extension restart; query its record with cubemx_inspect(mode='status') and review recovery material before retrying",
                         existing.error?.details
                     );
                 }
@@ -766,7 +771,12 @@ class CubeMxService {
 
         if (signal?.aborted) throw failure("CUBEMX_CANCELLED", "Generation cancelled");
         if (this.jobs.has(plan.root)) throw failure("CUBEMX_BUSY", "This project is already generating or checking");
-        this.authorization.authorize(plan, params.confirmationId, params.remember);
+        try {
+            this.authorization.authorize(plan, params.confirmationId, params.remember);
+        } catch (error) {
+            if (error && typeof error === "object" && !error.stage) error.stage = "authorize";
+            throw error;
+        }
 
         const controller = new AbortController();
         const cancel = () => controller.abort();

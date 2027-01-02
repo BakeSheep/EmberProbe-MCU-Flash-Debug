@@ -39,6 +39,24 @@ function handle(msg) {
         });
         return;
     }
+    if (msg.command === "setBreakpoints" || msg.command === "setFunctionBreakpoints") {
+        const bps = Array.isArray(msg.arguments?.breakpoints) ? msg.arguments.breakpoints : [];
+        send({
+            seq: seq++,
+            type: "response",
+            request_seq: msg.seq,
+            success: true,
+            command: msg.command,
+            body: {
+                breakpoints: bps.map((bp, index) => ({
+                    id: index + 1,
+                    verified: true,
+                    ...(bp.line !== undefined ? { line: bp.line } : {})
+                }))
+            }
+        });
+        return;
+    }
     if (msg.command === "disconnect") {
         send({ seq: seq++, type: "response", request_seq: msg.seq, success: true, command: "disconnect", body: {} });
         setTimeout(() => process.exit(0), 20);

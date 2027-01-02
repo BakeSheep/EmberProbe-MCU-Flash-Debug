@@ -596,6 +596,24 @@ const { createFixture } = require("./helpers/service-fixture");
             dispose();
         }
     });
+
+    await scenario("Normalize optional emberprobe. prefix and name offending keys in schema errors", async () => {
+        const { store, dispose } = createFixture();
+        try {
+            const updated = await store.update({ "emberprobe.rtos": "FreeRTOS" });
+            assert.strictEqual(updated.rtos, "FreeRTOS");
+            await rejectsCode(store.update({ "emberprobe.backend": "probe-rs" }), "CONFIG_KEY_FORBIDDEN");
+            await rejectsCode(store.update({ rtos: "FreeRTOS", "emberprobe.rtos": "" }), "INVALID_CONFIG_VALUE");
+            await rejectsCode(store.update({ "emberprobe.": "x" }), "UNSUPPORTED_CONFIG");
+            await assert.rejects(
+                () => store.update({ "rtt.channels": [{ index: 0, unknownChannelField: true }] }),
+                (error) =>
+                    error.code === "INVALID_CONFIG_VALUE" && /unknownChannelField/.test(String(error.message || ""))
+            );
+        } finally {
+            dispose();
+        }
+    });
 })().catch((error) => {
     console.error(error);
     process.exitCode = 1;

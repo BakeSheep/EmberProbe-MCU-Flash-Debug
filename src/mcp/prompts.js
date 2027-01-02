@@ -39,7 +39,7 @@ const PROMPTS = Object.freeze([
         description: "Read or sample firmware variables, add them to the watch list, export history or write one.",
         toolset: "core",
         steps: [
-            "Use `variables_list` (with describe for type layout) to resolve names and disambiguate duplicate symbols. Use `variables_read` for a snapshot or bounded multi-sample trend (count/intervalMs/summaryOnly).",
+            "Use `variables_list` (with symbol for type layout) to resolve names and disambiguate duplicate symbols. Use `variables_read` for a snapshot or bounded multi-sample trend (count/intervalMs/summaryOnly).",
             "For persistent capture, update the watch list with `watch_update` (action: add/remove), inspect watch/sampling state with `workspace_status` (sections: watch/sampling) and manage capture through `sampling_control`.",
             "For existing captures, first use `chart_history_query` (mode: raw/summary/fft) with variables and lastSeconds or from/to. Do not restart sampling. Use `workspace_status` (sections: charts) for panel status and `chart_export_csv` for bulk export. Report missing variables and partial results alongside the available evidence.",
             "Use `variables_write` for a requested write. Confirm the selected symbol or leaf, firmware identity and proposed value in the plan, and report readback separately from write acknowledgement."
@@ -63,7 +63,7 @@ const PROMPTS = Object.freeze([
         toolset: "debug",
         steps: [
             "Use `workspace_status` (sections: debug) to check for a supported native EmberProbe session (OpenOCD or external GDB; RTOS inspection is unavailable with probe-rs). Ask before starting or pausing a session via `debug_control`.",
-            "In a paused session, use `debug_inspect` (action: rtos) for FreeRTOS task state, priorities and estimated stack usage. Report unavailable stack estimates as such.",
+            "In a paused session, use `rtos_snapshot` for FreeRTOS task state, priorities and estimated stack usage. Report unavailable stack estimates as such.",
             "Use `debug_inspect` (action: threads/stack/scopes/variables) to page through the requested task's stack, frame scopes and variable children. Refresh the snapshot and handles after execution resumes or the session changes."
         ]
     },

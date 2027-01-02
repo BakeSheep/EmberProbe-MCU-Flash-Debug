@@ -245,6 +245,11 @@ class SamplingSession {
         const minMs = this.limits?.minIntervalMs ?? 5;
         const maxMs = this.limits?.maxIntervalMs ?? 10000;
         this.options.intervalMs = clampSamplingIntervalMs(value, 100, minMs, maxMs);
+        if (this._latestStats) {
+            this._latestStats.targetIntervalMs = this.options.intervalMs;
+            if (!this._latestStats.unlimitedActive && !this._latestStats.warmingUp)
+                this._latestStats.effectiveIntervalMs = this.options.intervalMs;
+        }
         this.notify("setIntervalMs", [this.options.intervalMs]);
     }
     stats() {

@@ -3,6 +3,7 @@
 // pointers outside STL, never into void/function/incomplete targets, always read-only and
 // within the runtime address whitelist and read budget.
 const assert = require("assert");
+const { scenario } = require("./helpers/scenario");
 const { assertColumn, assertFields, rejectsCode, throwsCode } = require("./helpers/assertions");
 const zlib = require("zlib");
 const dwarf = require("../src/dwarf");
@@ -235,6 +236,99 @@ const { writePlan } = require("../src/services/agentPlans");
             fs.rmSync(temporary, { recursive: true, force: true });
         }
     }
+    await scenario(
+        "Reject unaligned pointer deref, scope stringPreview to direct char*, and support *ptr / ptr[i]",
+        async () => {
+            const runtime = require("../src/webview/runtime");
+            const { runtimeWatchEntry } = require("../src/services/runtimeWatch");
+            assert.strictEqual(runtime.variableBaseName("p->field"), "p");
+            assert.strictEqual(runtime.variableBaseName("foo.0->bar"), "foo.0");
+            assert.strictEqual(runtime.isDescendantPath("p->field", "p"), true);
+            assert.strictEqual(runtime.isDescendantPath("foo.0", "foo"), false);
+            assert.deepStrictEqual(elf.parseMemberPath("*ptr"), { base: "ptr", segments: [{ kind: "dereference" }] });
+            assert.deepStrictEqual(elf.parseMemberPath("(*ptr).x"), {
+                base: "ptr",
+                segments: [{ kind: "dereference" }, { kind: "member", name: "x" }]
+            });
+            assert.deepStrictEqual(elf.parseMemberPath("foo.0->bar"), {
+                base: "foo.0",
+                segments: [{ kind: "dereference" }, { kind: "member", name: "bar" }]
+            });
+
+            // RuntimeObjectReader: unaligned u32*, uint8_t* (no stringPreview), p->flags (no stringPreview), ptr[1], bitfield width.
+            const mem = Buffer.alloc(64);
+            const ram = { start: 0x20000000, end: 0x20000040 };
+            mem.writeUInt32LE(0x20000015, 0); // unaligned u32*
+            mem.writeUInt32LE(0x20000020, 4); // aligned u32* -> [10, 20]
+            mem.writeUInt32LE(10, 0x20);
+            mem.writeUInt32LE(20, 0x24);
+            mem.writeUInt32LE(0x20000030, 8); // uint8_t* -> "ABCD"
+            mem.write("ABCD\0", 0x30, "latin1");
+            mem.writeUInt32LE(0x2000003c, 12); // struct { char flag; uint32_t b:8 @ bitOffset 24 } at 0x3c..0x3f (ends at RAM boundary!)
+            mem[0x3c] = 65;
+            mem[0x3f] = 0x5a;
+            const read = async (address, size) => mem.subarray(address - ram.start, address - ram.start + size);
+
+            const graph = {
+                root: 0,
+                types: [
+                    {
+                        kind: "class",
+                        typeName: "Root",
+                        byteSize: 16,
+                        fields: [
+                            { name: "badPtr", offset: 0, type: 1 },
+                            { name: "arrPtr", offset: 4, type: 1 },
+                            { name: "bytePtr", offset: 8, type: 3 },
+                            { name: "structPtr", offset: 12, type: 5 }
+                        ]
+                    },
+                    { kind: "pointer", typeName: "uint32_t*", byteSize: 4, target: 2, pointerTarget: "data" },
+                    { kind: "scalar", typeName: "unsigned int", watchType: "u32", byteSize: 4 },
+                    { kind: "pointer", typeName: "uint8_t*", byteSize: 4, target: 4, pointerTarget: "data" },
+                    { kind: "scalar", typeName: "unsigned char", watchType: "u8", byteSize: 1 },
+                    { kind: "pointer", typeName: "Tail*", byteSize: 4, target: 6, pointerTarget: "data" },
+                    {
+                        kind: "class",
+                        typeName: "Tail",
+                        byteSize: 4,
+                        fields: [
+                            { name: "flag", offset: 0, type: 7 },
+                            { name: "bf", dataBitOffset: 24, bitOffset: 0, bitSize: 8, type: 2 }
+                        ]
+                    },
+                    { kind: "scalar", typeName: "char", watchType: "i8", byteSize: 1 }
+                ]
+            };
+            const sym = { name: "root", address: ram.start, size: 16, isComposite: true, runtimeLayout: graph };
+            const makeItem = (path) => {
+                const parsed = elf.parseMemberPath(path);
+                const entry = runtimeWatchEntry(path, sym, parsed.segments);
+                assert.ok(entry, `runtimeWatchEntry failed for ${path}`);
+                return { ...entry, address: ram.start, runtimeRanges: [ram] };
+            };
+
+            await rejectsCode(
+                new RuntimeObjectReader(makeItem("root.badPtr.value"), read).sample(),
+                "LIVE_POINTER_MISALIGNED"
+            );
+            const elem1 = await new RuntimeObjectReader(makeItem("root.arrPtr[1]"), read).sample();
+            assert.strictEqual(elem1.value, 20);
+            const byteDeref = await new RuntimeObjectReader(makeItem("root.bytePtr.value"), read).sample();
+            assert.strictEqual(byteDeref.value, 65);
+            assert.strictEqual(byteDeref.stringPreview, undefined, "uint8_t* must not produce stringPreview");
+            const flagField = await new RuntimeObjectReader(makeItem("root.structPtr->flag"), read).sample();
+            assert.strictEqual(flagField.value, 65);
+            assert.strictEqual(
+                flagField.stringPreview,
+                undefined,
+                "p->flag struct field must not produce stringPreview"
+            );
+            const tailBitfield = await new RuntimeObjectReader(makeItem("root.structPtr->bf"), read).sample();
+            assert.strictEqual(tailBitfield.value, 0x5a, "bitfield at RAM end must read only its minimal byte width");
+        }
+    );
+
     console.log("On-demand pointer dereference paths, validation, reads and string previews passed");
 })().catch((error) => {
     console.error(error);

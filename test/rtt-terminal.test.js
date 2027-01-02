@@ -1640,6 +1640,71 @@ const panelChannels = (panel) =>
             fs.rmSync(tmp, { recursive: true, force: true });
         }
     });
+
+    await scenario(
+        "host echoes drain mid-line firmware bytes, isolate ANSI parser state, and respect echo:false in logs",
+        async () => {
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), "emberprobe-rtt-echo-"));
+            const logFile = path.join(dir, "rtt.log");
+            const settings = { logFile, logEnabled: true };
+            const { service, controller, clock, panel } = makeService({ settings });
+            try {
+                await service.startCommand();
+                const fired = outputOf(panel, 0);
+                controller.emit(0, Buffer.from("utf8: ", "utf8"));
+                service.writeAgentInput(0, Buffer.from("mode 1 skip\n", "utf8"), { echo: "mode 1 skip" });
+                controller.emit(0, Buffer.from("中文 🔥 end\n", "utf8"));
+                await clock.advance(50);
+                const logAfterUtf8 = fs.readFileSync(logFile, "utf8");
+                assert.ok(
+                    !logAfterUtf8.includes("utf8: rtt.agentInputEcho"),
+                    "host echo must not split a mid-line firmware line"
+                );
+                assert.ok(
+                    logAfterUtf8.includes("utf8: \r\n"),
+                    "pending firmware bytes flush onto their own line before echo"
+                );
+                assert.ok(logAfterUtf8.includes("rtt.agentInputEcho\r\n"), "echo text appears on its own line");
+                assert.ok(logAfterUtf8.includes("中文 🔥 end"), "subsequent UTF-8 firmware text stays intact");
+
+                // Mid-CSI firmware bytes must not corrupt the host echo in the ANSI stripper.
+                controller.emit(0, Buffer.from("\x1b[31", "utf8"));
+                assert.strictEqual(service.sendInput(0, "cmd_ok").ok, true);
+                controller.emit(0, Buffer.from("mgreen\n", "utf8"));
+                await clock.advance(50);
+                const logAfterAnsi = fs.readFileSync(logFile, "utf8");
+                assert.ok(logAfterAnsi.includes("> cmd_ok\r\n"), "echo must bypass firmware ANSI parser state");
+
+                // echo: false must not append sensitive input to the log file.
+                assert.strictEqual(service.sendInput(0, "top-secret-pin", { echo: false }).ok, true);
+                await clock.advance(50);
+                assert.ok(!fs.readFileSync(logFile, "utf8").includes("top-secret-pin"));
+                assert.ok(!fired().includes("top-secret-pin"));
+
+                // Disabling logFile clears _logPaused and setChannels while pending-host does not fail.
+                service._logPaused = true;
+                settings.logFile = "";
+                settings.logEnabled = false;
+                service.settingsChanged();
+                assert.strictEqual(service._logPaused, false);
+                controller.setState("pending-host");
+                let starts = 0;
+                controller.start = async () => {
+                    starts++;
+                };
+                service._vscode.ConfigurationTarget = { Workspace: 2, Global: 1 };
+                service._vscode.workspace = {
+                    getConfiguration: () => ({ get: () => undefined, inspect: () => ({}), update: async () => {} })
+                };
+                privateRttConfig(service._vscode);
+                await service.setChannels([0]);
+                assert.strictEqual(starts, 0, "setChannels must not force-restart while pending-host");
+            } finally {
+                service.dispose();
+                fs.rmSync(dir, { recursive: true, force: true });
+            }
+        }
+    );
     console.log("RTT terminal tests passed");
 })().catch((error) => {
     console.error(error);

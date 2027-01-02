@@ -480,7 +480,12 @@ async function initWorkspaceProject(service, params = {}, context = null) {
         }
     }
     const mode = !validated.confirmationId && auth.fullAccess() ? "full" : "once";
-    auth.authorize(plan, validated.confirmationId, false);
+    try {
+        auth.authorize(plan, validated.confirmationId, false);
+    } catch (error) {
+        if (error && typeof error === "object" && !error.stage) error.stage = "authorize";
+        throw error;
+    }
 
     const controller = new AbortController();
     const offAbort = context?.onAbort?.(() => controller.abort());

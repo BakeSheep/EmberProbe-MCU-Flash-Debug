@@ -194,8 +194,9 @@ class WriteAuthorization {
                 expiresAt,
                 scope: "workspace",
                 question: !canRememberWrite(identity.connection)
-                    ? "This probe has no reliable serial number. Allow this one-time MCU memory write?"
-                    : "Allow this MCU memory write? Choose once, or allow future writes for this ELF and connection in this workspace for 24 hours. Changing the ELF or connection requires confirmation again.",
+                    ? `This probe has no reliable serial number. Allow this one-time MCU memory write?${plan.haltRequired ? " (Target will briefly halt during non-32-bit/unaligned write.)" : ""}`
+                    : `Allow this MCU memory write?${plan.haltRequired ? " (Target will briefly halt during non-32-bit/unaligned write.)" : ""} Choose once, or allow future writes for this ELF and connection in this workspace for 24 hours. Changing the ELF or connection requires confirmation again.`,
+                ...(plan.haltRequired ? { haltRequired: true } : {}),
                 choices: canRememberWrite(identity.connection) ? ["once", "workspace"] : ["once"],
                 elf: identity.elf,
                 connection: identity.connection,

@@ -17,7 +17,7 @@ const {
     ErrorCode,
     McpError
 } = require("@modelcontextprotocol/sdk/types.js");
-const { AjvJsonSchemaValidator } = require("@modelcontextprotocol/sdk/validation/ajv-provider.js");
+const { createSchemaValidator } = require("../schemaValidator");
 const { randomUUID } = require("node:crypto");
 const {
     canonicalPath,
@@ -37,10 +37,10 @@ const prompts = require("./prompts");
 
 const INSTRUCTIONS = [
     "EmberProbe controls real MCU hardware. Never guess a project, probe, serial, target or ELF.",
-    "Use workspace_list to select a project window, then pass workspaceId (optional for a single unambiguous workspace).",
-    "Use workspace_status (default overview <1 KB; request config/capabilities/permissions/debug/sampling/rtt/charts/watch/discover/backend/cubemx as needed) and workspace_config for updates.",
-    "Use probe_list (scanTargets: true for chip IDs), probe_select (rebindTarget: true to recover from PROBE_TARGET_MISMATCH) and flash_plan before flashing.",
-    "Prefer chart_history_query (mode raw/summary/fft) for recorded samples and rtt_read(waitMs, minBytes) for RTT output. Batch variable/peripheral reads.",
+    "Use workspace_list to select a project window, then pass workspaceId (optional when cwd/roots matches a single workspace).",
+    "Use workspace_status (default overview <1 KB; request sections as needed) and workspace_config for updates (bare or emberprobe.* setting keys).",
+    "Use probe_list (scanTargets: true for chip IDs), probe_select (rebindTarget: true on PROBE_TARGET_MISMATCH) and flash_plan before flashing.",
+    "Variable paths support <ptr>.value, ptr->field, buf[0:4], and file.c::var. Prefer chart_history_query (omit panelId for background) and rtt_read(waitMs, minBytes). Batch reads.",
     "When confirmationRequired is returned (flash_program, flash_verify, variables_write, peripherals_write, rtt_write, cubemx_generate, cubemx_init), show the plan and wait for explicit approval; set remember only on explicit workspace approval.",
     "After timeout or status 'unknown', query workspace_status or readback first. Never automatically repeat state-changing calls.",
     "The probe has one owner. On PROBE_BUSY wait or ask. Never bypass MCP with direct OpenOCD, probe-rs, GDB or CubeMX CLI calls."
@@ -103,7 +103,11 @@ function compactFlashSuccess(executed, plan, authorization) {
 
 function assertBatchResult(value) {
     if (value?.status === "error" && value.failed > 0 && value.succeeded === 0) {
-        const first = value.registers?.[0] || value.results?.[0]?.error;
+        const first =
+            value.registers?.find((item) => item?.error || item?.code) ||
+            value.results?.find((item) => item?.error)?.error ||
+            value.channels?.find((item) => item?.error)?.error ||
+            value.variableErrors?.[0]?.error;
         throw Object.assign(new Error(first?.message || first?.error || "All batch items failed"), {
             code: first?.code || "BATCH_FAILED",
             details: value
@@ -111,12 +115,16 @@ function assertBatchResult(value) {
     }
 }
 
-async function resumePage(pages, scope, args, call) {
+async function resumePage(pages, scope, args, call, track) {
     if (Object.keys(args).length !== 1)
         throw Object.assign(new Error("Use resultCursor without other options"), { code: "INVALID_PARAMS" });
+    const snapshotMethod = pages.methodOf(scope, args.resultCursor);
+    if (snapshotMethod) track?.(snapshotMethod, "execute");
     const page = pages.read(scope, args.resultCursor);
     if (page.sessionId && page.stopEpoch !== undefined) {
+        const savedMethod = snapshotMethod;
         const status = await call("debug.status", {});
+        if (savedMethod) track?.(savedMethod, "execute");
         if (
             !status.paused ||
             status.inspectionBusy ||
@@ -150,6 +158,32 @@ function listWindows(opts, bindWindow) {
     return results.success({ workspaces });
 }
 
+function createWindowRegistry() {
+    const bindings = new Map();
+    const byInstanceKey = new Map();
+    return {
+        get: (workspaceId) => bindings.get(workspaceId),
+        bind(located) {
+            const instanceKey = `${located.instanceId || ""}|${canonicalPath(located.primaryWorkspace || "")}`;
+            const existingId = byInstanceKey.get(instanceKey);
+            if (existingId && bindings.has(existingId)) {
+                bindings.get(existingId).located = located;
+                return existingId;
+            }
+            const key = randomUUID();
+            if (bindings.size >= 256) {
+                const oldestKey = bindings.keys().next().value;
+                const oldest = bindings.get(oldestKey);
+                if (oldest?.instanceKey) byInstanceKey.delete(oldest.instanceKey);
+                bindings.delete(oldestKey);
+            }
+            bindings.set(key, { located, instanceKey, pendingFlash: null });
+            byInstanceKey.set(instanceKey, key);
+            return key;
+        }
+    };
+}
+
 /**
  * @param {{ env?: NodeJS.ProcessEnv, cwd?: string, call?: typeof callVia, progressIntervalMs?: number, registryDir?: string, clock?: typeof SYSTEM_CLOCK }} [options]
  */
@@ -161,7 +195,7 @@ function createServer(options = {}) {
     const enabled = tools.TOOLS;
     const enabledPrompts = prompts.PROMPTS;
     const byName = new Map(enabled.map((tool) => [tool.name, tool]));
-    const validator = new AjvJsonSchemaValidator();
+    const validator = createSchemaValidator();
     const validators = new Map(enabled.map((tool) => [tool.name, validator.getValidator(tool.inputSchema)]));
     const server = new Server(
         { name: "emberprobe", title: "EmberProbe", version: readVersion() },
@@ -170,28 +204,9 @@ function createServer(options = {}) {
     let roots = null;
     // Stable window bindings: workspaceId -> { located, pendingFlash, instanceKey }.
     // Never invalidated by config, build, probe, or debug-step changes.
-    const bindings = new Map();
-    const byInstanceKey = new Map();
+    const bindings = createWindowRegistry();
+    const bindWindow = (located) => bindings.bind(located);
     const defaultPending = { pendingFlash: null };
-
-    function bindWindow(located) {
-        const instanceKey = `${located.instanceId || ""}|${canonicalPath(located.primaryWorkspace || "")}`;
-        const existingId = byInstanceKey.get(instanceKey);
-        if (existingId && bindings.has(existingId)) {
-            bindings.get(existingId).located = located;
-            return existingId;
-        }
-        const key = randomUUID();
-        if (bindings.size >= 256) {
-            const oldestKey = bindings.keys().next().value;
-            const oldest = bindings.get(oldestKey);
-            if (oldest?.instanceKey) byInstanceKey.delete(oldest.instanceKey);
-            bindings.delete(oldestKey);
-        }
-        bindings.set(key, { located, instanceKey, pendingFlash: null });
-        byInstanceKey.set(instanceKey, key);
-        return key;
-    }
 
     function channel() {
         const client = server.getClientVersion();
@@ -263,6 +278,17 @@ function createServer(options = {}) {
     async function runFlash(tool, args, call, target, extra, flashSlot, track) {
         // Offline multi-image deployment preview via flash_plan(profile/scope).
         if (tool.operation === "flash.plan" && (args.profile !== undefined || args.scope !== undefined)) {
+            const singleElfOverrides = ["elf", "target", "probe", "transport", "probeSerial", "adapterSpeedKhz"].filter(
+                (key) => args[key] !== undefined
+            );
+            if (singleElfOverrides.length) {
+                throw Object.assign(
+                    new Error(
+                        `flash_plan(profile/scope) cannot be combined with single-ELF parameters: ${singleElfOverrides.join(", ")}`
+                    ),
+                    { code: "INVALID_PARAMS", stage: "validation" }
+                );
+            }
             track("deployment.plan", "plan");
             const depParams = {
                 ...(args.profile !== undefined ? { profile: args.profile } : {}),
@@ -292,7 +318,8 @@ function createServer(options = {}) {
                 pending.expires <= clock.now()
             )
                 throw Object.assign(new Error("Flash inputs changed or approval expired"), {
-                    code: "FLASH_CONFIRMATION_INVALID"
+                    code: "FLASH_CONFIRMATION_INVALID",
+                    stage: "authorize"
                 });
             plan = pending.plan;
         } else {
@@ -333,6 +360,7 @@ function createServer(options = {}) {
             if (failed) {
                 throw Object.assign(new Error("Flash operation failed"), {
                     code: "FLASH_OPERATION_FAILED",
+                    stage: "execute",
                     details: {
                         preflight: { ready: plan.ready, elf: plan.elf, target: plan.target, probe: plan.probe },
                         ...confirm.withoutConfirmationId(executed)
@@ -415,7 +443,7 @@ function createServer(options = {}) {
                 );
             };
             const scope = JSON.stringify([tool.name, workspaceId, target, located?.instanceId]);
-            if (args.resultCursor !== undefined) return await resumePage(pages, scope, args, call);
+            if (args.resultCursor !== undefined) return await resumePage(pages, scope, args, call, track);
             const flashSlot = binding || defaultPending;
             if (tool.kind === "flash") return await runFlash(tool, args, call, target, extra, flashSlot, track);
             if (tool.confirm) return await runConfirmable(tool, args, call, target, extra, track);
@@ -424,7 +452,9 @@ function createServer(options = {}) {
             const value = await call(request.method, request.params || {}, request.timeoutMs);
             assertBatchResult(value);
             const output = project(tool.name, tool.result ? tool.result(value, args, { workspace: target }) : value);
-            return results.success(tool.inputSchema.properties.resultCursor ? pages.first(scope, output) : output);
+            return results.success(
+                tool.inputSchema.properties.resultCursor ? pages.first(scope, output, request.method) : output
+            );
         } catch (error) {
             return results.failure(error, { tool: tool.name, action: activeMethod, stage: activeStage });
         }

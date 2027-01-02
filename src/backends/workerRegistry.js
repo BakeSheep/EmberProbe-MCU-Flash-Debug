@@ -213,7 +213,8 @@ registerWorkerSessionFactory(
             recordConnectionSuccess: false,
             batchedFrames: true,
             requiresDynamicCanWrite: true,
-            tracksTargetEpoch: true
+            tracksTargetEpoch: true,
+            mapWriteErrorResultNames: true
         }
     }
 );
