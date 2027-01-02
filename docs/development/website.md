@@ -53,7 +53,7 @@ FONTS=<源字体目录> node website/capture/fonts.js
 
 ### Agent 客户端与 MCP 能力
 
-Agent 配置录屏下方平铺支持的客户端 Logo，再按六种任务展示 MCP 能力卡片。每张卡片显示图标、任务说明、能力标签与工具数量，使用原生 `details` 展开完整能力说明和工具名，支持键盘操作，不依赖 JavaScript。`content.js` 的 `agentClients` 和 `mcpTools` 供两种语言共用；具体能力说明放在各语言的 `agent.capabilities`，任务分组在 `agent.groups`。分组需覆盖 `src/mcp/tools.js` 的所有工具且不重复，网站测试会检查两种语言渲染出的完整工具列表。
+Agent 配置录屏下方平铺支持的客户端 Logo，再按六种任务展示 MCP 能力卡片。每张卡片显示图标、任务说明、能力标签与工具数量，使用原生 `details` 展开完整能力说明和工具名，支持键盘操作，不依赖 JavaScript。`content.js` 的 `agentClients` 和 `mcpTools` 供两种语言共用；具体能力说明放在各语言的 `agent.capabilities`，任务分组在 `agent.groups`。分组需覆盖 `src/mcp/tools/` 的所有工具且不重复，网站测试会检查两种语言渲染出的完整工具列表。
 
 Logo 在 `website/assets/clients/`，来源版本、品牌说明与 MIT 许可分别记录于 `NOTICE.txt` 和 `LICENSE`，构建时合并到 `credits.txt`。新增客户端时需同步更新本地 SVG、来源记录和客户端列表。
 

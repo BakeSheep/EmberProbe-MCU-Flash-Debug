@@ -1,6 +1,6 @@
 # CubeMX 代码生成设计
 
-用户操作见 [CubeMX 代码生成](../guide/agent.md#cubemx-代码生成)。生成器由所选工程文件决定，`.ioc` 使用 STM32CubeMX，`.ioc2` 使用 STM32CubeMX2。两者共用安全流程：准备候选、在 Agent 会话中确认、分别生成基线和候选、检查工作区漂移、备份后写回，并记录结果供 `--check` 使用。
+用户操作见 [CubeMX 代码生成](../guide/agent.md#cubemx-代码生成)。生成器由所选工程文件决定，`.ioc` 使用 STM32CubeMX，`.ioc2` 使用 STM32CubeMX2。两者共用安全流程：准备候选、在 Agent 会话中确认、分别生成基线和候选、检查工作区漂移、备份后写回，并记录结果供一致性检查（`cubemx_inspect(mode: "quick_check")` / `cubemx_operation(action: "deep_check")`）使用。
 
 ## 工具发现与工程识别
 
@@ -42,11 +42,11 @@ CubeMX2 从所选 `.ioc2` 中读取解决方案、项目和层的包声明。包
 
 宿主在读取 stdout/stderr 时跟踪完成和错误状态。传统 CubeMX 的静默脚本模式通过 `-w -q` 与脚本内的 `popupwrapper set` 拦截模态 Swing 弹窗（如 Cortex-M7 MPU 提示、`Warning: Code Generation`），并对 `Project Manager Settings` 与 `New STM32Cube firmware version available` 固定回复 `CLOSE`，避免静默下载固件包或静默迁移；交互式固件安装仍仅使用 `-s`。生成失败提供最近 100 行（最多 16 Ki 个字符）和可获得的首个失败行，异常长的单行会被拒绝。对 `project generate` 的 `KO` 判为失败，其他脚本命令的 `KO` 不等同于生成失败。匹配 `WebUtils`、`HomeAdPanel`、`ServerAccessManage`、`*Updater*` 或 `*Advert*` 的联网错误及其后续堆栈，以及非管理员 Windows 下 `java.util.prefs.WindowsPreferences` 的注册表偏好警告和不含异常堆栈的 `WARN`/`WARNING` 级别记录降为警告；非阻断的 `MxPopupWrapper` 拦截记录（含紧随其后的多行正文）、`ProjectBuilder` 的 `IP not ready for code generation` 与 `ImportTextPane` 的 `(OptionalMessage_ERROR|WARN)` 优先排在警告列表前部，生成结果将本次候选新增的告警排在基线重复告警之前。固件包（含 `not available` / `missing Firmware Package`）、迁移或生成错误始终阻止写回，其他来源的错误与异常也保持失败。
 
-诊断目录由 `diagnosticsPath` 返回。生成日志写入 `baseline.log`、`generating.log` 或 `deepCheck.log`，漂移证据放入 `baseline-drift/`。首次写入工作区文件前，`backup/` 保存全部被修改或删除文件的原始字节，用于 `recoveryRequired` 恢复。每项目保留最近 20 个诊断目录，保留记录引用的备份以及源状态为 `recoveryRequired` 或 `unknown` 的目录不清理。操作记录保留最近 50 条。
+诊断目录由 `diagnosticsPath` 返回。经典 CubeMX 生成日志写入 `baseline.log`、`generating.log` 或 `deepCheck.log`，CubeMX2 生成日志写入 `cubemx2.log`，漂移证据放入 `baseline-drift/`。首次写入工作区文件前，`backup/` 保存全部被修改或删除文件的原始字节，用于 `recoveryRequired` 恢复。每项目保留最近 20 个诊断目录，保留记录引用的备份以及源状态为 `recoveryRequired` 或 `unknown` 的目录不清理。操作记录保留最近 50 条。
 
 逐文件写入同目录的 `.emberprobe-cubemx-write-<hex>` 临时文件，完成后重命名替换。下次生成或深度检查持有项目任务槽时，只清理超过 10 分钟的遗留临时文件，以免影响另一窗口的在途写入。清理结果附在 `warnings`。
 
-启动前取消时，已取消的任务不创建脚本，取消期间已创建的脚本在返回前删除。进程启动后的取消或超时先请求退出，再强制终止。无法确认退出时返回 `CUBEMX_EXIT_UNCONFIRMED`，并保留项目占用和暂存文件，禁止新生成或深度检查。`cubemx.cancel` 可重试终止，只有确认退出才释放占用并完成清理。
+启动前取消时，已取消的任务不创建脚本，取消期间已创建的脚本在返回前删除。进程启动后的取消或超时先请求退出，再强制终止。无法确认退出时返回 `CUBEMX_EXIT_UNCONFIRMED`，并保留项目占用和暂存文件，禁止新生成或深度检查。通过 MCP `cubemx_operation({ action: "cancel" })`（Bridge 路由 `cubemx.cancel`）可重试终止，只有确认退出才释放占用并完成清理。
 
 ### 确认边界
 
@@ -82,9 +82,9 @@ Agent 展示工程和变更计划，等待用户明确答复后提交绑定计�
 
 操作示例为 `{ "command": "peripherals enable", "args": { "peripheral": "USART1", "mode": "Async" } }`。选项名不带短横线，标志以 `true` 表示。宿主负责提供工程路径与端口，拒绝调用方传入 `project-path`、`port` 和 `host`。`src/services/cubemx2Commands.js` 定义允许的外设、引脚、时钟、NVIC、DMA、EXTI、中间件、软件配置和构建目标操作，也允许相关的只读实用查询。创建或删除项目、安装包、启用中间件组件、`generate` 和 `save` 由宿主管理或留给应用界面。
 
-准备阶段在新的暂存工作区依次执行操作、保存并查询 `clock get-clock-status`；同时传入父 `candidateHash` 时，先校验其完整性与工程归属，再在父候选基础上追加本批操作（经典 `.ioc` 的 `changes`/`deletions` 与 CubeMX2 的 `operations` 均支持），并继续计算相对工作区的累计语义差异。经典 `.ioc` 的 `changes`/`deletions` 接受未转义的属性键名（自动按 Java `.properties` 规则转义，拒绝疑似二次转义的键名），且 `outputPath` 仅允许与内联修改同传。结果包含各操作输出、时钟状态、`candidateHash`（增量修改时附 `parentCandidateHash`）和按主题归类的语义变更。扩展存储保留最近 20 个候选，不写工作区。任一操作或保存失败使本批全部不保存（错误详情附 `saved: false`、失败索引、已完成数及可用的 `parentCandidateHash`），父候选保持不变。`cubemx_inspect` 的 `mode: "commands"` 仅对 CubeMX2 `.ioc2` 返回 CLI 查询与修改命令目录；`mode: "status"` 摘要保留诊断路径、日志路径、未就绪 IP 与 `deep_check` 摘要结果。`cubemx_operation` 的 `deep_check` 支持 `wait: true` 同步等待并拒绝误传 `operationId`。`cubemx_query` 仅用于 CubeMX2 `.ioc2` 工程（经典 `.ioc` 返回 `CUBEMX_QUERY_UNSUPPORTED`），统一返回 `{ status, succeeded, failed, results: [{ index, command, ok, data | error }] }`，支持单批部分失败，并对未过滤的大外设参数表（如 `RCC`）做条数上限截断与 `filter` 提示。
+准备阶段在新的暂存工作区依次执行操作、保存并查询 `clock get-clock-status`；同时传入父 `candidateHash` 时，先校验其完整性与工程归属，再在父候选基础上追加本批操作（经典 `.ioc` 的 `changes`/`deletions` 与 CubeMX2 的 `operations` 均支持），并继续计算相对工作区的累计语义差异。经典 `.ioc` 的 `changes`/`deletions` 接受未转义的属性键名（自动按 Java `.properties` 规则转义，拒绝疑似二次转义的键名），且 `outputPath` 仅允许与内联修改同传。结果包含各操作输出、时钟状态、`candidateHash`（增量修改时附 `parentCandidateHash`）和按主题归类的语义变更。扩展存储保留最近 20 个候选，不写工作区。任一操作或保存失败使本批全部不保存（错误详情附 `saved: false`、失败索引、已完成数及可用的 `parentCandidateHash`），父候选保持不变。`cubemx_inspect` 的 `mode: "commands"` 仅对 CubeMX2 `.ioc2` 返回 CLI 查询与修改命令目录；`mode: "status"` 摘要保留诊断路径、日志路径、未就绪 IP 与 `deep_check` 摘要结果。`cubemx_operation` 的 `deep_check` 支持 `wait: true` 同步等待并拒绝误传 `operationId`。`cubemx_query` 仅用于 CubeMX2 `.ioc2` 工程（经典 `.ioc` 返回 `CUBEMX_QUERY_UNSUPPORTED`），统一返回 `{ status, succeeded, failed, results: [{ index, command, ok, data | error }] }`，支持单批部分失败、`filter`（`a|b` 子串匹配）筛选 `sw-config list-available-parameters` / `list-parameters`，默认精简 `list-available-parameters` 输出（`values` 最多 32 项，`full: true` 返回完整项），单条原始 JSON 输出上限 256 KiB。
 
-CubeMX2 的诊断区分缺少工具或应用包（`CUBEMX2_MISSING`、`CUBEMX2_BUNDLE_MISSING`）、版本或工程不符（`CUBEMX2_VERSION_MISMATCH`、`CUBEMX2_PROJECT_INVALID`、`CUBEMX2_PROJECT_REQUIRED`）、无效操作和命令失败（`CUBEMX2_OPERATION_INVALID`、`CUBEMX2_COMMAND_FAILED`）、缺包（`CUBEMX2_PACK_MISSING`）以及后端、超时或生成结果错误（`CUBEMX2_BACKEND_FAILED`、`CUBEMX2_TIMEOUT`、`CUBEMX2_OUTPUT_TOO_LARGE`、`CUBEMX2_BUILD_TARGET_MISSING`、`CUBEMX2_OUTPUT_INVALID`）。
+CubeMX2 的诊断区分缺少工具、无效路径、不支持平台或应用包（`CUBEMX2_MISSING`、`CUBEMX2_PATH_INVALID`、`CUBEMX2_PLATFORM_UNSUPPORTED`、`CUBEMX2_BUNDLE_MISSING`）、版本或工程不符（`CUBEMX2_VERSION_MISMATCH`、`CUBEMX2_PROJECT_INVALID`）、无效操作和命令失败（`CUBEMX2_OPERATION_INVALID`、`CUBEMX2_COMMAND_FAILED`、`CUBEMX2_CLI_FAILED`）、缺包（`CUBEMX2_PACK_MISSING`）以及后端、超时或生成结果错误（`CUBEMX2_BACKEND_FAILED`、`CUBEMX2_TIMEOUT`、`CUBEMX2_OUTPUT_TOO_LARGE`、`CUBEMX2_BUILD_TARGET_MISSING`、`CUBEMX2_OUTPUT_INVALID`）。
 
 ## 验证边界
 

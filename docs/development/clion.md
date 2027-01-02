@@ -23,7 +23,7 @@ clion/plugin/gradlew -p clion/plugin test buildPlugin verifyPluginStructure veri
 | --- | --- | --- |
 | win32-x64 | windows-x86_64 | probe-rs、OpenOCD、XR-DAP、Koffi、驱动辅助程序和 libwdi |
 | linux-x64 | linux-x86_64 | probe-rs、OpenOCD、XR-DAP、Koffi |
-| darwin-arm64 | mac-arm64 | probe-rs，OpenOCD 使用外部安装 |
+| darwin-arm64 | mac-arm64 | probe-rs、OpenOCD |
 
 CI 在三个平台的原生采样程序校验通过后，并行运行 CLion 插件构建和 VSIX 安装测试。CLion 任务下载本次工作流的三个原生产物，检查哈希及 Linux ABI。
 

@@ -8,7 +8,7 @@ Agent Bridge 在受信任的工作区按工作区授权启动。`emberprobe.agen
 
 侧栏的「Agent 配置」集中管理工作区 Agent 访问、MCP 安装和「完全允许 Agent 操作」。完全访问默认关闭，保存在工作区状态 `emberprobe.agentFullAccess`。只有侧栏操作可修改此项。启用时同时开启 Agent 访问。侧栏以宿主完成保存后的状态为准，Webview 重开后由宿主重新提供状态。
 
-在受信任且启用了 Agent 访问的工作区，宿主通过统一裁决模块 `src/services/agentAuthorizationPolicy.js`（`AgentAuthorizationPolicy.evaluate()`，已统一接入 `FlashAuthorization`、`WriteAuthorization`、`PeripheralWriteAuthorization`、`RttInputAuthorization` 与 `CubeMxAuthorization`）基于工作区信任、Agent 访问开关、`emberprobe.agentFullAccess`、24 小时持久授权与单次确认状态统一裁决。开启完全访问后，适用操作（烧录、Flash 校验、变量/外设/RTT 写入、CubeMX 生成与敏感 `workspace_config` 键）返回 `mode: "full"` 并跳过逐次确认与宿主弹窗。关闭完全访问只影响后续授权，普通 Agent 访问继续可用，已在运行的操作继续执行。硬件和身份校验、寄存器副作用限制、文件边界和固件一致性检查仍生效。MCP 客户端信任设置独立于该开关，MCP 参数永远不能提升宿主权限。
+在受信任且启用了 Agent 访问的工作区，宿主通过统一裁决模块 `src/services/agentAuthorizationPolicy.js`（`AgentAuthorizationPolicy.evaluate()`，已统一接入 `FlashAuthorization`、`WriteAuthorization`、`PeripheralWriteAuthorization`、`RttInputAuthorization` 与 `CubeMxAuthorization`）基于工作区信任、Agent 访问开关、`emberprobe.agentFullAccess`、24 小时持久授权与单次确认状态统一裁决。开启完全访问后，适用操作（烧录、Flash 校验、变量/外设/RTT 写入、CubeMX 生成与敏感 `workspace_config` 键）返回 `mode: "full"` 并跳过逐次确认与宿主弹窗；若操作要求已核验连接（`requiresConnection: true`）而当前连接未核验（`verifiedConnection: false`），策略降级为 `decision: "confirm"`（`reason: "connection_unverified"`）而非放行。关闭完全访问只影响后续授权，普通 Agent 访问继续可用，已在运行的操作继续执行。硬件和身份校验、寄存器副作用限制、文件边界和固件一致性检查仍生效；其中变量写入在检测到固件不匹配（或运行时变量写入 `firmwareConsistency !== "match"`）时会以 `allowTrusted: false` 绕过完全访问与记住授权，强制走单次确认。MCP 客户端信任设置独立于该开关，MCP 参数永远不能提升宿主权限。
 
 **单次连接核验 vs 24 小时记忆分离**：
 - `canExecuteOnVerifiedConnection(connection)`：在 `fullAccess` 下，除具备可靠序列号的探针外，只要后端完整 USB 清单证明物理连接唯一（携带 `attachmentId` 的单台无序列号 USB 探针）或已核验非零目标芯片身份，即可允许本次执行；拔插、断开或目标变化后该身份失效。
@@ -16,7 +16,7 @@ Agent Bridge 在受信任的工作区按工作区授权启动。`emberprobe.agen
 
 ## 工作区同步与外部构建边界
 
-MCP 不代跑通用构建或工程脚手架：已移除 `project_initialize`、`cubemx_init`、`project_build`、`openEditor`、`buildPreset` 与 `EMBERPROBE_*_PATH`。编译与工程脚手架由 Agent 使用其自身终端与项目工具链（CMake、Make、Meson、Cargo、west 等）执行；宿主仅通过 `workspace_sync`（Bridge 路由 `workspace.sync`）暴露 IDE 专属能力：保存受信任工作区内已修改的编辑器缓冲区（跳过未命名缓冲），并在构建完成后刷新已绑定的 ELF 索引。`svd_download` 在非交互 Agent 环境下对多候选或未接受许可明确返回 `SVD_CANDIDATE_AMBIGUOUS` / `SVD_LICENSE_REQUIRED`，不阻塞弹窗。
+MCP 不代跑通用构建或工程脚手架：已移除 `project_initialize`、`cubemx_init`、`project_build`、`openEditor`、`buildPreset` 与 `EMBERPROBE_*_PATH`。编译与工程脚手架由 Agent 使用其自身终端与项目工具链（CMake、Make、Meson、Cargo、west 等）执行；宿主仅通过 `workspace_sync`（Bridge 路由 `workspace.sync`）暴露 IDE 专属能力：复用 `src/services/preFlashBuild.js` 的 `saveWorkspaceDocuments(..., { skipUntitled: true })` 保存受信任工作区内已修改的编辑器缓冲区（跳过未命名缓冲），并在构建完成后刷新已绑定的 ELF 索引；`runPreFlashBuild` 本身保持仅限 UI 烧录按钮触发，不暴露给 MCP。`svd_download` 在非交互 Agent 环境下对多候选或未接受许可明确返回 `SVD_CANDIDATE_AMBIGUOUS` / `SVD_LICENSE_REQUIRED`，不阻塞弹窗。
 
 硬件动作仍由已授权的 Bridge 执行。会下载固件的调试启动必须先走烧录授权，再通过 `debug_control({ action: "attach" })` 附加。窗口标识（`workspaceId`）和诊断预览均不能替代授权。
 
@@ -36,9 +36,11 @@ MCP 不代跑通用构建或工程脚手架：已移除 `project_initialize`、`
 
 支持 elicitation 的 MCP 客户端通过表单完成确认。表单只提供 Bridge 返回的 `choices` 及 `deny`，默认拒绝，确认 ID 留在服务器内部。客户端可自动应答，Bridge 因此仍校验计划绑定和一次性约束。客户端不支持表单时，返回计划和 ID，在会话中完成同一授权流程。MCP 服务器不会从初始请求推断 `remember`，也不会自行接受确认。
 
-涉及本机程序或 GDB 脚本、外部 GDB 连接、RTT 文件写入或 RTT 通道模式覆盖的设置默认使用 VS Code 本机确认（开启工作区完全访问后免弹窗）。确认框显示具体值和作用域，授权只用于当前请求。确认后扩展重新检查调用、工作区、连接占用和待更新项的原值。关闭外部 GDB 设置时，确认框要求先停止对应的外部服务器。
+`src/workspaceSettings.js` 将敏感配置分为两类：
+- `HOST_CONFIRMATION_KEYS`（本机工具路径或 GDB 脚本、外部 GDB 连接、`xrdap.spec`、RTT 文件写入或含 `mode` 的 `rtt.channels`）：默认使用 VS Code 本机确认（开启工作区完全访问后免弹窗）。确认框显示具体值和作用域，授权只用于当前请求。确认后扩展重新检查调用、工作区、连接占用和待更新项的原值。关闭外部 GDB 设置时，确认框要求先停止对应的外部服务器。
+- `AGENT_FORBIDDEN_KEYS`（`backend`、`samplingBackend`、`probeRsChip`、`probeRsNativePath`、`probeRsTargetDescription`、`trustedExternalFlash`、`flash.buildBeforeFlash`、`flash.make`）：严格禁止通过 Agent/MCP 修改，即使开启工作区完全访问亦然，仅允许用户在 IDE 界面或设置中调整。
 
-Flash、RTT 输入和变量写入的权限查询（`workspace_status({ sections: ["permissions"] })`）与重置（`workspace_config({ resetPermissions: [...] })`）使用工作区授权状态。实际硬件操作仍按对应连接检查能力。已有的外部 GDB 会话按 DAP 的会话身份、停止状态和能力处理请求。
+Flash、变量写入、CubeMX 与 RTT 输入的权限查询（`workspace_status({ sections: ["permissions"] })`）与重置（`workspace_config({ resetPermissions: [...] })`）使用工作区授权状态。实际硬件操作仍按对应连接检查能力。已有的外部 GDB 会话按 DAP 的会话身份、停止状态和能力处理请求。
 
 ## 离线部署预览
 
@@ -46,13 +48,13 @@ Flash、RTT 输入和变量写入的权限查询（`workspace_status({ sections:
 
 ## 固件一致性
 
-EmberProbe 记录工作区中最近一次由自身烧录的镜像摘要。Agent 读取、采样和写入返回 `firmwareConsistency`（`match`、`mismatch` 或 `unknown`），不匹配时附 `ELF_TARGET_MISMATCH`，且记住的变量写入权限不适用。外部工具烧录不可见，旧记录只反映 EmberProbe 观察到的操作。
+EmberProbe 记录工作区中最近一次由自身烧录的镜像摘要。Agent 读取、采样和写入返回 `firmwareConsistency`（`match`、`mismatch` 或 `unknown`），不匹配时附 `ELF_TARGET_MISMATCH`，此时（以及运行时变量写入 `firmwareConsistency !== "match"` 时）`writeExecution` 显式传入 `allowTrusted: false`，禁用 24 小时记住授权和完全访问直通，强制要求单次确认。外部工具烧录不可见，旧记录只反映 EmberProbe 观察到的操作。
 
 内置调试器用默认 ELF 完成下载时也更新记录。只有 ELF 的大小和修改时间在 GDB 读取前到计算摘要时保持一致，才写入记录。启动使用自定义 `loadFiles` 或 ELF 在启动中变化时，清除记录以返回 `unknown`。
 
 ## RTT 与调试控制
 
-RTT 状态与读取只返回宿主缓存（`rtt_read` 可选 `waitMs`/`minBytes` 事件驱动等待，单通道最多 8 个并发等待者，超限返回 `RTT_WAIT_LIMIT_EXCEEDED`）。`workspace_config` 保存的 `rtt.channels` 中只要有一项指定 `mode`，默认由宿主列出通道设置并在原生确认框中说明目标 RAM 写入和 `block` 阻塞风险。Agent 启动通过共享服务传递来源，配置含通道模式覆盖时，扩展在取得探针前拒绝 Agent 启动。模式覆盖需要用户从 VS Code 启动 RTT 才会写入目标 RAM。单次手动启动冻结通道和轮询设置，并绑定已核验连接、探针、目标、ELF 和控制块地址。自动重新挂载重用该意图，身份变化时需要用户重新启动。
+RTT 状态与读取只返回宿主缓存（`rtt_read` 可选 `waitMs`/`minBytes` 事件驱动等待，单通道同时最多 8 个并发等待者，超限返回 `RTT_WAIT_LIMIT_EXCEEDED`）。`workspace_config` 保存的 `rtt.channels` 中只要有一项指定 `mode`，默认由宿主列出通道设置并在原生确认框中说明目标 RAM 写入和 `block` 阻塞风险。Agent 启动通过共享服务传递来源，配置含通道模式覆盖时，扩展在取得探针前拒绝 Agent 启动。模式覆盖需要用户从 VS Code 启动 RTT 才会写入目标 RAM。单次手动启动冻结通道和轮询设置，并绑定已核验连接、探针、目标、ELF 和控制块地址。自动重新挂载重用该意图，身份变化时需要用户重新启动。
 
 `rtt.write` 是敏感操作。未启用完全访问且没有适用授权时，确认计划描述文本、行尾、字节数、SHA-256、通道和固件身份。单次计划绑定精确字节、下行通道、缓冲代次和控制块地址，重新挂载或改变字节须重新规划。24 小时授权绑定通道、ELF 路径和摘要、探针及目标配置。无可读 ELF 摘要时仅提供 `once`。Agent 发送的文本在终端以 `[Agent]` 标识并转义控制字符，原始字节不回显。`written: true` 说明写入送达套接字，无法证明固件已处理；返回结果同时给出 `generation`、`beforeCursor` 与 `afterCursor`。
 

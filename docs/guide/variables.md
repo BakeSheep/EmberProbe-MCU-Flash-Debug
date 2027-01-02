@@ -319,5 +319,5 @@ ELF 里的变量很多来自 HAL、RTOS 和库。侧栏“ELF 全部变量”右
 
 - [采样链路设计](../design/sampling-pipeline.md)
 - [波形历史与归档设计](../design/chart-history.md)
-- [变量显示设计（英文）](../design/variable-display.md)
+- [变量显示设计](../design/variable-display.md)
 - [变量身份与来源分类设计](../design/variable-identity.md)

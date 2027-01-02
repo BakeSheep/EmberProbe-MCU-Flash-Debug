@@ -6,11 +6,13 @@
 
 启动流程先固定路由，在异步准备和启动完成后复核，再把启动租约转为服务租约。桥接包装器仅在启动进行中共享启动任务。停止时必须确认内部会话与端点均已退出，否则保留句柄和租约供再次停止。已停止实例拒绝再次启动，新会话须由分面重新创建，防止复用过时的 GDB 端口。
 
-`DebugLaunch` 按当前激活后端的 `facets.debug` 路由托管调试服务：OpenOCD 与桥接 OpenOCD 后端（`usesOpenOcd !== false`）复用统一 GDB/Tcl 端口分配与生命周期管理，且桥接后端通过 `BridgedOpenOcdWrapper` 将内层 Worker 分发到 `workerFactoryId: "openocd"`、统一传播 `PROBE_EXIT_UNCONFIRMED` 并在停止失败时保留租约；非 OpenOCD 后端若提供 `startManagedDebug`（如 `probe-rs`）则走对应托管流程，否则走通用 `startCustomServer` 路径，绝不将未知后端误按 `probe-rs` 初始化。Agent `debug.start` 是否要求先走独立 Flash 确认由 `facets.debug.capabilities.requiresFlashConfirmationBeforeLaunch` 声明驱动。TCP 桥接调试会话（`__emberprobeBackendKind === "tcp"`）将 `MiClient.timeoutMs` 放宽至 `25 s` 并在 `-target-select` 前下发 `-gdb-set remotetimeout 10`，避免无线/TCP 链路抖动触发 GDB 默认 `2 s` RSP 超时断连；USB 与本地调试会话保持原有指令流不变。
+`DebugLaunch` 按当前激活后端的 `facets.debug` 路由托管调试服务：OpenOCD 与桥接 OpenOCD 后端（`usesOpenOcd !== false`）复用统一 GDB/Tcl 端口分配与生命周期管理，且桥接后端通过 `BridgedOpenOcdWrapper` 将内层 Worker 分发到 `workerFactoryId: "openocd"`、统一传播 `PROBE_EXIT_UNCONFIRMED` 并在停止失败时保留租约；非 OpenOCD 后端若提供 `startManagedDebug`（如 `probe-rs`）则走对应托管流程，否则走通用 `startCustomServer` 路径，绝不将未知后端误按 `probe-rs` 初始化。启动前 `_assertStartNotBusy` 检查并发状态（冲突抛带 `details` 的 `PROBE_BUSY`）并通过 `ProbeCoordinator.waitForIdleRelease()` 等待空闲保活句柄释放后再取得 `debugStart` 租约。所有托管后端（`openocd`、桥接 `near-dap` 与 `probe-rs`）均声明 `facets.debug.capabilities.requiresFlashConfirmationBeforeLaunch: true`，因此 Agent `debug.start` 非 `attach` 请求统一返回 `FLASH_CONFIRMATION_REQUIRED`，自动化烧录必须先经既有 Flash 确认流程再 `attach`。TCP 桥接调试会话（`__emberprobeBackendKind === "tcp"`）将 `MiClient.timeoutMs` 放宽至 `25 s` 并在 `-target-select` 前下发 `-gdb-set remotetimeout 10`，避免无线/TCP 链路抖动触发 GDB 默认 `2 s` RSP 超时断连；USB 与本地调试会话保持原有指令流不变。
 
-内置 DAP 与本地 GDB/MI 保持原有符号、源码、变量和停止代次处理。原生 helper 复用 probe-rs 0.32.0 所用的 [gdbstub 0.7.8](https://docs.rs/crate/gdbstub/0.7.8)，按依赖许可生成随包声明。helper 在打开同一个单核 Cortex-M Session 后绑定临时回环端口，为 GDB 提供通用寄存器、内存、硬件源码断点和运行控制。目标描述包含 Cortex-M 系统寄存器，检测到 FPU 时也包含浮点寄存器。GDB 依据 VFP 描述将 `d0` 至 `d15` 的高低字映射为 `s0` 至 `s31`。GDB 的源码断点和内部临时断点共用硬件比较器。helper 使用项目内的单核 Cortex-M 适配将 gdbstub 与采样主循环接在同一会话。DAP 在初始化时即按会话声明能力。数据断点、RTOS 任务级线程和多核需选择 OpenOCD。
+内置 DAP 与本地 GDB/MI 保持原有符号、源码、变量和停止代次处理。辅助逻辑拆分在 `src/debug/sessionHelpers.js`：包括悬停求值期间临时关闭函数调用（`withHoverNoCall`：`may-call-functions off`，控制台命令执行后标记重设）、`std::array` 下标重写为 `._M_elems`（`rewriteStdArraySubscripts`）、空求值回退、`emberprobe.listBreakpoints` 自定义查询（供 `DebugControlService` 校核函数断点与 CLion 断点）、托管关闭与中断回退。`src/debug/mi.js` 将非 MI 令牌的散落 stdout 行（如 Python pretty-printer 输出）按 `~` 控制台输出转发，不再中断会话。`session.js` 在已暂停状态下收到 `pause` 时补发合成 `StoppedEvent("pause")`；`DebugControlService` 校验源码断点位于工作区内（越界报 `BREAKPOINT_PATH_OUTSIDE_WORKSPACE`），重复 `add` 原位更新/重启用，支持按 locator 过滤列表；`DebugSessionBridge` 将控制超时设为 7000 ms，并在 `reset`/`requestError`/`stateError` 时清理 `transitionKind`、对合并连续写入精确统计 `itemCount`。
 
-attach 先比对 ELF 的 Flash 段，GDB 接入时暂停当前核。launch 的所有加载文件在连接目标前完成摘要、地址、重叠、算法覆盖和主 ELF 重叠区段检查。连接后核对本次镜像未覆盖的主 ELF 区段，再一次烧录、读回并复位到暂停状态。空 `loadFiles` 只复位到暂停。重启复用当前会话，复位后重新进入入口点。Agent 的原生调试入口仅支持 attach，自动化烧录通过既有 Flash 确认流程。
+原生 helper 复用 probe-rs 0.32.0 所用的 [gdbstub 0.7.8](https://docs.rs/crate/gdbstub/0.7.8)，按依赖许可生成随包声明。helper 在打开同一个单核 Cortex-M Session 后绑定临时回环端口，为 GDB 提供通用寄存器、内存、硬件源码断点和运行控制。目标描述包含 Cortex-M 系统寄存器，检测到 FPU 时也包含浮点寄存器。GDB 依据 VFP 描述将 `d0` 至 `d15` 的高低字映射为 `s0` 至 `s31`。GDB 的源码断点和内部临时断点共用硬件比较器。helper 使用项目内的单核 Cortex-M 适配将 gdbstub 与采样主循环接在同一会话。DAP 在初始化时即按会话声明能力。数据断点、RTOS 任务级线程和多核需选择 OpenOCD。
+
+attach 先比对 ELF 的 Flash 段，GDB 接入时暂停当前核。launch 的所有加载文件在连接目标前完成摘要、地址、重叠、算法覆盖和主 ELF 重叠区段检查。连接后核对本次镜像未覆盖的主 ELF 区段，再一次烧录、读回并复位到暂停状态。空 `loadFiles` 只复位到暂停。重启复用当前会话，复位后重新进入入口点。
 
 GDB 请求与采样、外设和 RTT 在同一 helper 循环内处理。执行、停止及重新开始采样会更新宿主代次。暂停后通过 DAP 写变量，写入计划绑定 GDB 会话、停止代次和已经过校验的 ELF。原生调试采样使用固定速率。运行中采样读错或计划被拒绝时，只停当前采样计划，丢弃该代次的缓冲，保留 GDB、RTT 与租约。更新采样计划后可以恢复运行中采样。
 
@@ -50,11 +52,17 @@ GDB 的 `enable`／`disable` 无法直接映射到 VS Code 的断点勾选状态
 
 执行控制超时且未收到状态事件时，宿主撤销暂停状态并作废原停点的检查句柄。再次收到暂停事件后才能检查或写入。MI 中断未收到停止事件时，只有同一执行代次的线程查询确认全部停止，才补发一次暂停。无法确认是内部中断时保留暂停，避免跳过真实断点。
 
+## 暂停态故障诊断
+
+在任意已暂停的 `emberprobe` Cortex-M 调试会话中（包括 OpenOCD、Near-DAP、probe-rs 与外部 GDB，只要不处于执行转换、写入或 REPL 忙状态），`fault.read`（MCP `fault_read`）通过 `src/services/faultService.js` 的 `readPausedDebugFault` 直接经 DAP 读取 SCB 寄存器（`0xE000ED04` ICSR/VTOR、`0xE000ED24` SHCSR/CFSR/HFSR/DFSR/MMFAR/BFAR）、异常向量处理函数以及寄存器作用域（`pc`/`sp`/`lr`/`xpsr`/`primask`/`basepri`/`faultmask`）。读取前后均受 `stopEpoch` 与 `inspectionEpoch` 守卫（失效报 `DEBUG_INSPECTION_STALE`），非 Cortex-M 架构返回 `FAULT_READ_UNSUPPORTED`。
+
+`FaultService` 负责对故障与停滞上下文做符号化（解析 `pcSymbol`/`lrSymbol`、中断向量名称）以及基于两次采样的 `stallVerdict` 判定（`progressing`/`tightLoop`/`sameFunction`/`unknown`）。独立（非调试）故障读取仍由硬件后端的 `facets.fault` 能力决定（OpenOCD、Near-DAP、XR-DAP 支持，probe-rs 不支持）。
+
 ## 数据断点
 
-`src/debug/dataBreakpoints.js` 实现 DAP `dataBreakpointInfo` / `setDataBreakpoints`，适配器声明 `supportsDataBreakpoints`。`dataBreakpointGroups` 分别持有 VS Code 和侧边栏的监视点管理器，标准 DAP 整批替换仅作用于 VS Code 集合；内部 `emberprobe.sidebarDataBreakpoints` 请求管理侧边栏集合，两者共享会话请求队列、硬件资源与执行安全检查，不互相删除。命中按 GDB 编号路由到所属管理器。
+`src/debug/dataBreakpoints.js` 实现 DAP `dataBreakpointInfo` / `setDataBreakpoints`，适配器声明 `supportsDataBreakpoints`。`dataBreakpointGroups` 分别持有 VS Code 和侧边栏的监视点管理器，标准 DAP 整批替换仅作用于 VS Code 集合；内部 `emberprobe.sidebarDataBreakpoints` 请求管理侧边栏集合，两者共享会话请求队列、硬件资源与执行安全检查，不互相删除。命中按 GDB 编号路由到所属管理器。Agent 通过 `src/services/agentDataBreakpoints.js`（MCP `debug_breakpoints`）共用侧栏监视点组（外部 GDB 模式下放行其能力检查）。
 
-侧边栏服务由 composition 构造，消息走侧边栏路由，菜单和状态保存在页面 state。内部请求支持 list/info/add/enable/condition/remove，以及保存查看列表前使用的 removeNames；`emberprobe.sidebarDataBreakpointsChanged` 事件发布逻辑 ID、固定存储描述和验证状态。逻辑 ID 在启停与条件修改时保持稳定，硬件编号可以变化。除 removeNames 外的修改要求暂停，绑定所选会话、停止与检查代次及 ELF 代次；适配器再次验证执行和变量代次。查询复用 GDB 的无副作用路径校验，侧栏先根据当前 ELF 归一化变量，拒绝合成的运行时路径，不接受 Webview 地址。
+侧边栏服务由 composition 构造，消息走侧边栏路由，菜单和状态保存在页面 state。内部请求支持 list/info/add/enable/condition/remove，以及保存查看列表前使用的 removeNames；`emberprobe.sidebarDataBreakpointsChanged` 事件发布逻辑 ID、固定存储描述和验证状态。逻辑 ID 在启停与条件修改时保持稳定，硬件编号可以变化。重复 `add` 同一侧栏断点会原位重启用并更新条件，并支持 `clearExecutionErrors()` 清理旧执行错误状态。除 removeNames 外的修改要求暂停，绑定所选会话、停止与检查代次及 ELF 代次；适配器再次验证执行和变量代次。查询复用 GDB 的无副作用路径校验，并对编译单元文件作用域与 C++ 限定全局符号做正确引用（`sidebarDataBreakpoints.js` 同时解码 `_Z...` 修饰名作为展示名），侧栏先根据当前 ELF 归一化变量，拒绝合成的运行时路径，不接受 Webview 地址。
 
 数据断点在加载布局、排队前绑定会话和代次。C++ 变量用 ELF 链接名和成员路径标识查看行，用独立的 GDB 表达式解析存储位置。删除行时按添加时的 ELF 身份清理，不依赖此时的符号缓存。
 
@@ -92,25 +100,25 @@ _ep_rtos_target configure -rtos <name>
 
 开启感知后，适配器维护由 GDB 确认的任务 ID 集合。Attach 后使用 `-thread-info` 初始化，之后根据 `=thread-created` 和 `=thread-exited` 更新。没有已确认的任务时，`stopped` 事件省略 `threadId`，由 VS Code 查询任务列表并刷新调用栈。
 
-栈帧、局部变量与表达式求值都绑定到所属任务与栈帧（`-var-create --thread N --frame M`），`continue` / `next` / `stepIn` / `stepOut` 则绑定请求指定的任务（`-exec-next --thread N`）。因此浏览另一个任务的栈不会导致随后的单步作用在你正在看的那个任务上。请求一个已退出的任务会返回 `DEBUG_TASK_EXITED`，而不是去单步别的任务；ID 非法则返回 `DEBUG_THREAD_INVALID`。Watch／悬停继续使用表达式；原生调试控制台接受 `p counter`、`thread 2`、`frame 1` 等 GDB CLI 命令，无栈帧参数时保留当前 GDB 上下文。命令使旧检查句柄和 RTOS 快照失效，执行期间阻止后台检查、写入和会话切换，完成后按真实运行／暂停状态刷新。详见上文 GDB 控制台一节。
+栈帧、局部变量与表达式求值都绑定到所属任务与栈帧（`-var-create --thread N --frame M`），`continue` / `next` / `stepIn` / `stepOut` 则绑定请求指定的任务（`-exec-next --thread N`）。因此浏览另一个任务的栈不会导致随后的单步作用在你正在看的那个任务上。对非当前运行/已阻塞的 RTOS 任务发起 `next`/`stepIn`/`stepOut` 会被明确拒绝并返回 `DEBUG_THREAD_NOT_CURRENT`；请求已退出任务返回 `DEBUG_TASK_EXITED`；ID 非法返回 `DEBUG_THREAD_INVALID`。Watch／悬停继续使用表达式；原生调试控制台接受 `p counter`、`thread 2`、`frame 1` 等 GDB CLI 命令，无栈帧参数时保留当前 GDB 上下文。命令使旧检查句柄和 RTOS 快照失效，执行期间阻止后台检查、写入和会话切换，完成后按真实运行／暂停状态刷新。详见上文 GDB 控制台一节。
 
 侧栏与 Agent 的调试控制在操作已暂停的 RTOS 会话前，会用实时任务列表校准缓存的任务 ID，并优先选择真正停下的那个任务。非 RTOS 会话保持原有的零往返路径。
 
 ### FreeRTOS 任务快照
 
-FreeRTOS 任务面板仅做有界暂停读取，支持过滤、排序和运行后旧快照标记。可选栈填充估算必须先确认边界与布局，不代表实时 SP。浏览某任务栈时它被删除，会在下一次控制操作时以 `DEBUG_TASK_EXITED` 显现。崩溃任务分析仍未实现。
+FreeRTOS 任务面板仅做有界暂停读取，支持过滤（含宿主侧可选 `task` 子串筛选，跳过非匹配任务的第二阶段栈扫描）、排序和运行后旧快照标记。可选栈填充估算必须先确认边界与布局，不代表实时 SP。浏览某任务栈时它被删除，会在下一次控制操作时以 `DEBUG_TASK_EXITED` 显现。崩溃任务分析仍未实现。
 
 任务快照要求小端 ARM32 和单核 FreeRTOS 内核。GDB 有时把 Cortex-M 的 ELF/AXF 报告为通用 `arm` 或 `armv6`/`armv7`/`armv8`，固件缺少 `.ARM.attributes` 的 `Tag_CPU_arch` 时则显示默认的 `armv3m`。架构名不带 A/R 后缀就不能确定内核，此时面板依据 [GDB 的 M-profile 寄存器描述](https://sourceware.org/gdb/current/onlinedocs/gdb.html/ARM-Features.html)，检查当前会话的寄存器名称是否包含 `xpsr` 且不含 `cpsr`。该查询只读取元数据，不读取寄存器值或修改目标架构。明确的 A/R 架构、无法确认的目标、大端、非 32 位指针和 FreeRTOS SMP 仍不支持。拒绝时会在诊断中列出 GDB 的架构、字节序和指针大小；不会用侧栏的芯片信息代替当前调试会话的确认结果。
 
-首次自动停在 `main` 通常早于任务创建和调度器启动。任务数与当前 TCB 确认尚无任务时，面板显示启动提示，不遍历仍为零值的链表；继续运行过初始化，再暂停查看任务。`pxEndOfStack`、`ulRunTimeCounter` 是否存在取决于固件配置，缺失时省略对应统计；已经初始化的链表损坏或内存读取失败仍显示部分结果。
+首次自动停在 `main` 通常早于任务创建和调度器启动。任务数与当前 TCB 确认尚无任务时，面板显示启动提示，不遍历仍为零值的链表；继续运行过初始化，再暂停查看任务。`ulRunTimeCounter` 是否存在取决于固件配置，缺失时省略对应统计；`pxEndOfStack` 缺失时标记 `kernel.stackBoundsAvailable = false`，仍从 `pxStack` 扫描至 `pxTopOfStack` 生成 `fillEstimate`（含 `unusedBytes`/`scannedBytes`/`complete` 与 `bounds: "pxTopOfStack"`），仅省略 `totalBytes` 与 `usedPercent`。`xTasksWaitingTermination` 视为可选内核符号（未编译动态删除时允许缺失）；已经初始化的链表损坏或内存读取失败仍显示部分结果。
 
-首次暂停之后的快照开销：目标架构检查与 TCB、链表的类型布局只取自 GDB 的目标元数据与符号信息，会缓存到符号目录重新加载为止；布局查询若因配置缺字段以外的原因失败，下次暂停会重新查询。此后每次暂停只求值 `pxCurrentTCB`、`xSchedulerRunning`、`uxCurrentNumberOfTasks`，把相邻的内核链表头（就绪数组、延时链表指针及链表、挂起、待就绪与待删除链表）合并为一次不超过 4 KiB 的读取，并用一次读取同时取回 TCB 及其内嵌的链表项。链表头不相邻或整块读取失败时退回逐个读取。符号目录冷加载（`symbolDirectory.load()`）不计入目标读取时间预算（常规 `15 s`，TCP 桥接会话 `30 s`）；任务枚举与可选栈填充扫描分为两阶段执行，先完成全部任务 TCB 枚举，再按任务逐个扫描栈填充，若无线慢链路下扫栈触发预算或读错则降级为 `partial: true` 并附诊断，同时保留已枚举的全部任务。
+首次暂停之后的快照开销：目标架构检查与 TCB、链表的类型布局只取自 GDB 的目标元数据与符号信息，会缓存到符号目录重新加载为止；布局查询若因配置缺字段以外的原因失败，下次暂停会重新查询。此后每次暂停只求值 `pxCurrentTCB`、`xSchedulerRunning`、`uxCurrentNumberOfTasks`，把相邻的内核链表头（就绪数组、延时链表指针及链表、挂起、待就绪与待删除链表）合并为一次不超过 4 KiB 的读取，并用一次读取同时取回 TCB 及其内嵌的链表项；多块 `-data-read-memory-bytes` 响应会按偏移重组。链表头不相邻或整块读取失败时退回逐个读取。符号目录冷加载（`symbolDirectory.load()`）不计入目标读取时间预算（常规 `15 s`，TCP 桥接会话 `30 s`）；任务枚举与可选栈填充扫描分为两阶段执行，先完成全部任务 TCB 枚举，再按任务逐个扫描栈填充，若无线慢链路下扫栈触发预算或读错则降级为 `partial: true` 并附诊断，同时保留已枚举的全部任务。
 
 首次自动停在 `main` 时，若 `xSchedulerRunning` 或任务数确认当前 TCB 为空，面板显示启动提示；两个内核静态变量都被优化掉时无法区分这两种情况，面板报告状态无法确定，而不是猜测。
 
 ### 验证边界
 
-配置处理、OpenOCD 参数顺序、多任务 GDB/MI 事件与 DAP 控制由不依赖硬件的测试覆盖（`test/ember-debug.test.js`、`test/openocd-entrypoints.test.js`、`test/openocd-compatibility.test.js`、`test/debug-control.test.js`）。真正的任务发现取决于板子、内核构建与链接脚本，因此按 `test/hil/README.md` 中的 FreeRTOS 手工流程在专用硬件上验证。自动化测试套件不能证明这部分结果。
+配置处理、OpenOCD 参数顺序、多任务 GDB/MI 事件与 DAP 控制由不依赖硬件的测试覆盖（`test/ember-debug.test.js`、`test/openocd-entrypoints.test.js`、`test/openocd-compatibility.test.js`、`test/debug-control.test.js`、`test/fault-service.test.js`、`test/rtos-snapshot.test.js`）。真正的任务发现取决于板子、内核构建与链接脚本，因此按 `test/hil/README.md` 中的 FreeRTOS 手工流程在专用硬件上验证。自动化测试套件不能证明这部分结果。
 
 ## 共享 OpenOCD 组
 

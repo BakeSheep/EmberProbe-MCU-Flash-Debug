@@ -2,6 +2,20 @@
 
 用户操作见[波形窗口](../guide/waveform.md#波形窗口)和[页面滚轮缩放](../guide/settings.md#页面滚轮缩放)。编写插件界面文本时遵循[界面文案规范](../development/ui-copy.md)。
 
+## 消息路由与模块分层
+
+`MainViewProvider`（`src/mainViewProvider.js`）仅管理 Webview 生命周期与事件转发，消息处理全部按表路由到 `src/controllers/` 下的四个路由表，再委托给 `src/composition.js` 装配的领域服务：
+
+- `src/controllers/webviewRoutes.js`（`SHARED_ROUTES`）：侧栏与波形窗口共用的配置、变量布局、观察列表与缩放消息；
+- `src/controllers/sidebarRoutes.js`（`SIDEBAR_ROUTES`）：配置、烧录与多镜像部署、探针与芯片、MCP 客户端管理（`getMcpClients`/`checkMcpConnection`/`mcpClientAction`）、内存源切换（`memorySelectSource`/`memoryRefresh`）、外设、RTOS、RTT 与侧栏数据断点（`sidebarDataBreakpoint`）；
+- `src/controllers/livePanelRoutes.js`（`LIVE_PANEL_ROUTES`）：波形视口、历史导出、频谱分析（`chartFft` / `writeSpectrumCsv`）、采样时钟与样式；
+- `src/controllers/rttPanelRoutes.js`（`RTT_PANEL_ROUTES`）：RTT 终端就绪快照、原始/整行输入、清屏与工作区内源码链接打开。
+
+页面资产位于 `src/webview/`，共享格式化、指针状态与值树收口在 `src/webview/valueTree.js`（页面差异通过 adapter 注入），每页集中维护单一 `state` 对象：
+- **侧栏模块（`src/webview/sidebar/`）**：`configuration.js`、`probeCard.js`、`openocdCard.js`、`chipView.js`、`bootloaderView.js`（多镜像部署，详见 [烧录与调试启动设计](flash-and-debug.md#bootloader-与多镜像部署架构)）、`memoryView.js`（双口径内存占用条）、`watchWrites.js`、`writeList.js`、`dataBreakpoints.js`（配合 `src/services/sidebarDataBreakpoints.js` 管理 DWT 监视点菜单与状态标记）、`peripherals.js`（20 Hz 实时轮询与 `requestGeneration`/`requestSvdPath` 过期守卫）、`rtos.js`、`rtt.js`、`agentControls.js` 与 `mcpClientIcons.js`（支持客户端的 `currentColor` 单色 SVG 图标）；公共卡片拖拽排序与分区通知重放分别在 `cardReorder.js` 与 `notice.js`。
+- **波形页模块（`src/webview/liveWatch/`）**：`renderer.js`、`chart.js`、`chartViewportController.js`、`chartTransport.js`、`samplingSpeedControl.js`（后端驱动频率/时钟上限与流式遥测提示）、`frequencyControl.js` + `samplingRateMotion.js`、`exportDialog.js`、`importDialog.js`、`panelLayout.js`、`seriesGain.js`、`seriesStyles.js`、`backgroundIcon.js` 与 `fft*`（频谱流水线详见 [波形历史与归档设计](chart-history.md#频谱分析fft管线)）。
+- **RTT 终端页（`src/webview/rttPanel/`）**：基于 `@xterm/xterm` 的多通道终端实现，详见 [RTT 设计](rtt.md#终端面板)。
+
 ## 波形面板的持久化
 
 每个波形窗口有一个显示编号和独立的稳定观察列表键。恢复窗口时重新分配显示编号，只改变标签。变量、曲线可见性、运行时展开状态以及采样和历史范围继续使用同一个存储身份。

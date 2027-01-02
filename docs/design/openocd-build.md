@@ -41,7 +41,7 @@
 
 探测 `--version` 前后必须核对可执行文件身份，缓存沿用探测时的文件标识。内置运行时还要检查目标清单及接口、目标各一个代表性配置文件。发现缺失或损坏时，用同一压缩包在临时目录解压、验证，再替换自动安装目录。该检查只覆盖基本目录结构，具体配置在启动前按用户选择另行检查。自定义路径不会被自动替换。
 
-只修改目标 Tcl 脚本时，可针对已核验的现有构建运行 `npm run openocd:package -- --scripts target/stm32c5x.cfg`。替换脚本保存在 `resources/openocd-targets/`。`scriptOverrides` 记录相对路径、原始原生构建脚本摘要和替换摘要。打包先校验现有运行时，确认对应源码包包含原脚本，再以事务方式更新两平台压缩包及其来源记录。
+只修改目标 Tcl 脚本时，可针对已核验的现有构建运行 `npm run openocd:package -- --scripts target/stm32c5x.cfg`。替换脚本保存在 `resources/openocd-targets/`。`scriptOverrides` 记录相对路径、原始原生构建脚本摘要和替换摘要（当前包含 `stm32c5x.cfg`、`stm32f1x.cfg`、`stm32f4x.cfg` 3 项，另附 5 项共享 `targetHelpers`）。打包先校验现有运行时，确认对应源码包包含原脚本，再以事务方式更新三平台（`win32-x64`、`linux-x64`、`darwin-arm64`）压缩包及其来源记录。
 
 仅替换脚本时，原生二进制摘要与 `BUILD-INFO.json` 保留真实构建身份。源码包保留原始构建输入，同时增加 `runtime-script-overrides/` 与条目清单。普通 `--input` 打包也会将登记的脚本替换应用到匹配构建。变更 C 源码、依赖、原生补丁或构建配方时，须重新执行锁定的完整构建。
 
@@ -51,7 +51,7 @@
 
 `0007-cmsis-dap-tcp.patch` 只修改 `src/jtag/drivers/cmsis_dap_tcp.c`，保留其余补丁、适配器注册表、USB HID 和 USB bulk 驱动。所有 CMSIS-DAP TCP 连接使用改进后的分帧、短读写与超时处理。驱动仅在包长查询收到带 `DAPP` 和版本字节 1 的特定应答时，才在下一次包数查询回传标记。未提供能力的端点仍使用标准查询。桥接端按当前无线状态决定是否启用多包传输。显式指定的外部 OpenOCD 路径保持原样。
 
-完整 xPack 构建继续使用 `native/openocd/build.sh`。当前 Windows/Linux 两平台基线升级（`782e24ef5` + 9 个补丁，含 `0010-emberprobe-tcl-noecho.patch` 保留非空 `JIM_EXIT` 无回显 Tcl RPC 响应并兼容 `0c6fe7435` 的 `exit`/`shutdown` 断开语义）使用 `native/openocd/rebuild.sh`，从锁定的上游 OpenOCD `782e24ef5`、Jim Tcl `0.84`（`d5243a25c`）与 `libjaylink` `0.5.0`（`5b9ab7b06`）重新编译完整 OpenOCD 并替换 `openocd/scripts`，沿用原包的动态库和授权文件。此路径只适用于脚本中固定的输入。构建身份以 `rebuildScriptSha256` 记录离线配方，完整构建则记录 XBB 镜像摘要。两种构建均核验补丁、源码、两平台二进制和分发清单。
+完整 xPack 构建继续使用 `native/openocd/build.sh`。当前 Windows/Linux 两平台基线升级（`782e24ef5` + 9 个补丁，含 `0010-emberprobe-tcl-noecho.patch` 保留非空 `JIM_EXIT` 无回显 Tcl RPC 响应并兼容 `0c6fe7435` 的 `exit`/`shutdown` 断开语义）使用 `native/openocd/rebuild.sh`，从锁定的上游 OpenOCD `782e24ef5`、Jim Tcl `0.84`（`d5243a25c`）与 `libjaylink` `0.5.0`（`5b9ab7b06`）重新编译完整 OpenOCD 并替换 `openocd/scripts`，沿用原包的动态库和授权文件；macOS ARM64 另由 `native/openocd/build-darwin.sh` 基于同一源码包构建。此路径只适用于脚本中固定的输入。构建身份以 `rebuildScriptSha256` 记录离线配方，完整构建则记录 XBB 镜像摘要。打包阶段统一核验补丁、源码、三平台二进制和分发清单。
 
 复现本次离线构建时，将以下文件置于同一输入目录。脚本会在解包前逐项校验 SHA-256。
 
@@ -118,7 +118,7 @@ GD32F130/F150、GD32F310/F330/F350 通过 `gigadevice/` 下的目标配置复用
 
 AT32 复用锁定构建内的 `artery/at32f4x.cfg` 和 `artery` 驱动。自动识别限于该版本驱动表列出的单 Bank 型号。芯片信息和自动探针身份检查使用完整 32 位 PID。GD32 目标保留修订号参与身份比较，以区分共用 STM32 DEV_ID 的器件。已记录器件的 ID 读取失败会终止该次连接检查。
 
-离线验证使用 `noinit` 加载目标脚本，也以寄存器替身检查不同容量的配置和拒绝路径。两平台运行时沿用原二进制。厂商寄存器依据见 [GD32F1x0 用户手册](https://www.gd32mcu.com/download/down/document_id/151/path_type/1) 与 [GD32F3x0 用户手册](https://www.gd32mcu.com/data/documents/userManual/GD32F3x0_User_Manual_Rev3.3.pdf)。
+离线验证使用 `noinit` 加载目标脚本，也以寄存器替身检查不同容量的配置和拒绝路径。三平台运行时沿用原二进制。厂商寄存器依据见 [GD32F1x0 用户手册](https://www.gd32mcu.com/download/down/document_id/151/path_type/1) 与 [GD32F3x0 用户手册](https://www.gd32mcu.com/data/documents/userManual/GD32F3x0_User_Manual_Rev3.3.pdf)。
 
 ## GD32F10x/F303、APM32E103/E030 与 CH32F103
 

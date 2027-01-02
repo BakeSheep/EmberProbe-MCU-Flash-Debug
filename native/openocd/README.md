@@ -1,8 +1,8 @@
 # Bundled OpenOCD scatter build
 
-The Windows x64 and Linux x64 VSIX resources contain an EmberProbe build based on
+The Windows x64, Linux x64, and macOS ARM64 VSIX/CLion resources contain an EmberProbe build based on
 upstream OpenOCD revision `782e24ef5b13175b0017570dd11424410bc8e4f5` (with Jim Tcl
-`0.84`, `libjaylink` `0.5.0`, and xPack `0.12.0-7` dependency libraries), plus nine
+`0.84`, `libjaylink` `0.5.0`, and xPack `0.12.0-7` dependency libraries on Windows/Linux), plus nine
 patches applied in order: the scatter patch (`0001`), STMicroelectronics'
 `stm32c5x.cfg` from pending upstream review 9699 (`0003`, pinned by commit and hash
 in `build-lock.json`; the `stldr` flash driver merged upstream in `e83d622b1`), the
@@ -16,7 +16,7 @@ patch (`0010`) preserving non-empty `JIM_EXIT` no-echo RPC replies while keeping
 See [the OpenOCD build design](../../docs/design/openocd-build.md). When review 9699
 merges upstream or the base advances past the backports, drop `0003`/`0008`/`0009`
 on the next base update. These are modified builds, not official xPack binaries. Default `openocd` configuration uses the bundled runtime
-on both platforms. Explicit paths, including older manually installed paths,
+on all three platforms (`win32-x64`, `linux-x64`, `darwin-arm64`). Explicit paths, including older manually installed paths,
 remain selected until the user resets the setting or reinstalls the bundle.
 
 ## Command and design
@@ -64,13 +64,19 @@ output includes dependency license files.
 
 ## Locked builds and packaging
 
-Run from Linux x86_64 or WSL with Docker and Node installed. The wrapper runs both
-native xPack configurations inside the Debian 10 XBB image pinned by digest in
+Run from Linux x86_64 or WSL with Docker and Node installed for full xPack builds
+(`native/openocd/build.sh`), or use `native/openocd/rebuild.sh` for offline
+Windows/Linux rebuilds reusing pinned dynamic libraries; build the matching
+`darwin-arm64.tar.gz` on Apple Silicon with `native/openocd/build-darwin.sh`
+(details in [`docs/design/openocd-build.md`](../../docs/design/openocd-build.md)).
+The full wrapper runs both xPack configurations inside the Debian 10 XBB image pinned by digest in
 `build-lock.json`. The lock also records the OpenOCD/xPack revisions, submodules,
 toolchain versions and source download hashes. No floating submodule updates are used.
 
 ```sh
-bash native/openocd/build.sh
+bash native/openocd/build.sh          # or: bash native/openocd/rebuild.sh <input-dir> <build-dir>
+# On Apple Silicon, run: bash native/openocd/build-darwin.sh <input-dir>
+# and place darwin-arm64.tar.gz alongside win32-x64.tar.gz and linux-x64.tar.gz.
 npm run openocd:package -- --input test-results/openocd-scatter-release
 npm run check:openocd-bundle
 npm run package
@@ -79,7 +85,7 @@ node scripts/verify-openocd-vsix.js dist/emberprobe.vsix
 
 Build caches remain outside the repository. A build identity includes the lock,
 patch and build recipes; each platform must identify the same build. The packager
-stages both platforms and corresponding sources, verifies them, then publishes the
+stages all three platforms (`win32-x64`, `linux-x64`, `darwin-arm64`) and corresponding sources, verifies them, then publishes the
 manifest last with rollback on failure. Updating a patch or recipe requires a new
 build, not manually editing hashes. Normal release CI verifies prebuilt resources
 and performs native smoke checks on Windows x64, Linux x64 and macOS ARM64; it does not compile OpenOCD.

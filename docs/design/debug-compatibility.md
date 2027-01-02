@@ -30,10 +30,11 @@
 | 变量写入 | ✓ | ✓ | 需核对地址、类型、对齐、原值及授权 |
 | 外设寄存器 | ✓ | ✓ | 需匹配 SVD，遵守寄存器读写限制 |
 | RTT 终端 | ✓ | ✓ | 需可访问的 RTT 控制块，defmt 解码另需匹配的 ELF |
-| 故障分析 | ✓ | × | 依赖 Cortex-M SCB 故障寄存器 |
+| 故障分析 | ✓ | 部分 | 依赖 Cortex-M SCB 故障寄存器；任意已暂停的 Cortex-M 调试会话均支持 DAP 故障读取（含 probe-rs 与外部 GDB），独立（非调试）故障读取暂不支持 probe-rs |
 
 - **OpenOCD** 多核共享组内禁用采样和 RTT，变量和外设仅在暂停时访问。
 - **probe-rs** 仅支持单核 Cortex-M。须点选带序列号的 CMSIS-DAP、ST-Link 或 J-Link，烧录使用 SWD。
+- **Near-DAP / XR-DAP / 外部 GDB** 的能力分面与约束见 [硬件后端架构设计](hardware-backends.md)。
 
 ## 内置 OpenOCD 烧录配置
 

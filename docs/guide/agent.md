@@ -35,7 +35,7 @@ Agent 访问按工作区开启，工作区必须受信任。在侧栏“Agent �
 
 记住的范围：
 
-- **烧录**：同一 ELF 路径、目标、探针、传输方式、速度和 OpenOCD。重新编译同一路径的固件不需要再确认，结果里仍会报告实际写入的哈希。
+- **烧录**：同一硬件后端、ELF 路径、目标、探针、传输方式、速度和工具路径。重新编译同一路径的固件不需要再确认，结果里仍会报告实际写入的哈希。
 - **修改变量**：同一 ELF 内容和连接。ELF 与目标固件不一致时不生效。
 - **CubeMX**：同一工程和工具。
 - **RTT 输入**：同一 RTT 通道、同一 ELF 内容、探针和目标。重新编译固件后需要再次确认；读不到 ELF 时只能单次确认。
@@ -229,7 +229,7 @@ Agent 也可以在内置调试器暂停时用 `debug_breakpoints` 设置、启�
 | `BRIDGE_AMBIGUOUS`                     | 用 `workspace_list` 获取对应窗口的 `workspaceId` 并传入后续调用。同时指定实例与工作区时须为主文件夹 |
 | 客户端无法启动服务器                   | 打开一次 EmberProbe 窗口；编辑器换过位置时在侧栏升级                                                |
 | 已有同名服务器，CLI 安装失败           | 编辑已有的 `emberprobe` 条目，不要覆盖整个配置文件                                                  |
-| 长操作超时                             | 检查客户端超时：Codex 用 `tool_timeout_sec`（秒），Gemini 和 OpenCode 用 `timeout`（毫秒）          |
+| 长操作超时                             | 检查客户端超时：Codex 用 `tool_timeout_sec`（秒），Antigravity 用 `timeoutSeconds`（秒），Gemini 和 OpenCode 用 `timeout`（毫秒），DSH 用 `toolCallTimeoutMs`（毫秒） |
 | Cursor 中看不到服务器                  | 确认工作区受信任且已启用 Agent 访问                                                                 |
 | DSH 没有出现 `mcp__emberprobe__*`      | 检查 patch 是否由该 profile 加载，查看启动日志                                                      |
 | Windows 下 Codex 弹出 VS Code 报错窗口 | 安装 Node.js ≥ 18 并加入 `PATH`，重启编辑器后在侧栏为 Codex 点击“升级”                              |
@@ -297,7 +297,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 - 必须安装工程记录的 CubeMX2 版本（`mx2Version`）。EmberProbe 不迁移工程。
 - 所需的 pack 要在 CubeMX2 界面中安装，EmberProbe 不下载。缺少时报 `CUBEMX2_PACK_MISSING`。
 - 不能通过 Agent 新建或删除工程、安装 pack、启用中间件组件。
-- 目前只在 Windows 上验证过，尚未提供侧栏配置界面。
+- 后端代码生成目前只在 Windows 上完成实机验证；侧栏已提供 `.ioc2` 路径选择与固件包检查，外设和时钟图形化配置仍在 CubeMX2 应用中完成。
 
 ### 限制
 
@@ -309,12 +309,12 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 
 **写回中断，结果显示 `recoveryRequired`**：备份在 `diagnosticsPath` 的 `backup/` 下，可用它恢复。
 
-**`CUBEMX_EXIT_UNCONFIRMED` 或 `CUBEMX2_EXIT_UNCONFIRMED`** 表示尚未确认工具已退出。独立初始化时，请保留提示中的临时目录，等工具退出并完成清理后再重试。通过 IDE 运行经典 CubeMX 时，可用 `cubemx.cancel` 重试结束进程。
+**`CUBEMX_EXIT_UNCONFIRMED` 或 `CUBEMX2_EXIT_UNCONFIRMED`** 表示尚未确认工具已退出。请保留提示中的暂存目录，等工具退出后再重试；运行经典 CubeMX 时可调用 `cubemx_operation`（`action: "cancel"`）重试结束进程并释放占用。
 
 **`CUBEMX2_VERSION_MISMATCH`**：安装工程记录的 CubeMX2 版本。
 
 ## 相关文档
 
-- [Agent 信任边界（英文）](../design/agent-trust-boundaries.md)
+- [Agent 信任边界](../design/agent-trust-boundaries.md)
 - [MCP 服务器设计](../design/mcp-server.md)
-- [CubeMX 生成设计（英文）](../design/cubemx-pipeline.md)
+- [CubeMX 生成设计](../design/cubemx-pipeline.md)

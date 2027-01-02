@@ -324,12 +324,7 @@ FreeRTOS 还有任务面板，可以在暂停时查看任务列表。
 
 侧栏变量使用选定的 ELF，必须与当前核的固件一致；不一致时选择对应的 ELF 后重试。
 
-Agent 用 `debug.status` 查看候选会话，用 `debug.select` 选择：
-
-```text
-node <skill-dir>/scripts/debug.js --workspace <workspace> --status
-node <skill-dir>/scripts/debug.js --workspace <workspace> --select --group dual --core 1
-```
+Agent 可用 `workspace_status`（`sections: ["debug"]`）查看候选会话，再用 `workspace_config`（传入 `debugSession`）切换要操作的会话。
 
 ### 结束
 
@@ -433,7 +428,7 @@ RTT 默认手动启动，之后跟随会话变化：调试或采样开始后继�
 
 对象写法还可以设置：
 
-- `format`：`text`（默认，按行处理）、`raw`（解码后原样显示，用于 shell、光标控制等固件自己控制终端的场景）、`hex`（十六进制转储，带流偏移，用于二进制数据）、`defmt`（使用工作区 ELF 的 `.defmt` 表实时解码 Rust `defmt` 日志帧，含日志级别、固件时间戳与源码位置；兼容 OpenOCD、probe-rs 与 XR-DAP，自动忽略 `encoding` 和通道 0 虚拟终端标记，原始字节录制 `rtt.bin` 仍保存未解码字节）。
+- `format`：`text`（默认，按行处理）、`raw`（解码后原样显示，用于 shell、光标控制等固件自己控制终端的场景）、`hex`（十六进制转储，带流偏移，用于二进制数据）、`defmt`（使用工作区 ELF 的 `.defmt` 表实时解码 Rust `defmt` 日志帧，含日志级别、固件时间戳与源码位置；兼容所有硬件后端，自动忽略 `encoding` 和通道 0 虚拟终端标记，原始字节录制 `rtt.bin` 仍保存未解码字节）。
 - `encoding`：`utf-8`、`gbk`、`gb18030`、`big5`、`shift_jis`、`euc-kr`、`latin1`。默认取 `emberprobe.rtt.encoding`。
 - `down`：输入发往的 down 通道，默认与 up 通道同号。
 

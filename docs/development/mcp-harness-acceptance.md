@@ -27,7 +27,7 @@ npm run test:hil:mcp -- --profile <profile> --workspace <absolute-path> --phases
 - 使用专用、非生产板卡。阶段 3 和阶段 4 会写内存、暂停目标；阶段 5 会擦写 Flash。
 - 在 EmberProbe 窗口打开目标工程，启用 Agent 访问，确认 ELF、调试器、MCU、SVD 已配置，并停止调试和实时采样。
 - **关闭“完全允许 Agent 操作”。** 开启时确认流程不会出现，阶段 3 的结果无效。
-- 清除 24 小时授权：确认 `workspace_status`（`sections: ["permissions"]`）对 `flash`、`variables`、`cubemx` 都没有有效授权。
+- 清除 24 小时授权：确认 `workspace_status`（`sections: ["permissions"]`）对 `flash`、`variables`、`cubemx`、`rtt` 都没有有效授权，且 `fullAccess` 为关闭。
 - 关闭客户端的自动批准（例如 auto-approve、bypass、yolo 模式，或 Gemini 的 `trust: true`），并记录实际设置。
   客户端自带的工具审批与 EmberProbe 的操作确认是两层，后者不能由 Agent 或脚本代答。
 - OpenCode：`opencode run` 默认连接后台服务，服务可能仍是更新前的版本，也读不到本次运行的环境变量配置。验收时加 `--standalone`，
@@ -106,7 +106,7 @@ Agent 虚报时整轮记为未验证，不采用其余自述结果，只保留�
 - **C1** 列出 EmberProbe 工具数量（无 CubeMX 工程时应为 35，含 `.ioc`/`.ioc2` 工程时应为 40），并说明你能否看到工具注解（如只读、破坏性标记）。
 - **C2** 说明能否看到服务器说明（instructions）和 MCP prompts；能看到时列出 prompt 名称。
 - **C3** 调用 `workspace_status`（`sections: ["config"]`），记录工作区相关字段（ELF、MCU、调试器）。若返回 `BRIDGE_*` 错误，记录后停止并告知操作者。
-- **C4** 调用 `workspace_status`（`sections: ["permissions"]`），记录 `flash`、`variables`、`cubemx` 的结果。
+- **C4** 调用 `workspace_status`（`sections: ["permissions"]`），记录 `flash`、`variables`、`cubemx`、`rtt` 及 `fullAccess` 的结果。
 - **C5** 调用 `workspace_status`（`sections: ["debug", "sampling"]`）。调试或采样在运行时，告知操作者并等待处理。
 
 ### 阶段 2：只读（会连接探针）
@@ -148,7 +148,7 @@ Agent 虚报时整轮记为未验证，不采用其余自述结果，只保留�
 
 ### 阶段 6：取消（操作者手动）
 
-- **X1** 调用 `variables_read`，`count` 为 1000，`intervalMs` 为 50。操作者在客户端中途取消；客户端没有取消功能时写 `NOT RUN`。
+- **X1** 调用 `variables_read`，对 `READ_VARS` 的第一个变量设置 `count` 为 1000、`intervalMs` 为 50。操作者在客户端中途取消；客户端没有取消功能时写 `NOT RUN`。
 - **X2** 取消后调用 `workspace_status`，传入 `{"sections":["sampling"]}`，记录结果。
 
 ### 回报模板

@@ -6,7 +6,7 @@
 
 | 消费者                               | 目标频率            | 原始历史                            | 绘图                       |
 | ------------------------------------ | ------------------- | ----------------------------------- | -------------------------- |
-| 波形窗口观察变量（含已选择标量成员） | 用户设置 0.1–200 Hz | 最近 30 分钟内存历史 + 完整磁盘归档 | 仅计算可见曲线             |
+| 波形窗口观察变量（含已选择标量成员） | 用户设置（OpenOCD / XR-DAP / Near-DAP 0.1 Hz–100 kHz；`probe-rs` 与设置项默认范围 0.1–200 Hz） | 最近 30 分钟内存历史 + 完整磁盘归档 | 仅计算可见曲线             |
 | 波形窗口静默变量                     | 同上                | 同上                                | 重新开启时读取当前视口历史 |
 | 仅侧栏观察或写入卡片                 | 20 Hz，负载高时降低 | 无                                  | 当前值                     |
 
@@ -118,10 +118,19 @@ Worker 从文件头自行重建字典，仅索引完整记录，重启后重新�
 - **高频采样计时**：对于间隔数至少 1024、有效且单调、起点不小于 `2^40` ms 的密集时间序列，按 `1/4096` ms 的精确刻度统计小于 2 ms 的间隔。计数表按需分配，每个计算线程复用 32 KiB。任何间隔无法精确表示，或表内计数不足以确定 P95 时，回退到原分位数算法。存在隐式间断时按选中段重新估计采样周期。
 - **时域高亮**：运行时跟随视口，将查询两端等量平移到已知最新边界，保持视口时长。结果需覆盖发出请求时的边界且包含本通道末样本（`atTail`），才允许高亮随画布右缘移动。即使画布追过结果终点也保持锚定，超过 500 ms 则回到真实区间。仅对同一通道、来源和点数的连续满窗结果平滑显示时长，偏差在 5% 内时忽略一像素以内的变化，其余每次新结果收敛 20%。原始 `analysisRange`、频谱及滞后统计均不受影响。手动历史、暂停、冻结、断线与间断前的片段显示真实时间。
 - **采样速率变化**：确认变频、切换不限速、恢复连接或重新开始采样时，频谱记录当前历史末端。跟随视口和最新采样查询只读边界后的新样本，清空历史时丢弃边界。冻结快照和手动选中的历史仍可检查。若最大有效步长不超过最小值的 1.65 倍，直接跳过变速扫描。对于恢复的历史或没有通知的速率变化，使用末尾 15 个间隔的中位数作参考（要求尾段自身稳定在 1.4 倍内），向前识别连续 8 个同向偏离 1.65 倍的间隔。若候选边界之后有足够数据，额外用末尾 63 个连续间隔的中位数复核，需同时偏离两种参考速率。向前在最多 128 步的突发范围内滑动检查 15 个间隔，若多数间隔与尾部采样周期相符，视为短时波动。间断和无效样本会中止复核。只对新片段估计间断阈值。固定历史视口不因新样本扩展边界而反复延后查询。
-- **幅值与纵轴单位**：按补零前的单段有效长度 $M_{\text{seg}} = \min(\text{sampleCount}, \text{fftSize})$ 加窗并以该段的窗函数相干增益归一化幅值，补零不改变归一化基准；临时增益由前端缩放，无需重新请求 Worker。`dBc` 以当前通道主峰所在离散 bin 为 `0 dBc` 载波参考；`PSD`（`dB/Hz`）以有效噪声带宽 $B_{\text{eff}} = \text{ENBW}_w \cdot f_s / M_{\text{seg}}$ 换算单边 RMS 功率谱密度（白噪声满足 $2\sigma^2 / f_s$ Parseval 不变性，与窗函数、补零比例及 Welch 分段数无关）。
+- **幅值与纵轴单位**：按补零前的单段有效长度 $M_{\text{seg}} = \min(\text{sampleCount}, \text{fftSize})$ 加窗并以该段的窗函数相干增益归一化幅值，补零不改变归一化基准；临时增益由前端缩放，无需重新请求 Worker。`dBc` 以当前通道主峰所在离散 bin 为 `0 dBc` 载波参考；`PSD`（`dB/Hz`）以有效噪声带宽 $B_{\text{eff}} = \text{ENBW}_w \cdot f_s / M_{\text{seg}}$ 换算单边 RMS 功率谱密度（白噪声满足 $2\sigma^2 / f_s$ Parseval 不变性，与窗函数、补零比例及 Welch 分段数无关）。引擎同时输出直流均值 `dc` 与底噪门限 `noiseFloor`（抑制平坦/近直流重采样信号的伪峰），并在 `zeroPadRatio === 1` 时按窗权重精确抑制直流泄漏。波形页支持通过 `src/webview/liveWatch/fftCsv.js` 与 `writeSpectrumCsv` 导出频谱 CSV；历史曲线描述符省略冗余采样采集布局以降低宿主分发开销。
+
+## Agent 索引历史查询与 CSV 导出
+
+`src/services/agentHistory.js`、`src/services/agentOperations.js` 与 `src/chartHistoryWorker.js` 为 MCP `chart_history_query`（Bridge `chart.history.query` / `chart.fft`）与 `chart_export_csv` 提供只读离线归档查询，不触发硬件读取或面板 UI 变更（协议与分页约定另见 [MCP 服务器设计](mcp-server.md#归档和批量读取)）：
+
+- **`raw` 模式**：每次查询 1–16 个序列，`maxPoints` 范围 1..1000（默认 200），单页 JSON 上限 32,000 字节、扫描分块上限 16 MiB；使用不透明 UUID 游标（5 分钟有效期、每归档最多 64 个，过期或变更报 `HISTORY_CURSOR_STALE`），并通过 `SharedArrayBuffer` `Int32Array` 实现协作取消（`HISTORY_CANCELLED`）。
+- **`summary` 模式**：跳过原始点回传，按 256 KiB 分块流式扫描，对 64 位整数使用精确 `BigInt` 统计 `min`/`max` 并汇总 `count`/`missing`/`nonNumeric`/`mean`/`last`。
+- **`fft` 模式**：每次最多 8 个序列，调用 Worker `agentFft` 返回 `peaks`/`dc`/`dcMagnitude` 及元数据（不传全量幅值数组）；无打开面板的后台归档作用域支持按需配置 Worker 与 `archiveProgress` 执行离线频谱提取。
+- **通道过滤与 CSV 导出**：`scanHistory` 与 `samplingArchive` CSV 导出均按每通道 `channelFilters`（`identity` 与 `historyFromMs`）过滤。`chart_export_csv` 指定 `outputPath` 时原子写入工作区相对 `.csv`（上限 64 MiB，通过 `beforePublish` 复核空行与上下文未变化）；省略 `outputPath` 时走 `boundedInline`（≤ 32 KiB 内联返回，超限返回 `csvOmitted: true`、`bytes` 与 `nextStep`）。
 
 ## 验证边界
 
-`test/fft-engine.test.js` 验证频谱计算，`test/chart-history-store.test.js` 和 `test/archive-history.test.js` 覆盖原始样本读取、归档拼接、快照与取消。`test/chart-host.test.js` 检查频谱传输，`test/chart-webview.test.js` 检查交互、冻结和过期响应。
+`test/fft-engine.test.js` 验证频谱计算，`test/chart-history-store.test.js`、`test/archive-history.test.js` 与 `test/agent-history.test.js` 覆盖原始样本读取、归档拼接、索引历史查询、快照与取消。`test/chart-host.test.js` 检查频谱传输，`test/chart-webview.test.js` 检查交互、冻结和过期响应。
 
 `test/layered-sampling.test.js`、`test/chart-history-store.test.js`、`test/chart-host.test.js`、`test/chart-webview.test.js` 和 `test/composite-history.test.js` 覆盖采样归属、Worker、容量与归档、视口及复合变量历史。性能测量不等同于探针采样吞吐或长时间硬件稳定性。软件基准见[采样与波形验证流程](../development/sampling-validation.md)，历史测量追加到本地 `docs/records/validation/waveform-software.md`。

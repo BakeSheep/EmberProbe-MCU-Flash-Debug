@@ -28,6 +28,14 @@ Agent 临时读写持有 `agentRead` 租约。写入计划绑定实际 AP、芯�
 
 订阅持有读取计划和 Worker 代次，重排时尾帧仍按原计划解码，正常停止等宿主确认尾帧后刷新历史与归档。帧号跳过至少一个应有读数的节拍时，在跳号处标记缺口。环形缓冲溢出保留丢帧计数，无法定位时在该批边界标记。SWD 降频或恢复重连使旧目标代次失效。
 
+## Near-DAP 硬件采样
+
+Near-DAP 在 `src/nearDapSession.js`、`src/nearDapPlan.js` 与 `src/nearDapStreamOps.js` 实现板端自主定时推流采样（支持 SLE 无线、USB 有线与局域网 Wi-Fi，复用 `src/sampling/` 下的 `streamWatchdog.js`、`streamThroughput.js` 与 `streamWriteOps.js`）：
+
+- **频率与时钟范围**：波形采样率 `0.1 Hz–100 kHz`，SWD 采样时钟 `1000–20000 kHz`；不限速档启用 `STREAM_FLAG_AUTO_MAX_RATE` 由固件自适应安全速率。
+- **混合宿主轮询**：板端流槽位之外的静态溢出项及指针/C++ 运行时对象由宿主按周期混合轮询（`HOST_POLL_ITEMS = 8`、`HOST_POLL_BYTES = 16 KiB`、`HOST_POLL_HYBRID_INTERVAL_MS = 500`、预算 `500 / 180 ms`），固件声明 `FW_FEAT_STREAM_MEM_BATCH` 时走不停流内联批量读，否则临时暂停/恢复 SWD 流并记录 `resumeGap`。
+- **写事务、启动队列与停机排空**：支持不停流内联写（受 `streamWriteOps.js` 校验与前置条件复核保护）或 SWD 暂停写入；启动阶段缓冲至多 `MAX_START_BATCHES = 2048` 批，正常停止通过 `drainOnStop` 排空尾帧（`DRAIN_FINAL_TIMEOUT_MS = 120`、`STOP_DELIVERY_CUTOFF_MS = 300`）。链路保活与协议 v3 细节见 [硬件后端架构设计](hardware-backends.md#端点与无线网络链路契约)。
+
 ## OpenOCD 采样行为
 
 | 项目         | 不限速开启时                                                                                  |
@@ -37,7 +45,7 @@ Agent 临时读写持有 `agentRead` 租约。写入计划绑定实际 AP、芯�
 | 侧栏变量     | 仍为固定 20 Hz，与波形变量同轮到期时合并读取                                                  |
 | 实际频率 | 由探针、传输和宿主消费速度共同决定，波形工具栏显示实际频率与吞吐，频率输入框显示 `-` |
 | 限制因素     | `limitedBy: "probe"` 或 `"host"`；最近 1 秒内因宿主未及时消费而暂停的时间 ≥ 20% 时为 `"host"` |
-| 配置与 Agent | `sampleFrequencyHz` 配置项接受 0.1–200 Hz；工作区私有偏好保存后端允许的频率（OpenOCD、XR-DAP、Near-DAP 为 0.1 Hz–100 kHz，`probe-rs` 为 0.1–200 Hz）。`sampling.configure` 与波形窗口共用后端频率上限和不限速开关，`sampling.start` 的可选间隔为 `0.01–10000 ms`（`probe-rs` 为整数 `5–10000 ms`） |
+| 配置与 Agent | `sampleFrequencyHz` 配置项接受 0.1–200 Hz；工作区私有偏好保存后端允许的频率（OpenOCD、XR-DAP、Near-DAP 为 0.1 Hz–100 kHz，`probe-rs` 为 0.1–200 Hz）。MCP `sampling_control`（Bridge `sampling.configure` / `sampling.start` / `sampling.stop`）与波形窗口共用后端频率上限和不限速开关，启动可选间隔为 `0.01–10000 ms`（`probe-rs` 为整数 `5–10000 ms`） |
 
 不限速不会改变读取计划、读取预算、写入授权或探针所有权。状态对象新增 `unlimited`、`unlimitedActive`、`unlimitedSuppressedReason`、`limitedBy`、`hostHoldMs`，`effectiveIntervalMs` 为 0。
 
@@ -103,7 +111,7 @@ scatter 不支持或响应格式不兼容时，当轮使用普通读取计划。
   - **平台期、减速与中点细化**：比较读取耗时的中位数与最慢单次耗时。候选挡位相对于上一个已测实际挡位和当前最优挡位都至少降低 5% 且节省 0.15 ms，且最慢单次耗时未较当前最优中位数劣化超过 10%，才按吞吐收益升频。连续两个挡位均未达到门槛时停止试探，选用已验证的较低时钟。若耗时比当前最优挡位高出 10% 以上（如 SWD WAIT），立即停止并恢复。某挡位被拒绝、读取失败、CPUID 不一致、RPC 超时或试探期再次出现 `Info : SWD DPIDR` 重连日志时，作废该挡位；非 CMSIS-DAP 探针恢复当前最优时钟后尝试一次区间中点（500 kHz 步进），CMSIS-DAP 不做中点逼近以保留完整一档安全余量。
   - **试探误差隔离与运行中回退**：试探错误作废当前挡位。恢复时钟时核对适配器返回的频率与 CPUID；若此前出现 `Examination failed` 或首次 CPUID 读失败，先执行非侵入 `[target current] arp_examine` 并在必要时退避至多 80 ms 重试一次（恢复期间 `arp_examine` 触发的 `Info : SWD DPIDR` 日志不使 CPUID 校验失效）。运行期间连续两轮读取失败或两次 `Polling failed` 后（TCP 或高 RTT 链路额外要求失败跨越 ≥ 250 ms 窗口）触发严格单调降档，不再回试刚出错的频点；已在基线或保底档时，持续失败可继续试探更低的保底档（`2000` → `1000 kHz`）。若试探低档时 Tcl 超时断开，重连后先验证该低档，再视结果尝试更低的档位。仅在重连失败或所有候选含保底档均无法验证时结束会话，并在 `SAMPLING_CLOCK_RESTORE_FAILED` / `SAMPLING_CLOCK_RECONNECT_FAILED` 诊断 `details` 中附带 `adaptiveSpeed` 上下文。真实 USB/HID 传输丢失仍立即结束会话，成功降速后重置吞吐和周期统计且本会话不再升频。
 - **状态与授权边界**：`stats()` 与控制器状态新增 `adapterSpeedKhz`、`baseAdapterSpeedKhz` 与 `adaptiveSpeed`（含 `cmsisDapBackend`、`highRttLink`）供界面提示（波形速率提示显示 `SWD: N kHz`）与诊断脚本使用；写入授权身份（`writeConnectionIdentity`）与设置一致性校验仍只绑定用户配置值，不受运行期自适应调速影响。当前软件测试覆盖各探针阶梯、钳制、平台期、隐式高 RTT 抑制、`arp_examine` / 保底档恢复与运行中降速模型，具体实板最终达到的链路时钟与吞吐仍需在目标硬件上实测。
-- **波形设置控件同步**：波形窗口右上角绘图设置中的「采样时钟」卡片直接读写工作区 `emberprobe.samplingAdapterSpeedKhz`（开启自适应写 `0`，关闭写 1000–20000 kHz、步进 1000 kHz 的手动值）。采样进行中（含启动与停止过渡阶段），开关、滑条及宿主路由均锁定拒绝更改；停止采样后保留最近一次自适应选定频率用于展示与从该频率微调，更换探针/芯片或外部修改 `adapterSpeedKhz` 时清除该记忆。
+- **波形设置控件同步**：波形窗口右上角绘图设置中的「采样时钟」卡片直接读写工作区 `emberprobe.samplingAdapterSpeedKhz`（开启自适应写 `0`，关闭写后端 `samplingLimits` 允许范围内的手动值：OpenOCD / `probe-rs` / Near-DAP 为 1000–20000 kHz，XR-DAP 最高 50000 kHz，步进 1000 kHz）。采样进行中（含启动与停止过渡阶段），开关、滑条及宿主路由均锁定拒绝更改；停止采样后保留最近一次自适应选定频率用于展示与从该频率微调，更换探针/芯片或外部修改 `adapterSpeedKhz` 时清除该记忆。
 
 ## 连接仲裁
 

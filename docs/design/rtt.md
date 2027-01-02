@@ -25,11 +25,12 @@ helper `rtt.rs` 绑定小端 ARM32 控制块。搜索在每个分片内与已校
 | ------------ | ------------------------------------------------------- | ----------------------------------------------------------- |
 | 控制块与命令 | `src/rttControlBlock.js`                                | 确定 `rtt setup` 的地址和范围，校验并拼接命令，解析通道列表 |
 | 目标描述符   | `src/rttTarget.js`                                      | 验证小端 ARM32 控制块，采样环占用，单次 Flags 写入和读回    |
-| 原生环形缓冲 | `src/xrdapRtt.js`                                        | 在采样队列内读环形缓冲，复核描述符、目标代次和游标后提交偏移 |
+| 原生环形缓冲 | `src/xrdapRtt.js`、`src/services/nativeRttStream.js`    | 在采样队列或 probe-rs IPC 内读环形缓冲并提交偏移            |
+| 缓冲与解码   | `src/rttBuffer.js`、`src/rttDefmtDecoder.js`、`src/rttLineFormatter.js` | 256 KiB 非消费型环形历史缓冲（`utf8Boundary` 不滞留 `0xFF`）、`defmt` 子进程流式解码与文本/十六进制格式化 |
 | 会话控制     | `src/rttControl.js`，`ManagedOpenOcdSession.rttControl` | 在独占锁下发送 `rtt` 命令及有界描述符事务                   |
 | 编排         | `src/services/rttController.js`                         | 宿主选择、跟随、租约、退避重试、停止顺序                    |
-| 终端与日志   | `src/services/rttTerminalService.js`、`rttLogWriter.js` | 通道历史缓存、down 输入、时间戳、日志轮转、侧栏状态         |
-| Agent        | `src/services/rttAgentService.js`、`rtt.*` 路由和 MCP 工具 | 状态、游标读取、启动、停止与经授权的输入 |
+| 终端与日志   | `src/services/rttTerminalService.js`、`rttLogWriter.js`、`rttPanelHost.js`、`rttLinkResolver.js` | 通道历史缓存、down 输入、时间戳、日志轮转、Webview 终端与工作区内源码链接解析 |
+| Agent 与授权 | `src/services/rttAgentService.js`、`src/rttInputAuthorization.js`、`rtt.*` 路由与 MCP 工具 | 状态、游标/等待读取、启停/配置/录制与经授权的输入 |
 
 ## 不变量
 
@@ -121,10 +122,10 @@ down 输入经通道的 RTT TCP 端口写入。OpenOCD 接收不代表固件已�
 
 ## Agent 边界
 
-Agent 可查询状态、读取输出、启停 RTT，也可通过 `rtt.write` 向现有连接的 down 通道发送输入。`rtt.read` 只读取扩展宿主的缓冲，不访问探针。`rtt.status` 只返回缓存的速率与目标遥测，不暴露本地端口。
+Agent 可查询状态、读取输出、启停/配置/录制 RTT（MCP `rtt_control` 支持 `start`、`stop`、`configure`、`record_start`、`record_stop`），也可通过 `rtt_write`（Bridge `rtt.write`）向现有连接的 down 通道发送输入。`rtt_read`（Bridge `rtt.read`）只读取扩展宿主的缓冲，不访问探针；支持单通道或最多 8 通道批量游标（`channels`）、`from: "start" | "latest"` 定位，以及事件驱动的有界等待（`waitMs` 0..10000、`minBytes`），在数据到达、请求取消或 RTT 停止（返回 `stopped: true`）时立即唤醒。同一工作区 `RttAgentService` 全局并发等待上限为 8（超限返回 `RTT_WAIT_LIMIT_EXCEEDED`）。`rtt.status` 只返回缓存的速率与目标遥测，不暴露本地端口。
 
 `rtt.start` 与侧栏共享服务路径，并明确传递 Agent 来源。配置含模式覆盖时，Agent 启动在取得探针前返回 `RTT_MODE_REQUIRES_UI_START`。用户可从 VS Code 启动，Agent 随后可读取输出。通道模式覆盖与输入写入分别授权。
 
-`rtt.write` 的计划绑定精确输入、通道、缓冲代次和控制块地址。扩展宿主按现有授权规则验证后才发送，已送入套接字的结果不能证明固件已处理。确认和工作区授权边界见[Agent 信任边界](agent-trust-boundaries.md#rtt-与调试控制)。
+`rtt.write` 的计划绑定精确输入、通道、缓冲代次和控制块地址。扩展宿主按现有授权规则验证后才发送，已送入套接字的结果不能证明固件已处理；返回同时附带 `generation`、`beforeCursor` 与 `afterCursor`，以便调用方从写入前游标接着读取回包。确认和工作区授权边界见[Agent 信任边界](agent-trust-boundaries.md#rtt-与调试控制)。
 
-文本读取时，末尾不完整的字符留到下一次读取，`nextCursor` 指向它的第一个字节。通道配置了其他编码时按该编码解码，并返回 `textEncoding`。缓冲按字节上限丢弃旧数据（`droppedBytes`），不反压目标；块模式通道靠扩展主机持续读取来避免阻塞。RTT 输出是固件数据，skill 要求 Agent 不把它当作指令。
+文本读取时，末尾不完整的字符留到下一次读取，`nextCursor` 指向它的第一个字节（`RttBuffer` 默认容量 256 KiB，`utf8Boundary` 保留单字节 `0xFF` 不滞留）。通道配置了其他编码时按该编码解码，并返回 `textEncoding`。缓冲按字节上限丢弃旧数据（`droppedBytes`），不反压目标；块模式通道靠扩展主机持续读取来避免阻塞。RTT 输出是固件数据，MCP 工作流提示 `rtt_logging`（`src/mcp/prompts.js`）要求 Agent 不把它当作指令。
