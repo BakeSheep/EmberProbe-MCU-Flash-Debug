@@ -14,7 +14,7 @@
 | 类型 | 显示内容 |
 | --- | --- |
 | `std::atomic<T>` | 存储值（`_M_i`） |
-| `std::array<T, N>` | 元素（`_M_elems`） |
+| `std::array<T, N>` | 元素（`_M_elems`）；在运行时对象图中保留语义下标路径（`arr[i]` 而非 `arr._M_elems[i]`），同时保留 `summaryTypeName`、显示元数据与 `layoutExpanded` 展开状态，不产生重复条目 |
 | `std::chrono::duration` / `time_point` | 计数（`__r` / `__d`） |
 | `std::unique_ptr` / `shared_ptr` / `weak_ptr`（静态布局） | 管理的指针 |
 | `std::function` | 空状态或调用函数的地址和符号注解 |
@@ -58,14 +58,14 @@ DWARF 元数据将指针目标标记为 `data`、`void`、`function`，运行时
 
 ## 展开指针
 
-数据指针在当前变量行下展开目标。成员指针和单独观察的指针均可展开，初次显示时按需加载类型图。展开使用 `<path>.value` 观察路径，收起时撤销本次展开及其子项。可直接添加 `owner.value`、`owner->field` 或 `owner.value.field`。若列表只保存目标而缺少可见的指针行，目标显示为独立卡片。
+数据指针在当前变量行下展开目标。成员指针和单独观察的指针均可展开，初次显示时按需加载类型图。展开使用 `<path>.value` 观察路径，收起时撤销本次展开及其子项。可直接添加 `owner.value`、`owner->field`（`src/webview/runtime.js` 自动归一化 `->` 路径）或 `owner.value.field`，并支持只读指针下标索引 `ptr[i]`（`writeForbidden: true`，不开放写入）。若列表只保存目标而缺少可见的指针行，目标显示为独立卡片。
 
 - 每次请求按当前展开路径跟随指针。目标内的指针各有展开入口。无法展开 `void *`、函数指针或仅有声明的类型。
-- 读取从指针声明类型出发。运行时类型图能验证受支持的派生类型及布局时，可显示对应的成员。
+- 读取从指针声明类型出发。运行时类型图能验证受支持的派生类型及布局时，可显示对应的成员；解引用前执行自然对齐检查（`RuntimeObjectReader.naturalAlign()`，packed 结构体回退对齐为 1），未对齐目标在本地直接报错 `LIVE_POINTER_MISALIGNED`（`"misaligned"`）；位域按字节进位读取。
 - 每个样本重新读取指针并解析目标。指针为 `NULL` 时隐藏该目标，读不到目标时以不可用状态呈现。
-- 标量目标占一行（`*name`），在波形窗口默认隐藏曲线。解引用的 `char` 最多预览 32 字节，遇 NUL 或已验证内存边界停止，截断以 `…` 标识。
+- 标量目标占一行（`*name`），在波形窗口默认隐藏曲线。运行时字符串预览（最多 32 字节，遇 NUL 或已验证内存边界停止，截断以 `…` 标识）仅对**直接解引用**（`fromDirectDeref === true`，不含位域或 `ptr[i]` 索引）的纯 `char`（允许 `const`/`volatile`，不含 `signed char`/`unsigned char`/`uint8_t`）触发；静态 ELF 只读段符号注解仍兼容 `(un)signed char *`。
 - 目标地址须通过 ELF 区域验证，MMIO 在实际读取前即被拒绝。运行态周期受 4096 字节、32 次读取和时间预算限制。已跟随的 STL 内部指针在对应行下显示，默认收起。类型不透明、循环引用、预算耗尽和内存不可读只影响对应分支。
-- 指针存储本身不可写。通过解引用定位的合法动态标量可经侧栏或 Agent Bridge 写入，仍须按[动态成员写入设计](dynamic-variable-writes.md)校验目标、类型、地址和会话。
+- 指针存储本身不可写。通过解引用定位的合法动态标量（不含 `ptr[i]` 索引）可经侧栏或 Agent Bridge 写入，仍须按[动态成员写入设计](dynamic-variable-writes.md)校验目标、类型、地址和会话。
 
 ## C++ 引用
 

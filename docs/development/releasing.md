@@ -69,7 +69,7 @@ git add package.json package-lock.json
 
 工作流依次执行：
 
-1. 复用 CI。Windows、Ubuntu、macOS 在 Node.js 24 上执行常规检查和 bundle，Ubuntu 执行质量检查及 Extension Host 冒烟测试，Windows 构建 libwdi/helper。
+1. 复用 CI。Windows、Ubuntu、macOS 在 Node.js 24 上执行常规检查、bundle 与三平台 `native-probe-rs` 构建校验；Ubuntu 执行质量检查、ELF WASM 验证、`cpp-gdb`（GCC 14/15）、`arm-images` 及 Extension Host 冒烟测试；Windows 构建 libwdi/helper；macOS 验证内置 OpenOCD；并并行运行 CLion 插件构建验证与三平台 `installed-vsix` 冒烟测试。
 2. 在 Windows 构建 libwdi 与 helper，验证 WDK 二进制的 Microsoft 签名，将 libwdi 的 SHA-256 编入 helper，并生成两个未签名原生文件的 SHA-256 清单。
 3. 校验标签与发布元数据，下载并校验原生文件，并行生成并核验：
    - VS Code 分平台 VSIX：`emberprobe-win32-x64.vsix`、`emberprobe-linux-x64.vsix` 和 `emberprobe-darwin-arm64.vsix`；

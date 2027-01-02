@@ -75,7 +75,7 @@ GDB 和 binutils 分开安装时，同时设置 `emberprobe.gdbPath` 和 `emberp
 
 ### 选择优先级
 
-1. 显式指定的序列号（独立烧录脚本的 `--probe-serial`）。
+1. 显式指定的序列号（如 MCP `flash_program` / `flash_verify` 的 `probeSerial`）。
 2. 调试器脚本中写明的序列号。
 3. 在侧栏点选的探针。
 4. 当前唯一的设备。
@@ -267,7 +267,7 @@ AT32F403A/F407、F413、F415、F421、F423、F425、F435/F437、WB415 中已收�
 ### 限制
 
 - 目标脚本能加载不代表每块板子都能用，也不代表所有功能都可用。实板支持需要单独验证。
-- CH32F20x、部分 APM32/AT32、STM32H5 以及部分 Espressif 和 TI 系列仍需外部 OpenOCD 支持。
+- CH32F20x、部分 APM32/AT32、未内置覆盖的部分 STM32H5 型号（内置支持 STM32H52/H53/H56/H57xx）以及部分 Espressif 和 TI 系列仍需外部 OpenOCD 支持。
 
 ## 相关文档
 

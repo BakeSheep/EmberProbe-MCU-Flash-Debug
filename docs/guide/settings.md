@@ -1,8 +1,8 @@
 # 设置与界面
 
-在 VS Code 设置页搜索 `@ext:BakeSheep.emberprobe` 可查看 5 类插件设置。波形背景可在[绘图设置](waveform.md#波形图背景图标)中调整。下表中的设置键省略了 `emberprobe.` 前缀。
+在 VS Code 设置页搜索 `@ext:BakeSheep.emberprobe` 可查看 6 类插件设置。波形背景可在[绘图设置](waveform.md#波形图背景图标)中调整。下表中的设置键省略了 `emberprobe.` 前缀。
 
-MCP 的 `config_get` 读取全部设置，`config_set` 接受表中的设置键。例如 `{"values":{"rtt.timestamps":true,"sampleFrequencyHz":50}}`。带点的键直接写在 `values` 中。硬件后端和 probe-rs 的型号、描述文件及程序路径由用户在 VS Code 设置或侧栏中选择。更改工具路径、GDB 脚本、外部 GDB 或 RTT 日志文件设置时，请在 VS Code 确认显示的值。若 `rtt.channels` 包含 `mode`，保存前也需要确认。这些模式会在下次从 VS Code 启动 RTT 时写入目标 RAM。CubeMX 路径保存到用户设置，其他项保存到工作区。多根工作区的外部 GDB 设置保存到 Bridge 所属文件夹。
+MCP 的 `workspace_status`（`sections: ["config"]`）读取全部设置，`workspace_config` 通过高频参数或 `settings` 接受表中的设置键（例如 `{"settings":{"rtt.timestamps":true,"sampleFrequencyHz":50}}`）。硬件后端、probe-rs 的型号/描述文件/程序路径与外部烧录器信任记录由用户在 VS Code 设置或侧栏中选择，不能通过 MCP 修改。更改工具路径、GDB 脚本、外部 GDB、XR-DAP/Near-DAP 连接或 RTT 日志文件设置时，默认请在 VS Code 确认显示的值（开启“完全允许 Agent 操作”后免弹窗）。若 `rtt.channels` 包含 `mode`，保存前也需要确认；这些模式会在下次从 VS Code 启动 RTT 时写入目标 RAM。CubeMX 路径保存到用户设置，其他项保存到工作区。多根工作区的外部 GDB 设置保存到当前工程所属文件夹。
 
 侧栏切换硬件后端只保存到 VS Code 的工作区状态，不创建或修改项目的 `.vscode/settings.json`。如果已在 VS Code 设置中显式指定 `emberprobe.backend`，该设置优先。要改用侧栏切换，请先移除这一项。
 
@@ -18,16 +18,20 @@ MCP 的 `config_get` 读取全部设置，`config_set` 接受表中的设置键�
 | 连接与调试 | `tclPort` | Tcl-RPC 端口；未设置时随机分配 |
 | | `adapterSpeedKhz` | 调试和烧录的链路时钟 |
 | | `transport` | 传输协议 |
-| | `cmsisDapQuirk` | CMSIS-DAP 兼容模式。停止探针会话后可用 MCP `config_set` 设置为 `auto`、`enable` 或 `disable` |
+| | `cmsisDapQuirk` | CMSIS-DAP 兼容模式。停止探针会话后可用 MCP `workspace_config` 设置为 `auto`、`enable` 或 `disable` |
+| | `dapPowerDownOnExit` | 退出 OpenOCD 时主动关闭调试域供电，便于低功耗测量 |
+| | `openocdFlashPreset` | 烧录前/后自定义 OpenOCD 命令预设 |
 | | `rtos` | 调试时的 RTOS 感知 |
 | | `prettyPrintingMode` | 内置、GDB 或原始字段显示 |
 | | `prettyPrinterFiles` | 明确指定的 GDB Python 打印脚本 |
 | 采样与波形 | `sampleFrequencyHz` | 波形目标采样频率 |
 | | `samplingAdapterSpeedKhz` | 独立采样的链路时钟 |
-| | `backend` | 工作区硬件后端，可选 OpenOCD 或 probe-rs |
+| | `backend` | 工作区硬件后端，可选 `openocd`、`probe-rs` 或 `near-dap` |
 | | `probeRsChip` | probe-rs 使用的确切 MCU 型号 |
 | | `probeRsTargetDescription` | 供采样、烧录和调试使用的目标 YAML 文件。留空使用内置目标 |
 | | `probeRsNativePath` | 在用户设置中指定 probe-rs 程序的绝对路径，留空使用随附程序 |
+| | `xrdap.spec` | XR-DAP 连接端点覆盖（串口或 TCP），留空按探针自动匹配 |
+| | `xrdap.unlimitedPeriodUs` | XR-DAP 不限速采样周期（微秒） |
 | | `chartHistoryMaxMiB` | 波形历史的内存预算 |
 | | `samplingArchiveMaxMiB` | 采样归档的磁盘上限 |
 | RTT 日志 | `rtt.channels` | 读取的 up 通道及其模式、格式、编码、down 通道 |
@@ -45,6 +49,8 @@ MCP 的 `config_get` 读取全部设置，`config_set` 接受表中的设置键�
 | | `rtt.logFile.maxBytes` | 单个日志文件的上限 |
 | | `rtt.logFile.raw` | 保存原始字节而不是文本 |
 | | `rtt.logFile.stripAnsi` | 日志中去除 ANSI 序列 |
+| 烧录 | `flash.buildBeforeFlash` | 侧栏点击下载前先执行 CMake 编译 |
+| | `trustedExternalFlash` | 已在用户级信任的片外 `.stldr` 烧录加载器记录（仅用户设置，不可由工作区或 Agent 修改） |
 | 实验功能 | `experimental.externalGdb.enabled` | 启用外部 GDB 附加 |
 | | `experimental.externalGdb.target` | 外部服务器地址和端口 |
 | | `experimental.externalGdb.connectionMode` | 外部 GDB 连接模式 |
@@ -94,7 +100,7 @@ MCP 的 `config_get` 读取全部设置，`config_set` 接受表中的设置键�
 | `nearDap.flashKeepAliveMs` | 星闪烧录成功后保持串口打开的毫秒数。默认 30000，最大 120000，设为 0 可立即释放。保活期间其他程序无法使用该串口。仅在指定串口时生效，`auto` 不保活 |
 | `nearDap.memoryAp` | 目标 Cortex-M 芯片的 MEM-AP 索引 |
 
-通过 MCP 更改连接与目标相关设置时，需在 VS Code 中逐次确认。
+通过 MCP 更改连接与目标相关设置时，默认需在 VS Code 中逐次确认（开启完全允许后免弹窗）。
 
 ## 已移除的设置
 
@@ -106,7 +112,7 @@ MCP 的 `config_get` 读取全部设置，`config_set` 接受表中的设置键�
 | `enablePrettyPrinting` | 用 `prettyPrintingMode: "raw"` 查看原始字段 |
 | `prettyPrinterPath` | 用 `prettyPrintingMode: "gdb"` 加 `prettyPrinterFiles` 加载脚本 |
 | `memory.regionKinds` | 内存区域按链接器名称自动分类，无法识别的区域归为其他类型并提示 |
-| `mcp.toolsets` | MCP 固定提供全部工具，不再筛选 |
+| `mcp.toolsets` | MCP 默认启用 35 个核心与调试工具，含 CubeMX 工程时自动扩展为 40 个；高级场景可通过环境变量 `EMBERPROBE_MCP_TOOLSETS` 覆盖 |
 
 旧配置不会被自动改写，留在设置文件里不起作用，可以手动删除。
 

@@ -76,7 +76,7 @@ Bridge 的端口和 token 每次启动都会变化，并且只保存在 globalSt
 
 Codex 的原生配置包含 `tool_timeout_sec = 1800`，目标文件为 `$CODEX_HOME/config.toml`，未设置
 `CODEX_HOME` 时为 `~/.codex/config.toml`。Gemini 的 JSON 和 CLI 包含 1800000 毫秒超时，OpenCode
-的本地配置包含 `timeout: 1800000`。Claude/Codex 的 CLI 添加保持客户端默认超时；较长的人工确认或
+的本地配置包含 `timeout: 1800000`，Antigravity 的配置包含 `timeoutSeconds: 1800`。Claude/Codex 的 CLI 添加保持客户端默认超时；较长的人工确认或
 CubeMX 调用应检查客户端超时，Codex 可选原生导出。自动配置不设置 Gemini 的 `trust: true` 或绕过任何硬件确认。
 
 ### DeepSeek Harness
@@ -118,17 +118,17 @@ MCP 共定义 **40 个工具**与 6 个工作流提示，按领域拆分为 `src
 
 - `readOnlyHint` 由 `src/agent/methods.js` 的 `READ_ONLY_METHODS`（可重试的只读方法）与 `OBSERVATION_METHODS`（不改变状态但可能访问硬件的方法）派生。`flash_program`、变量/外设/RTT 写入、CubeMX 生成、`debug_control`、`target_control`、`chart_history_clear` 标记为 `destructiveHint`。仅 `svd_download` 的 `openWorldHint` 为 `true`，其余工具为 `false`。
 - schema 手写在 `src/mcp/tools/*.js`，全部 `additionalProperties: false`；`probeSerial` 保持字符串原样传递。每个工具必须声明 `resolveMethod(args)`，用于失败和诊断中的精确动作归因。最终校验仍由 Bridge 完成。
-- 漂移测试（`test/mcp-tools.test.js`）要求每个工具对应现有的 Bridge 路由，每个路由要么被映射，要么列入显式排除清单（目前仅保留供内部续页停点校验使用的 `debug.status`），并守卫默认（≤ 24 KiB）与全量（≤ 28 KiB）`tools/list` 总字节数、单工具 schema 与 `INSTRUCTIONS` 上限。
-- `workspace_config` 统一修改高频绑定（`elf`、`mcu`、`debugger`、`svd`、`iocPath`、`adapterSpeedKhz`、`transport`）、`svdHash`、`memorySource`、`probeSerial`、`debugSession`、`resetPermissions` 以及其他 `settings` 扩展键，并返回最新 `stateVersion`。修改非 `elf` 项时容忍旧 `elf` 文件已删除或移动。机器级工具路径写入用户设置，资源级外部 GDB 设置在多根工作区按 Bridge 主文件夹保存，其余设置写入工作区。修改工具路径、脚本、外部 GDB、RTT 日志文件设置或含 `mode` 的 `rtt.channels` 时，默认由宿主弹窗确认；若已在侧栏开启完全访问，则免弹窗执行。
+- 漂移测试（`test/mcp-tools.test.js`）要求每个工具对应现有的 Bridge 路由，每个路由要么被映射，要么列入显式排除清单（目前仅保留供内部续页停点校验使用的 `debug.status`），并守卫默认（≤ 24 KiB）与全量（≤ 28 KiB）`tools/list` 总字节数、单工具 schema（≤ 2.5 KiB，其中 `workspace_config` < 1.5 KiB）与 `INSTRUCTIONS`（≤ 1.5 KiB）上限。
+- `workspace_config` 统一修改高频绑定（`elf`、`mcu`、`debugger`、`svd`、`iocPath`、`adapterSpeedKhz`、`transport`）、`svdHash`、`memorySource`、`probeSerial`、`debugSession`、`resetPermissions` 以及其他 `settings` 扩展键，并返回最新 `stateVersion`。修改非 `elf` 项时容忍旧 `elf` 文件已删除或移动。机器级工具路径写入用户设置，资源级外部 GDB 设置在多根工作区按 Bridge 主文件夹保存，其余设置写入工作区。`HOST_CONFIRMATION_KEYS`（工具路径、GDB 脚本、外部 GDB、`xrdap.spec`、`nearDap.*`、RTT 日志文件设置或含 `mode` 的 `rtt.channels`）默认由宿主弹窗确认，开启完全访问后免弹窗；`AGENT_FORBIDDEN_KEYS`（`backend`、`samplingBackend`、`probeRsChip`、`probeRsNativePath`、`probeRsTargetDescription`、`trustedExternalFlash`）始终禁止 Agent 修改，即使开启完全访问亦然。
 - `workspace_sync` 暴露与构建系统无关的宿主专属同步能力：按需保存当前受信任工作区内已修改的 IDE 编辑器缓冲区（`saveDocuments`，跳过未命名缓冲），并在 Agent 用自身终端完成编译后强制重新解析已绑定的 ELF 符号索引（`refreshElf`），返回最新 `stateVersion`、ELF 元数据与警告。编译本身交由 Agent 使用其原生终端执行，支持 CMake、Make、Meson、Cargo、Zephyr west 等任意工具链。
-- `flash_plan` 合并只读烧录预检与离线部署预览（传 `profile`/`scope` 时路由到 `deployment.plan`）。`flash_program` / `flash_verify` 先运行预检（`flashCommon.preflight`）；`ready === false` 时直接返回诊断。烧录成功响应剥离内部 OpenOCD Tcl `commands`/`lines` 与冗余 `preflight`，保持紧凑结果。
+- `flash_plan` 合并只读烧录预检与离线部署预览（传 `profile`/`scope` 时路由到 `deployment.plan`；省略时同时调用 `deployment.list` 附加可用 `deploymentProfiles`）。`flash_program` / `flash_verify` 先运行预检（`flashCommon.preflight`）；`ready === false` 时直接返回诊断。烧录成功响应剥离内部 OpenOCD Tcl `commands`/`lines` 与冗余 `preflight`，保持紧凑结果。
 - `probe_list` 支持 `scanTargets: true` 读取已连接芯片身份。`probe_select` 支持 `deviceId` 与 `rebindTarget: true`（用于在确认板卡恢复后重新核验并解除 `PROBE_TARGET_MISMATCH`；若观测读数为全 0 则拒绝重绑）。
 - `debug_control` 合并 `start`、`attach`、`pause`、`continue`、`stepOver`、`stepIn`、`stepOut`、`restart`、`stop`。`debug_inspect` 合并 `snapshot`、`threads`、`stack`、`scopes`、`variables`、`breakpoints`；`frame` 与 `reference` 是 Bridge 返回的字符串句柄，非 DAP 整数。`debug_breakpoints` 负责增删启停源码、函数与硬件数据断点。
 - `debug_evaluate` 在已暂停的原生会话中以 DAP `hover` 上下文求值，只接受无副作用的变量路径；`memory_read` 读取最多 4096 字节的 Code/SRAM 区（`0x00000000`–`0x3FFFFFFF`）。
 - `target_control` 在非调试状态下暂停、继续或复位目标（需先 `chip_read`）。`fault_read` 读取 ARM Cortex-M SCB 故障寄存器并检查目标架构（非 ARM/Cortex-M 返回 `FAULT_READ_UNSUPPORTED`）。
 - `variables_list` 按 `query`/`userOnly` 分页搜索 ELF 符号，传入 `symbol` 时分页展开该变量的 DWARF 成员。`variables_read` 默认单次读取，传 `count >= 2` 时执行有界短采样（≤ 25 分钟）。`watch_update` 统一增删观测变量，`sampling_control` 统一 `start`、`stop`、`configure`。
-- `chart_history_query` 统一 `mode: "raw" | "summary" | "fft"`，读取历史归档而无需接触硬件。`chart_history_clear` 需显式 `panelId`；`chart_export_csv` 导出工作区相对 `.csv` 文件或 ≤ 32 KiB 内联内容。
-- `rtt_control` 合并 `start`、`stop`、`configure`、`record_start`、`record_stop`。`rtt_read` 支持事件驱动有界等待（`waitMs` 0..10000、`minBytes`，单通道同时最多 8 个等待者，超限报 `RTT_WAIT_LIMIT_EXCEEDED`），数据到达、取消或会话停止时立即唤醒。`rtt_write` 返回 `generation`、`beforeCursor`、`afterCursor`。读取回包时用同一 `generation` 和 `beforeCursor`，因为写入完成之前可能已经收到回包。
+- `chart_history_query` 统一 `mode: "raw" | "summary" | "fft"`，读取历史归档而无需接触硬件。`chart_history_clear` 在存在已打开的波形面板时需显式指定 `panelId`，无打开面板时省略则清空后台历史；`chart_export_csv` 导出工作区相对 `.csv` 文件或 ≤ 32 KiB 内联内容。
+- `rtt_control` 合并 `start`、`stop`、`configure`、`record_start`、`record_stop`。`rtt_read` 支持事件驱动有界等待（`waitMs` 0..10000、`minBytes`，同一工作区 RTT 服务全局最多 8 个并发等待者，超限报 `RTT_WAIT_LIMIT_EXCEEDED`），数据到达、取消或会话停止时立即唤醒。`rtt_write` 返回 `generation`、`beforeCursor`、`afterCursor`。读取回包时用同一 `generation` 和 `beforeCursor`，因为写入完成之前可能已经收到回包。
 - `svd_list` 返回库条目与哈希（绑定改用 `workspace_config({ svdHash })`）；`svd_download` 在非交互 Agent 环境下对多候选或未接受许可明确返回 `SVD_CANDIDATE_AMBIGUOUS` / `SVD_LICENSE_REQUIRED` 而非阻塞弹窗。
 - `elf_analyze` 返回双口径内存指标：`allocatedBytes`/`allocatedPercent`（实际段占用为主指标）与 `spanBytes`/`spanPercent`（地址高水位跨度）及 `reservedBytes`/`unallocatedGapBytes`，并在 `usageBasis.reservedBasis` 标注按段名启发式识别（`"section-name-heuristic"`）。
 - `cubemx_inspect` 合并 `mode: "summary" | "keys" | "commands" | "quick_check" | "status"`，其中 `commands` 暴露 CubeMX2 只读/写命令白名单。`cubemx_query` 仅支持 CubeMX2 `.ioc2` 后端只读查询（经典 `.ioc` 返回 `CUBEMX_QUERY_UNSUPPORTED`），跳过无需 `-p` 的命令（如 `peripherals description`），返回结构化 `ok`/`partial`/`error` 与逐项 `index`。`cubemx_prepare` 统一传统 `.ioc` 内联 `changes`/`deletions`/`changesFile`/`candidatePath` 与 `.ioc2` `operations`。`cubemx_generate` 以 `wait`（默认 `true`）统一同步等待与后台启动。`cubemx_operation` 合并 `deep_check` 与 `cancel`。
@@ -151,15 +151,15 @@ MCP 服务器不会因为用户的初始请求就选择 `remember`，也不会�
 
 - Bridge 是请求/响应模式。请求带 `progressToken` 时，服务器在等待期间每 5 秒发送一次只含已耗时的 `notifications/progress`，避免客户端判定无响应。
 - 超时预算复用 `src/agent/client.js` 的方法表。状态变更类调用超时后返回 `status: "unknown"`（`details.resultUnknown: true`），提示先用 `workspace_status` 或回读核对，不自动重发。
-- 收到 `notifications/cancelled` 后关闭该请求，`cubemx_generate(wait: true)`、`variables_read(count >= 2)`、`rtt_read(waitMs > 0)` 与 `svd_download` 均支持取消本次任务。显式取消后台 CubeMX 任务通过 `cubemx_operation({ action: "cancel", operationId })`。短采样上限仍为 25 分钟，烧录和写入结果未知时禁止自动重放。
+- 收到 `notifications/cancelled` 后关闭该请求，`workspace_config`、`probe_list(scanTargets: true)`、`variables_read(count >= 2)`、`chart_history_query`、`rtt_read(waitMs > 0)`、`svd_download`、`cubemx_generate(wait: true)` 与 `cubemx_operation(action: "deep_check", wait: true)` 均支持取消本次任务。显式取消后台 CubeMX 任务通过 `cubemx_operation({ action: "cancel", operationId })`。短采样上限仍为 25 分钟，烧录和写入结果未知时禁止自动重放。
 
 ## 归档和批量读取
 
 `chart_history_query` 在历史 Worker 中按归档块的时间索引定位，跳过未选列。首次读取在等待写入前固定已写入和已排队数据的字节上限，等索引覆盖该上限后按上限裁剪末块。后续请求携带 `cursor`，多面板时继续指定相同的 `panelId`。游标绑定归档文件、scope 和清空代次，有效期 5 分钟，每个归档最多保留 64 个。新追加的同时间戳数据不会混入已有分页。归档已满或出错时检查 `historyTruncated`。`summaryScope: "page"` 表示每页独立统计。用 `mode: "summary"` 和 `cursor` 续页，按列累加计数、合并极值、按 `count` 加权计算均值，取最后一个非空页的 `last`。FFT 每次最多 8 个序列，raw 和 summary 最多 16 个。
 
-原始点每页默认 200 行，最多 1000 行或约 32000 个 JSON 字符。每页扫描最多约 16 MiB，按块检查。统计仅覆盖当前页，摘要模式（`mode: "summary"`）跳过行数限制和原始点回传，仍需检查 `nextCursor`。`mode: "fft"` 提取已打开波形图的频谱峰值。查询不会触发采样启动、重配置、目标读取或用户面板操作。
+原始点每页默认 200 行，最多 1000 行或约 32000 个 JSON 字符。每页扫描最多约 16 MiB，按块检查。统计仅覆盖当前页，摘要模式（`mode: "summary"`）跳过行数限制和原始点回传，仍需检查 `nextCursor`。`mode: "fft"` 提取已打开波形图或无面板后台归档的频谱峰值。查询不会触发采样启动、重配置、目标读取或用户面板操作。
 
-`debug_inspect(action: "snapshot")` 复用线程清单，读取栈、作用域和局部变量。`memory_read.ranges` 在 4096 字节总预算内合并相邻或重叠的 Code/SRAM 区间，按原序返回。`debug_evaluate.expressions` 只允许无副作用路径。两者上限均为 16 项。用 `peripherals_list` 的 `start/count` 按寄存器分页，`includeFields: false` 跳过字段和枚举展开。`rtos_snapshot.task` 在宿主按名称筛选任务，`includeStackUsage: false` 可省去栈余量读取。`cubemx_inspect(mode: "status", summary: true)` 仅传状态和简短诊断。`peripherals_read.partial` 与 `variables_read` 的部分失败均返回统一的 `status: "partial"`、`succeeded`、`failed` 与 `failedIndices`。`rtt_read.channels` 支持最多 8 个独立游标。
+`debug_inspect(action: "snapshot")` 复用线程清单，读取栈、作用域和局部变量。`memory_read.ranges` 在 4096 字节总预算内合并相邻或重叠的 Code/SRAM 区间，按原序返回。`debug_evaluate.expressions` 只允许无副作用路径。两者上限均为 16 项。用 `peripherals_list` 的 `start/count` 按寄存器分页，`includeFields: false` 跳过字段和枚举展开。`rtos_snapshot.task` 在宿主按名称筛选任务，`includeStackUsage: false` 可省去栈余量读取。`cubemx_inspect(mode: "status", summary: true)` 仅传状态和简短诊断。`workspace_status`、`variables_read`、`peripherals_read.partial`、`rtt_read.channels` 与 `cubemx_query` 的部分失败均返回统一的 `status: "partial"`、`succeeded`、`failed` 与 `failedIndices`。`rtt_read.channels` 支持最多 8 个独立游标。
 
 用 `node test/perf/mcp-bench.js` 复测。设置 `EMBER_BENCH_ROOT` 指向装好依赖的基线目录，使用相同脚本和数据比较。定位及本地 HTTP 各预热 20 次、测量 200 次。归档比较在 3 万行、4 列中选同一列和同一 2 秒，预热 5 次、测量 50 次。输出包含 HTTP 调用数、结果 JSON 字节数、p50/p95 毫秒，断言 CSV、两页原始点及摘要一致。测试不衡量实板或模型耗时。
 
@@ -171,16 +171,16 @@ MCP 先按工具精简结果，再生成 `structuredContent` 和 `content[0].tex
 - `elf_analyze` 的区域与 Flash/RAM 分类共享完全一致的段时，区域按原顺序返回 `sectionRefs`，字符串引用分类数组下标，其余项保留对象。批量求值中统一的会话和代次提到外层。源码和函数断点更新只回传匹配项，删除后可为空，查看全量用 `debug_inspect`。
 - `variables_read` 的标量采样超过 64 个值且各帧名称、类型、地址不变时，`columns` 给出元数据，`rows` 每行为时间戳和按列排列的 `[value, valueText]` 对。小批、复合值和动态地址仍用 `samples`。只要统计时可用 `summaryOnly`。
 - MCP 的 `peripherals_list` 默认从零开始，最多 50 条，不展开位域，不改变 IDE 的完整视图。读取寄存器时位域默认关闭，指定字段路径会开启解码，可用 `includeFields` 显式选择。SVD 库、寄存器、符号和成员由领域分页（`start`/`count`/`nextStart`）按字节预算尽量装入完整条目，不再叠加二层 `resultCursor`。
-- `cubemx_inspect` 的 `keys` 不再附工程原文，状态默认摘要，`summary: false` 取详细操作记录。`cubemx_query` 默认省略 `sw-config list-available-parameters` 的属性和动作，`full: true` 可取详情。准备候选时大块成功结果使用 `dataOmitted` 标记，`full: true` 请求完整计划。单项 CLI 输出仍受上游预览限制。
+- `cubemx_inspect` 的 `keys` 不再附工程原文，状态默认摘要，`summary: false` 取详细操作记录。`cubemx_query` 默认精简 `sw-config list-available-parameters` 输出：省略 `actions` 和原始 `attributes`，保留 `type`、`bounds` 以及最多 32 个 `values`（超限时标记 `valuesTruncated: true`），`full: true` 可取详情。准备候选时大块成功结果使用 `dataOmitted` 标记，`full: true` 请求完整计划。单项 CLI 输出仍受上游预览限制。
 - `rtt_read` 按通道平分每次读取的原始字节预算，UTF-8 为 6,400，Base64 为 28,672，继续使用原有的通道游标。
 
-仅非领域分页的大批量工具（`workspace_status`、`elf_analyze`、`variables_read`、`peripherals_read`、`rtos_snapshot`、`cubemx_inspect`、`cubemx_query`、`cubemx_prepare`）声明 `resultCursor`：结果超过 24,000 个 UTF-8 字节时按完整条目切页，`resultOffset` 与 `resultTotal` 描述当前页。单项或页头本身超过单页上限时直接标记 `resultTooLarge: true` 并提示缩小查询范围，不做原始 JSON 文本切片。客户端用同一工具、原窗口标识和 `resultCursor` 续读，不附加原参数。
+仅非领域分页的大批量工具（`workspace_status`、`variables_read`、`peripherals_read`、`debug_evaluate`、`rtos_snapshot`、`cubemx_inspect`、`cubemx_query`、`cubemx_prepare`）声明 `resultCursor`：`src/mcp/resultPages.js` 对数组集合（`rowPages`）和对象映射（`objectPages`，如 `values`/`summary`）在超过 24,000 个 UTF-8 字节时按完整条目切页，`resultOffset` 与 `resultTotal` 描述当前页。单项或页头本身超过单页上限时直接标记 `resultTooLarge: true` 并提示缩小查询范围，不做原始 JSON 文本切片。客户端用同一工具、原窗口标识和 `resultCursor` 续读，不附加原参数。
 
-每个 MCP 连接在内存中保留最多 8 份快照，序列化总预算 8 MiB，最长 5 分钟。游标绑定工具、工程根目录、实例和窗口标识。过期、被逐出或绑定不符时报 `RESULT_CURSOR_STALE`。续页不重复执行操作。带调试停点标识的快照还会通过 `debug.status` 验证暂停状态、会话和检查代次。未分页或超预算的超长结果仍有 32,000 码元的文本裁剪兜底，检查 `textTruncated` 后缩小查询，不能据此自动重放写入。
+每个 MCP 连接在内存中保留最多 8 份快照，序列化总预算 8 MiB，最长 5 分钟。游标绑定工具、工程根目录、实例和窗口标识。过期、被逐出或绑定不符时报 `RESULT_CURSOR_STALE`。续页不重复执行操作。带调试停点标识的快照还会通过 `debug.status` 验证暂停状态、会话和检查代次。未分页或超预算的超长结果由 `src/mcp/results.js` 按 32,000 码元做文本裁剪兜底：裁剪时显式保护控制字段（`PROTECTED_KEYS`）并在不足时回落到紧凑 `fallbackSummary`，客户端应检查 `textTruncated` 后缩小查询，不能据此自动重放写入。
 
 `chart_export_csv` 带 `outputPath` 时由宿主直接写入工作区内的相对 `.csv` 文件，临时文件完成后复核图表版本，再原子改名，Bridge 只返回元数据。旧宿主兼容路径仍可能传输正文，客户端同样检查 `.csv` 扩展名及解析链接后的工作区边界。结果包含元数据、`output` 绝对路径与 `bytes`。省略 `outputPath` 时，32 KiB 以内的 CSV 内联在 `csv` 中。更大的导出返回 `csvOmitted: true`、`bytes` 与 `nextStep`。
 
-失败或超时时 `isError: true`，返回零重复的紧凑外层结构 `{ ok: false, tool, action, stage, status, error: { code, category, retryable, message, hint?, details? } }`。`action` 严格取本次实际执行的 Bridge 方法（来自 `resolveMethod` 与运行期跟踪）。`src/agent/diagnostics.js` 只维护约 30 条跨层/安全/硬件核心英文 `hint`（其余错误依赖抛出点自带的 `message`/`hint` 与错误码前缀归类 `inferCategory`）；对 `PROBE_TARGET_MISMATCH` 区分全 0 读数（`suspected_sleep_or_bus_fault`）与明确换板（`different_chip`），`FLASH_CONFIRMATION_REQUIRED` 保持后端无关。
+失败或超时时 `isError: true`，返回零重复的紧凑外层结构 `{ ok: false, tool, action, stage, status, error: { code, category, retryable, message, hint?, details? } }`。`action` 严格取本次实际执行的 Bridge 方法（来自 `resolveMethod` 与运行期跟踪）。`src/agent/diagnostics.js` 维护 32 条跨层/安全/硬件核心英文 `hint`（其余错误依赖抛出点自带的 `message`/`hint` 与错误码前缀归类 `inferCategory`）；对 `PROBE_TARGET_MISMATCH` 区分全 0 读数（`suspected_sleep_or_bus_fault`）与明确换板（`different_chip`），`FLASH_CONFIRMATION_REQUIRED` 保持后端无关。
 
 ## 工作流提示
 

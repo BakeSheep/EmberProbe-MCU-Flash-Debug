@@ -77,9 +77,9 @@ helper 限定单核 ARM ELF32 小端目标。可读 RAM 是 ELF 已分配、可�
 类型 2 为 generation、recipe、点数、每点字节数和样本数组。每点含 f64 毫秒时间戳、f32 读取耗时和原始字节。
 时间戳来自一次墙钟与单调时钟锚定后的读取中点，批量传输不改写采样时刻。每批最多 64 点或约 8 ms。
 stdin 命令队列 32、stdout 队列 16、JS 在途请求 64，满时暂停生产，不无限积累内存。
-初始化超时 30 秒，普通控制超时 5 秒，超时后关闭连接且不重试；停止确认涵盖 helper 实际退出。
+初始化超时按操作区分：带烧录的 `debug.launch` 为 120 秒，纯 attach / `debug.start` / `sampling.start` 为 30 秒，普通控制为 5 秒，超时后关闭连接且不重试；停止确认涵盖 helper 实际退出。托管调试运行态若收到 `samplingError` 仅锁定当前采样轮询（`_pollFailureLocked`）降级而不断开 GDB 与 RTT，独立采样则按断线处理。已校验的 `emberprobe-probe-rs` 同时复用于后端无关的 `defmt` RTT 解码子进程，并声明 `rttBatch` 能力以单次 IPC 批量读取多通道。
 
-采样计划预编译 graph/sidebar/combined 三种读取配方。静态范围仅在同一允许 RAM section 内合并，
+采样计划预编译 4 组读取配方槽（`[empty, graph, sidebar, combined]`，样本帧携带配方索引 1–3）。静态范围仅在同一允许 RAM section 内合并，
 最多扩读 4 字节间隙，每轮最多 4096 字节 / 64 范围（上层仍保留 32 项预算）。对齐范围使用
 `read_32`，其次 `read_16`，其余 `read_8`；不扩大到范围以外。无限速环路不经过 JS 定时器或每点 RPC，
 有限速按固定截止时间推进。

@@ -50,16 +50,17 @@ flowchart TD
         EGDB["external-gdb\n显式外部 · TCP"]
         PROBERS["probe-rs · USB"]
         NEARDAP["near-dap\n主后端 · 串口/星闪/Wi-Fi"]
-        FUTURE["xrdap / 自定义 PR 后端"]
+        XRDAP["xrdap\n自动叠加 · 串口高速采样/RTT"]
+        FUTURE["自定义 PR 后端"]
     end
 
     SB & LW & RTTUI & AGENT --> ORCH
     ORCH --> COORD & AUTH & EXT
     ORCH --> ROUTER
     ROUTER --> REG & CONTRACT
-    REG --> OOCD & EGDB & PROBERS & NEARDAP & FUTURE
+    REG --> OOCD & EGDB & PROBERS & NEARDAP & XRDAP & FUTURE
     ORCH --> WREG
-    WREG --> OOCD & PROBERS & NEARDAP & FUTURE
+    WREG --> OOCD & PROBERS & NEARDAP & XRDAP & FUTURE
 ```
 
 `MainViewProvider` 只持有 `this._backendRegistry` 与 `this._backendRouter` 并在配置变更或视图恢复时转发状态，不承担后端选择与协议逻辑。
@@ -74,14 +75,14 @@ flowchart TD
 | `overlayTargets` | `string[]`（仅 `auto-overlay` 必填） | 明确列出允许叠加的主后端 ID。空数组、自身 ID、无效 ID 和其他模式的声明都会被拒绝。常规路由、预检接管、采样上限与被动发现共用该名单。XR-DAP 只允许 `["openocd"]`。 |
 | `transportKinds` | `"usb"` / `"tcp"` / `"serial"` / `"dap"` / `"virtual"` / `"custom"` | 声明支持的链路类型，支持 USB、Wi-Fi/局域网 TCP、串口、DAP 代理与仿真虚拟目标 |
 | `normalizeSetting` / `validateSettings` | 可选配置钩子 | 由 `ConfigurationStore` 与 `BackendRouter` 委托执行后端专属配置归一化与语义校验，新后端无需修改核心配置存储 |
-| `exclusivity` | `{ holdsPhysicalProbe, persistentHold, incompatibleWithActive }` | 声明是否占用本地物理探针、是否持久锁定工作区探针、与哪些活跃操作互斥（如 `["rtt", "debug"]`） |
+| `exclusivity` | `{ holdsPhysicalProbe, persistentHold, incompatibleWithActive }` | 声明是否占用本地物理探针、是否持久锁定工作区探针、与哪些活跃操作互斥（如 `xrdap` 为 `["debug"]`，一般叠加层可按能力声明 `["rtt", "debug"]`） |
 | `facets` | `discovery` / `sampling` / `flash` / `debug` / `rtt` / `chipInfo` / `fault` / `driver` | 后端只实现自身具备的分面；缺失分面自动按能力矩阵返回 `unsupported` 或 `BACKEND_UNSUPPORTED` |
 | `match(facetName, ctx, primary)` | 返回 `boolean` 或 `{ eligible, priority?, reason? }` | 叠加层按当前变量计划、探针型号或配置动态声明是否接管，支持多叠加层按优先级仲裁 |
 
 ### 典型后端形态映射
 
 - **全栈主后端**（`openocd`、`probe-rs`、`near-dap`）：`activationMode: "workspace-selected"`，实现全部或大部分分面；未实现的功能在 `resolveCapabilities()` 中声明 `state: "unsupported"` 与原因。其中 `near-dap` 通过 `createBridgedOpenOcdFacets` 复用 OpenOCD-over-TCP-bridge 的烧录、调试与 RTT 分面，并通过 `commands` 元数据由宿主动态注册命令面板入口。
-- **自动加速叠加层**（如 `xrdap`）可声明 `activationMode: "auto-overlay"` 和 `exclusivity.incompatibleWithActive: ["rtt", "debug"]`。仅在计划和硬件匹配时接管采样。计划变化或手动启动 RTT 可触发会话切换。预检或启动遇到声明的可回退错误时，控制器先确认已创建的会话退出，再尝试下一条路由，并用 `overlayFallbackFailed` 防止立即切回。
+- **自动加速叠加层**（如 `xrdap`）：声明 `activationMode: "auto-overlay"`、`overlayTargets: ["openocd"]` 与 `exclusivity.incompatibleWithActive: ["debug"]`（同时声明 `showInBackendPicker: true` 与 `detectConnectedHardware` 以支持侧栏后端选择器硬件提示），实现 `sampling`、`rtt`（`XrDapRttTransport`，要求精确控制块地址与可写探针）、`chipInfo`、`fault` 与 `discovery` 分面。仅在计划和硬件匹配时接管采样；计划变化或 RTT 不满足原生叠加条件时触发会话切换回主后端。预检或启动遇到声明的可回退错误时，控制器先确认已创建的会话退出，再尝试下一条路由，并用 `overlayFallbackFailed` 防止立即切回。
 - **仅烧录 / 仅 RTT / 仅遥测后端**：`activationMode: "auto-overlay"` 或 `"workspace-selected"`，只挂接对应分面，其余能力由主后端或能力矩阵自然降级。
 - **Wi-Fi / 无线 / 串口远程调试器**：`transportKinds` 包含 `"tcp"` 或 `"serial"`，实现 `discovery.discoverEndpoints(ctx)` 与 `normalizeEndpoint`，并在采样/调试选项中携带 `linkProfile`。
 - **原生非 GDB 调试后端（预留）**：`debug.mode` 支持 `"gdb-server"`、`"native-dap"` 与 `"external-gdb"`。内置适配器当前消费 `"gdb-server"` / `"external-gdb"`，未来需要直接走原生 DAP 的后端无需改动 `BackendRouter` 契约。
@@ -120,8 +121,11 @@ flowchart TD
   - `NearDapSamplingSession` 通过共享 `StreamLivenessWatchdog`（`src/sampling/streamWatchdog.js`）独立监测保活状态与实际 `STREAM_DATA` 到达时间（静默阈值 `>= 2500 ms`），在 `30 s` 滑动窗口内执行最多 3 次有限自动恢复（含最长 `4 s` SLE 链路等待与 `neardap_stream_recovered` gap 上报），耗尽后通过 `NEARDAP_STREAM_STALLED` / `NEARDAP_SLE_LINK` 明确断线，防止永久卡死在 `0 Hz`。
   - 混合模式宿主轮询（含静态溢出项与指针/C++ `RuntimeObjectReader` 对象）在固件声明 `FW_FEAT_STREAM_MEM_BATCH` 时优先走不停流内联批量读（`executeInlineHybridPoll`），仅在固件拒绝或忙时回退 `_withSwdBus`。
   - 内置 OpenOCD 的 CMSIS-DAP TCP 驱动支持可选的 [DAPP v1 协商](openocd-build.md#dapp)。星闪烧录时，`withNearDapFlashEndpoint` 直接向 `CmsisDapTcpBridge` 透传固件 54 字节状态中计算好的 `recommendedPipeline`（受 `negotiatedLimit` 上限约束），由固件基于 `hostReady`、4M PHY、2 Mbaud、1024 B、RX DMA、`0x0C` 间隔与 RSSI 统一裁决流水线深度。
-  - 指定串口的星闪烧录成功后，扩展先停止 TCP 桥、确认 `EXIT_BIN`（固件同步解冻速率并恢复临时 HOST 角色）并排空串口 I/O，再独占保留处于 AT 模式的串口句柄。这样可避免 CH34x 再次打开时重置 WS63。空闲期不访问 SWD，也不发送心跳。`emberprobe.nearDap.flashKeepAliveMs` 默认为 30000 毫秒，范围为 0 至 120000，0 表示立即释放。外部串口工具需要等到释放后才能连接。自动选择端口、有线和 Wi-Fi 不保留句柄。
-  - 后续烧录仍需获取 `download` 租约，重新握手、创建二进制会话并验证设备身份。切换配置或操作、保活到期、扩展关闭时立即释放空闲句柄。复用句柄时遇到串口 I/O 错误或设备无法进入二进制模式，只在调用烧录任务前重开一次串口。身份不匹配和写入失败不重试。
+  - `src/backends/nearDap/flashKeepAlive.js` 按操作区分三类串口句柄保活（`emberprobe.nearDap.flashKeepAliveMs` 默认 30000 ms，范围 0–120000，0 表示立即释放），用于避免 CH34x 重复打开串口重置 WS63：
+    - `createFlashKeepAlive`：仅限指定串口的星闪烧录（`requireWireless: true`）；先停止 TCP 桥、确认 `EXIT_BIN` 并排空串口 I/O，再独占保留 AT 模式串口句柄；自动选择端口、有线和 Wi-Fi 烧录不保留。
+    - `createDirectKeepAlive`：用于 `chipInfo` 与 `agentRead`（`requireWireless: false`），有线和星闪模式均可在指定串口上保活 AT 句柄。
+    - `createSamplingKeepAlive`：用于 `liveWatch` 与 `liveStart`（`requireWireless: false`），有线和星闪模式下退出二进制流后保留持有静默 AT 句柄的空闲采样 Worker。
+  - 空闲期不访问 SWD，也不发送心跳；外部串口工具需等释放后才能连接。后续操作仍需获取对应租约，重新握手、创建二进制会话并验证设备身份。切换配置或操作、保活到期、扩展关闭时立即释放空闲句柄。复用句柄时遇到串口 I/O 错误或设备无法进入二进制模式，只在调用任务前重开一次串口；身份不匹配和写入失败不重试。
 
 ## 核心不变量与安全边界
 
@@ -158,7 +162,9 @@ flowchart TD
 
 - OpenOCD 适配器提供 `OpenOcdRttTransport`（`src/backends/openocd/rttTransport.js`），保留本地 TCP 端口绑定、失败回滚、指数退避重连与停滞看门狗（`supportsStallWatchdog: true`）。
 - probe-rs 适配器在共享会话内调度有界 RTT 轮询和输入写入，并复用 `RttController` 的控制块解析、退避重试、环形缓冲、虚拟终端、日志录制与 Agent 审批流。
-- 手动启动 RTT 时，若采样叠加层声明 `rtt: false`，控制器先检查主后端能否同时承载采样与 RTT，再等待原会话退出。切换期间取消请求会阻止后续挂接。自动启动只借用现有兼容会话。`requiresSharedSampling()` 在切换和共享期间阻止重新选中不兼容的叠加层，通道回调只向本次挂接的缓冲区交付。
+- XR-DAP 适配器提供 `XrDapRttTransport`（`src/backends/xrdap/rttTransport.js`，`transportKind: "native-stream"`、`requiresWritableAndExactBlock: true`），在采样队列内共享连接读写环形缓冲。
+- Near-DAP 适配器通过 `createBridgedOpenOcdFacets`（`src/backends/openocd/bridgedFacets.js`）复用桥接 OpenOCD RTT 传输。
+- 手动启动 RTT 时，若采样叠加层声明 `rtt: false`（或不满足原生叠加条件，如缺少精确控制块地址），控制器先检查主后端能否同时承载采样与 RTT，再等待原会话退出。切换期间取消请求会阻止后续挂接。自动启动只借用现有兼容会话。`requiresSharedSampling()` 在切换和共享期间阻止重新选中不兼容的叠加层，通道回调只向本次挂接的缓冲区交付。
 
 ## 能力驱动前端与消息协议
 
@@ -167,7 +173,7 @@ Webview 不再按后端名称做 `if/else` 分支，而是消费宿主推送的�
 - `src/webview/runtime.js`：`fresh` 判定由 `source === "openocd"` 改为 `!!source && source !== "none" && canRead === true`，自动兼容任意采样后端来源。
 - `backendStatus` 与 `backendHealthStatus`：宿主通过 `usesOpenOcdEnvironment` 与 `usesLegacyHealthChannel` 驱动健康检查通道，侧栏 `openocdCard.js` 在保留 `openocdStatus:` 兼容层的前提下按 `usesLegacyHealthChannel` 决定接收通道，并支持自定义 `backendHealthStatus` / `backendHealthAction` 与 `pending` 待切换提示。
 - `chipView.js`：根据 `backendStatus.capabilities.targetControl` 与 `info` 元数据（`omitTargetState`、`targetLabelKey`、`titleFallbackField`、`capabilities.targetControl`）渲染目标状态与控制按钮，不再按后端名分支。
-- `configuration.js` 与 `modernView.js`：区分未声明（`null`）与显式声明的 `configFields`（含空数组或省略 `debugger` 字段），支持 `hideDebuggerRow`、通过 `BackendRouter.handleConfigCommand` 派发的自定义配置按钮，以及结构化阻塞提示按钮（`action: { labelKey?, label?, command }`）；新后端无需修改侧栏表单或 `MainViewProvider` 命令表。
+- `configuration.js` 与 `modernView.js`：区分未声明（`null`）与显式声明的 `configFields`（含空数组或省略 `debugger` 字段），支持 `hideDebuggerRow`、通过 `BackendRouter.handleConfigCommand` 派发的自定义配置按钮，以及结构化阻塞提示按钮（`action: { labelKey?, label?, command }`）；后端选择器通过 `BackendRouter.detectConnectedPickerBackends` 汇总声明 `showInBackendPicker: true` 的硬件探测状态，新后端无需修改侧栏表单或 `MainViewProvider` 命令表。
 - `probeCard.js`：原生支持 `usb`/`wireless`/`wifi`/`serial`/`info` 图标与声明式 `cardActions`，动作提交经由宿主 `ConnectedProbes.runCardAction` 校验。
 - `writeList.js` 与 `rtos.js`：依据 `liveStatus.noWriteHaltRisk` / `requiresAlignedWordWrite` 控制写入暂停风险图标与 32 位对齐写入提示，依据 `capabilities.rtos` 控制 RTOS 面板可用性。
 - `bootloaderView.js` 与 `DeploymentController`：多镜像与片外 `.stldr` 能力在 `contract.js` / `router.js` 中分别声明为 `flashDeployment`（需 `facets.flash.download` + `prepareDeploymentIdentity`，通过 `hasFlashDeploymentFacet` 门禁）与 `externalFlash`（额外需 `supportsExternalDeployment: true` + `checkExternalLoader`，通过 `hasExternalFlashFacet` 门禁）。`openocd` 同时支持两项，`probe-rs` 仅支持片内 `flashDeployment`、`externalFlash` 返回 `unsupported`（原因 `deployment.externalBackend`，恢复动作 `switchToOpenOcd`），`near-dap`、`xrdap`、`external-gdb` 两项均返回 `unsupported`。侧栏 `bootloaderView.js` 仅消费 `backendStatus.capabilities`，不按后端名分支。
@@ -175,6 +181,6 @@ Webview 不再按后端名称做 `if/else` 分支，而是消费宿主推送的�
 
 ## 验证边界
 
-- **静态架构边界门禁（`scripts/backend-boundaries.js`）**：接入 `eslint.config.js`，禁止核心服务、控制器、`router.js`、`composition.js`、`extension.js`、`mainViewProvider.js`、`modernView.js` 与通用 Webview 出现后端 ID 分支（含未知后端名）、私有适配器模块导入或具体会话类直接构造；所有非兼容层遗留例外已清零（仅保留 `scripts/compat-layers.js` 登记的 4 处升级兼容层），任何过期例外直接导致 lint 失败。
+- **静态架构边界门禁（`scripts/backend-boundaries.js`）**：接入 `eslint.config.js`，禁止核心服务、控制器、`router.js`、`composition.js`、`extension.js`、`mainViewProvider.js`、`modernView.js` 与通用 Webview 出现后端 ID 分支（含未知后端名）、私有适配器模块导入或具体会话类直接构造；`LEGACY_EXCEPTIONS` 当前仅保留 4 处显式例外（3 处对应 `scripts/compat-layers.js` 中登记的 2 项升级兼容层，另 1 处为 `configurationStore.js` 的测试隔离回退），任何过期例外直接导致 lint 失败。
 - **软件测试（CI 必跑，不依赖硬件）**：覆盖契约归一化、路由仲裁、主后端忙时挂起、配置代次清空授权、叠加层作用域与回退、真实 `worker_threads` 工厂分发与 `drainOnStop`、RTT 传输与 OpenOCD 12 组 USB 基线（`test/openocd-entrypoints.test.js`）、全套契约一致性与被动发现零 I/O 守卫（`test/hardware-backends.test.js`、`test/helpers/backend-contract-suite.js`），以及真实组合根 + 模拟无线后端全链路零干扰与反向生命周期验收（`test/backend-isolation-guard.test.js`）。
 - **真机验证（HIL / 手工验证，不由软件测试替代）**：具体 USB / Wi-Fi / SLE 物理探针吞吐、无线丢包恢复、特定芯片 Flash 算法、J-Link 驱动切换、非 Windows 平台与最低支持版 VS Code 必须在真实硬件/平台环境单独验证并记录。

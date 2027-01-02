@@ -67,7 +67,7 @@ Windows 上的 J-Link 需要 WinUSB。
 | 波形窗口中的变量，包括隐藏的曲线 | OpenOCD、XR-DAP、Near-DAP 为 0.1 Hz–100 kHz，probe-rs 为 0.1–200 Hz，默认 30 Hz。独立采样可选不限速 | 是 |
 | 只在侧栏查看或写入的变量 | 目标 20 Hz | 否，只显示当前值 |
 
-在波形窗口工具栏输入频率，或使用输入框内的下拉滑条。使用 OpenOCD、XR-DAP 或 Near-DAP 时，滑条提供 20、50、100、500、1000 Hz 和不限速。要指定更高的频率，可直接在输入框中输入数值，例如 `2000`。Agent 可通过 `sampling_configure` 设置同一频率。
+在波形窗口工具栏输入频率，或使用输入框内的下拉滑条。使用 OpenOCD、XR-DAP 或 Near-DAP 时，滑条提供 20、50、100、500、1000 Hz 和不限速。要指定更高的频率，可直接在输入框中输入数值，例如 `2000`。Agent 可通过 `sampling_control`（`action: "configure"`）设置同一频率。
 
 超过 200 Hz 的设置保存在当前工作区，适用于 OpenOCD、XR-DAP 和 Near-DAP（`emberprobe.sampleFrequencyHz` 配置项与 probe-rs 上限仍为 200 Hz）。XR-DAP 需要通过 SWD 连接，目标配置须指定 CPU 的内存访问端口。需要自动探测端口或使用 HID 探针时，通过 OpenOCD 采样。
 
@@ -94,7 +94,7 @@ XR-DAP 可连续采样固定地址的结构体、数组和类。波形窗口与�
 - 只在独立采样时生效。调试会话中按最近一次设置的有限频率采样，输入框提示会说明原因。
 - 侧栏变量的目标为 20 Hz。
 - 高频采样会更快消耗内存和磁盘归档。
-- MCP 的 `sampling_configure` 可以修改限速频率 `frequencyHz`、不限速开关 `unlimited`、采样时钟 `clock` 和「仅采样已展开的指针成员」`pointerExpandedOnly`。切换时钟前先停止采样。`sampling_status` 会同时返回设置和实际采样状态。
+- MCP 的 `sampling_control`（`action: "configure"`）可以修改限速频率 `frequencyHz`、不限速开关 `unlimited`、采样时钟 `clock` 和「仅采样已展开的指针成员」`pointerExpandedOnly`。切换时钟前先停止采样。`workspace_status`（`sections: ["sampling"]`）会同时返回设置和实际采样状态。
 
 在波形窗口中，将鼠标悬停在实际采样率上，可查看最近约一秒的变量消息接收次数、当前值刷新次数、定时器最大延迟和时域数据更新次数。标量与结构体可能分两条消息到达，当前值会合并刷新。时域更新次数统计收到的新数据，不代表屏幕帧率。
 
@@ -124,7 +124,7 @@ XR-DAP 可连续采样固定地址的结构体、数组和类。波形窗口与�
 - **清空历史**：清空当前窗口当前会话的历史，并立即删除其占用的磁盘归档。若没有其他窗口或冻结快照需要保留，直接删除归档文件释放空间；若仍有其他窗口的历史或冻结快照，会先保留它们的数据再删除旧归档文件（保留期间需要相应磁盘空间）。若之前因归档已满暂停了采样，释放空间后即可重新开始采样。
 - 修改变量的观察类型后，该曲线的实时历史会重新开始。
 
-MCP 可用 `chart_panels_list` 查找已打开的波形窗口，包括隐藏标签页。把返回的 `panelId` 传给 `watch_list`、`watch_add`、`watch_remove` 或 `variables_export_csv`，即可指定窗口。添加或移除时把 `destination` 设为 `chart` 或 `both`。`chart_history_status` 返回已记录的变量、行数和时间范围。`chart_history_clear` 需要明确指定 `panelId`，仅清空该窗口在当前会话中的历史，采样继续。
+MCP 可用 `workspace_status`（`sections: ["charts"]`）查找已打开的波形窗口（包括隐藏标签页）及已记录的变量、行数和时间范围，用 `sections: ["watch"]` 查看观察列表。把返回的 `panelId` 传给 `watch_update`（`action: "add" | "remove"`、`destination: "chart" | "both"`）、`chart_history_query` 或 `chart_export_csv`，即可指定窗口。`chart_history_clear` 在已打开波形面板时需明确指定 `panelId`（无打开面板时省略则清空后台历史），仅清空当前会话的历史，采样继续。
 
 ### 导出 CSV
 
@@ -317,5 +317,5 @@ ELF 里的变量很多来自 HAL、RTOS 和库。侧栏“ELF 全部变量”右
 
 - [采样链路设计](../design/sampling-pipeline.md)
 - [波形历史与归档设计](../design/chart-history.md)
-- [变量显示设计（英文）](../design/variable-display.md)
+- [变量显示设计](../design/variable-display.md)
 - [变量身份与来源分类设计](../design/variable-identity.md)

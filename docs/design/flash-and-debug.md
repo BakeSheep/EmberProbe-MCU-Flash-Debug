@@ -47,7 +47,7 @@ target 脚本的速度偏保守（例如 STM32F1 为 1 MHz，STM32H7 在 reset-i
 
 ## 调试启动下载
 
-Agent Bridge 的 `debug.start` 由 MCP 和命令行技能共用。默认请求时限为 795 s，包含 360 s 驱动准备、默认镜像在 TCP 上提速下载时最长 420 s 的启动窗口，以及 15 s 的调试状态确认。调用方可以显式指定请求时限。
+Agent Bridge 的 `debug.start`（MCP 入口 `debug_control`）默认请求时限为 795 s，包含 360 s 驱动准备、默认镜像在 TCP 上提速下载时最长 420 s 的启动窗口，以及 15 s 的调试状态确认。调用方可以显式指定请求时限。
 
 托管 `launch` 经 GDB 下载。第一次 `monitor reset halt` 后，默认可执行文件总是通过 `-target-download` 下载，随后再次复位再启动；固件相同也会重新下载。当 ELF 的 `PT_LOAD` 加载段内存在未被 `SHF_ALLOC` 非 `SHT_NOBITS` 节覆盖的非零数据（例如 Keil / Arm Compiler 6 scatter-loading 放在 `ER_IROM1` 尾部的压缩初始化数据）时，`DebugImages` 会按原 ELF 的全部 `PT_LOAD` 段（含单段与多段）生成临时加载用 ELF，在保持原 ELF 符号表不变的前提下通过 `-file-exec-file` 切换执行文件完成 `-target-download` 与 `compare-sections` 校验，随后切回原 ELF 并清理临时目录；`loadFiles` 中的此类 ELF 同样走段完整加载，Flash 边界检查同步覆盖完整 `PT_LOAD` 范围。满足上文的提速条件（Cortex-M 且使用 SWD、CPUID 读回一致）时，通过 OpenOCD（`monitor`）提高 SWD 时钟，输出 `EP_FLASH_STAGE=program_boost` 并在 `compare-sections` 校验后或回退时输出 `EP_FLASH_STAGE=program` 恢复脚本时钟。在 `program_boost` 试探提速阶段，调试托管会话对 `CMSIS-DAP command/transfer count mismatch` 与 `target communication error` 暂不立即中止 OpenOCD，以便 `DebugImages` 降速重试；而硬 USB/HID 传输失败（如 `hid_write`、`ReadFile`、`LIBUSB_ERROR_*`）仍立即判定探针通信失败。若 `-target-download`、`compare-sections` 或 `restoreDownloadClock` 遇到远端断开（如 `Remote connection closed`、`target disconnected`、`"monitor" command not supported by this target.` 等），`DebugImages` 立即中止下载流程并上抛错误，不再尝试执行 `restoreDownloadClock` 或回退 `monitor reset halt`。尝试提速后，只有 OpenOCD 明确确认维持或恢复了基线时钟，GDB 才按基线时钟继续下载。提速后的时钟恢复也须等待 OpenOCD 确认，收到确认后才能降速重试或完成启动。显式 `loadFiles` 按顺序下载；`loadFiles: []` 仍按明确配置跳过下载，attach 从不写入。
 
@@ -60,6 +60,15 @@ GDB 也会加载位于所有 `PT_LOAD` 之外的独立节，例如存放校准�
 烧录和 GDB 下载通过 OpenOCD `capture` 收集切频命令的驱动日志。若驱动报告 `Unable to set adapter speed`，即使命令返回成功也视为切频失败。校验恢复时钟时同时检查命令结果、频率读回与基线 CPUID。
 
 调试启动收敛前（`DebugLaunch.lifecycle.pending`）若托管 OpenOCD 断开，启动失败通知保留完整结构化诊断 `error`（同时剥离仅用于采样的 `live.probeDisconnected`）；`NoticeService` 生成弹窗摘要时优先展示 `diagnostic.likelyCause`。
+
+## 烧录前 CMake 构建
+
+启用 `emberprobe.flash.buildBeforeFlash` 后，侧栏下载命令（`src/services/flashCommand.js`）在静态预检通过后调用 `src/services/preFlashBuild.js`（`runPreFlashBuild`）自动编译目标：
+
+- **工作区脏文档保存**：`saveWorkspaceDocuments` 仅保存属于受信任工作区的已修改编辑器缓冲，拒绝未命名脏文档（`workspace_sync` 通过 `skipUntitled: true` 复用同一保存函数，而 `runPreFlashBuild` 本身仅限 UI 烧录按钮触发，不暴露给 MCP）。
+- **构建入口与回退**：优先调用 CMake Tools 或 CLion 宿主的 `workspace.buildBeforeFlash` 桥接（CLion 侧见 [CLion 移植设计](../development/clion.md)）；启用 `fallbackToCli` 时，通过多根工作区 `findCmakeBuildDir`（向上最多 5 层并匹配 `CANDIDATE_BUILD_DIRS`）定位构建目录并直接执行 `cmake --build`。
+- **取消与脱敏诊断**：支持 `AbortSignal` 与 `context.onAbort` 取消构建；采集最多 8 KiB 输出尾部（`TAIL_MAX_BYTES = 8192`），经 `sanitizeBuildTail` 剥离 ANSI 控制序列、脱敏凭据（token/password）并遮蔽工作区/用户主目录路径，随结构化错误字段 `stage`、`buildDir`、`exitCode` 与 `diagnosticTail` 反馈。
+- **构建后一致性复核**：构建结束后若用户期间修改了配置或选中镜像，通过 `flash.selectionChanged` 终止本次下载，避免烧录与构建不一致的产物。
 
 ## GDB 预热
 
@@ -79,15 +88,15 @@ Windows 上 GDB 冷启动可能需要数秒。隔离的 VS Code 扩展宿主连�
 
 Windows x64、Linux x64 与 macOS ARM64 上默认 `openocdPath` 使用内置运行时，只解压一次到扩展全局存储中以压缩包 SHA-256 命名的目录，因此扩展更新后只有内置压缩包变化时才会重新解压。其 `openocd --version` 校验在每个扩展宿主中只执行一次，可执行文件大小与修改时间不变时直接复用，之后的烧录、调试与实时查看不再额外启动 OpenOCD 进程。
 
-Agent 烧录与校验和侧栏共用扩展宿主的运行时选择。Skill 与 MCP 的烧录预检通过 `config.get` 请求解析后的路径；授权计划和实际执行绑定该路径。显式配置的外部版本仍优先。内置版本从随包 scripts 目录加载配置，并在 OpenOCD 子进程中清除继承的 `OPENOCD_SCRIPTS`。
+Agent 烧录与校验和侧栏共用扩展宿主的运行时选择。MCP 烧录预检通过 `config.get` 请求解析后的路径；授权计划和实际执行绑定该路径。显式配置的外部版本仍优先。内置版本从随包 scripts 目录加载配置，并在 OpenOCD 子进程中清除继承的 `OPENOCD_SCRIPTS`。
 
 ## Bootloader 与多镜像部署架构
 
-多镜像部署模块位于 `src/deployment/`，由 `src/composition.js` 组合 `DeploymentController`（`src/services/deploymentController.js`），前端视图位于 `src/webview/sidebar/bootloaderView.js`（挂在烧录卡片下方的「其他」区 `#memoryAnalysisSection` 内，外加烧录主按钮下方的激活状态条 `#deploymentBar`）。
+多镜像部署模块位于 `src/deployment/`，由 `src/composition.js` 组合 `DeploymentController`（`src/services/deploymentController.js`），前端视图位于 `src/webview/sidebar/bootloaderView.js`（挂在烧录卡片下方的「其他」区 `#memoryAnalysisSection` 内，外加烧录主按钮下方的激活状态条 `#deploymentBar`）。`DeploymentController.offlineProfiles()` 同时支撑只读 Bridge 路由 `deployment.list`（供 MCP `flash_plan` 发现可用部署方案）。
 
 ### 模块职责与通用化设计
 
-- **`src/deployment/schema.js`**：解析 `.vscode/emberprobe.json` 或 `emberprobe.json`（`schemaVersion: 1`），统一校验工作区内相对路径、文件大小上限（配置 128 KiB，镜像累计 64 MiB）、32 位地址/偏移、大小写不敏感 SHA-256 及容错 UID 格式（兼容带 `0x`、空格或连字符的芯片信息复制文本）。
+- **`src/deployment/schema.js`**：解析 `.vscode/emberprobe.json` 或 `emberprobe.json`（`schemaVersion: 1`），统一校验工作区内相对路径、文件大小上限（配置 128 KiB，镜像累计 64 MiB）、32 位地址/偏移、大小写不敏感 SHA-256 及容错 UID 格式（兼容带 `0x`、空格或连字符的芯片信息复制文本）；`deploymentError` 统一将 `i18nKey` 写入 `error.code` 供结构化诊断使用。
 - **`src/deployment/stldr.js`**：按 OpenOCD `stldr.c` ABI 通用解析任意 ARM `.stldr` ELF 加载器（验证 `Init`/`SectorErase`/`Write` 导出符号、可选 `Read`/`MassErase`/`Verify`/`CheckSum`、`StorageInfo` 最多 10 组非等长扇区表、重定位与固定地址模式），并按非等长扇区表精确计算外设擦除范围（`sectorSpanForRange`）。
 - **`src/deployment/imageStaging.js`**：统一支持 ELF、Intel HEX 与 BIN，在物理地址空间校验重叠、分区边界和受保护 Bootloader 区间；为片内合并生成临时 ELF，为片外输出合并连续切片与去重擦除扇区组；检测应用镜像与符号 ELF 的修改时间漂移（`buildDrift`）；在 `stage()` 落盘时按 SHA-256 复核无 TOCTOU 篡改。
 - **`src/deployment/openocdScript.js`**：

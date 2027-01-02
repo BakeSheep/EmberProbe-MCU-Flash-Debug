@@ -4,16 +4,17 @@
 
 EmberProbe is an ES2022 CommonJS extension for VS Code 1.85+. Use Node.js 24 LTS for local development, CI, and packaging. The shipped bundles target the Node.js 18 runtime included in VS Code 1.85.
 
-- `src/` contains extension entry points, the composition root (`composition.js`), shared validation, ELF/DWARF parsing, and Workers for sampling, ELF, SVD, and chart history.
+- `src/` contains extension entry points, the composition root (`composition.js`), shared validation, ELF/DWARF parsing, and Workers for sampling, ELF, SVD, chart history, and FFT compute (`fftComputeWorker.js`).
+- `src/backends/`: hardware backend SPI (`contract.js`, `registry.js`, `router.js`, `workerRegistry.js`) and built-in adapters (`openocd`, `probeRs`, `nearDap`, `xrdap`, `externalGdb`).
 - `src/services/`: orchestration, feature controllers, hardware operations, session routing, and runtime object reads.
 - `src/controllers/`: webview message routes keyed by message type.
 - `src/debug/`: built-in DAP adapter, GDB/MI sessions, scopes, and STL display.
 - `src/mcp/` contains the MCP stdio server, tool schemas, prompts, confirmation handling, and result formatting.
 - `src/webview/` contains the sidebar, live-watch, and RTT terminal browser assets. The extension ships and serves these files directly.
 - `src/agent/` contains the Bridge client and instance discovery. `src/hardware/` contains shared hardware discovery, OpenOCD policy, and flash preflight.
-- `clion/` contains the CLion 2026.3+ (Build 263+) migration: `clion/host/` (Node.js Sidecar with `vscode-shim.js`, atomic `state-store.js`, `theme-defaults.js`, local HTTP/WebSocket bridge in `http-bridge.js` with binary frames and disconnect buffering, `debug-bridge.js` DAP/CMake proxy, and `entry.js`) and `clion/plugin/` (Kotlin plugin using JCEF, XDebugger/DAP, theme sync, IDE UI bridge, and CMake build bridge). See `clion/README.md`.
-- `test/`: normal tests; `test/gdb/`: external-toolchain tests; `test/e2e/`: Extension Host tests; `test/hil/`: opt-in hardware tests.
-- `scripts/` contains build, test, and release utilities. `native/` contains the Windows driver helper and vendored libwdi. `native/openocd/` holds the build lock, patches, and corresponding source archive for bundled OpenOCD. `media/` and `resources/` contain icons and bundled tools.
+- `clion/` contains the CLion 2026.1+ (Build 261+) migration: `clion/host/` (Node.js Sidecar with `prelude.js`, `rpc.js`, `vscode-shim.js`, atomic `state-store.js`, `registry-dirs.js`, `theme-defaults.js`, local HTTP/WebSocket bridge in `http-bridge.js` with binary frames and disconnect buffering, `debug-bridge.js` DAP router, `cmake-build.js` pre-flash Ninja helper, and `entry.js`) and `clion/plugin/` (Kotlin plugin using JCEF, XDebugger/DAP, theme sync, IDE UI bridge, and CMake build bridge). See `clion/README.md` and `docs/development/clion.md`.
+- `test/`: normal tests; `test/gdb/`: external-toolchain tests; `test/e2e/`: Extension Host tests; `test/hil/`: opt-in hardware tests; `test/perf/`: software benchmarks (including `mcp-bench.js` and `fft-bench.js`).
+- `scripts/` contains build, test, boundary-lint (`backend-boundaries.js`), and release utilities. `native/` contains the Windows driver helper + vendored libwdi, `native/openocd/` (build lock, patches, and corresponding source archive), `native/probe-rs/` (native sampling/flash/debug helper), and `native/elf-core/` + `native/elf-wasm/` (shared Rust ELF/DWARF/HEX parser). `media/` and `resources/` contain icons and bundled tools.
 - `website/` contains the public product site and install pages. See [website development](docs/development/website.md).
 
 Generated outputs such as `dist/`, `coverage/`, `test-results/`, `.vscode-test/`, `clion/plugin/.gradle/`, `clion/plugin/build/`, `clion/plugin/.idea/`, and `clion/plugin/.intellijPlatform/` must not be manually edited or committed.
@@ -24,9 +25,9 @@ Generated outputs such as `dist/`, `coverage/`, `test-results/`, `.vscode-test/`
 
 Add each Webview message to its route table in `src/controllers/`. Use `sidebarRoutes.js` for the sidebar, `livePanelRoutes.js` for Live Watch, `rttPanelRoutes.js` for the RTT terminal, and `webviewRoutes.js` for messages shared by the sidebar and Live Watch. Keep shared value formatting, pointer state, and value trees in `src/webview/valueTree.js`, with page-specific behavior supplied through its adapter. Each page keeps its mutable data in one `state` object.
 
-The OpenOCD session in `src/liveWatch.js` composes `tclTransport` (Tcl connection), `openocdProcess` (server process), `liveWatchReadPlan` (pure read planning) and `memoryWrite` (write transactions); extend the module that owns the concern. Code that measures or waits on time takes it from an injected clock (`SYSTEM_CLOCK` in `src/samplingClock.js` by default) so tests can drive it.
+Hardware backends live behind `src/backends/` (`BackendRegistry` / `BackendRouter` / `workerRegistry`); `scripts/backend-boundaries.js` (loaded by `eslint.config.js`) enforces AST isolation so core orchestration and shared Webviews never branch on backend IDs or import private adapter internals. The OpenOCD session in `src/liveWatch.js` composes `tclTransport` (Tcl connection), `openocdProcess` (server process), `liveWatchReadPlan` (pure read planning) and `memoryWrite` (write transactions); extend the module that owns the concern. Code that measures or waits on time takes it from an injected clock (`SYSTEM_CLOCK` in `src/samplingClock.js` by default) so tests can drive it.
 
-Keep CLion host/plugin integration code inside `clion/`; do not leak CLion-specific branches into `src/`. Only make small, general-purpose changes in `src/` when needed for both hosts (for example progress throttling or optional MCP parameters). When changing Webview messaging (including `TypedArray`/binary payloads), `ExtensionContext` APIs (`asAbsolutePath`, `globalStorageUri`/`globalStoragePath`), `package.json` `contributes.debuggers`, or MCP workspace routing, update the corresponding `clion/host/` shims (`vscode-shim.js`, `http-bridge.js`, `prelude.js`, `debug-bridge.js`) in the same change.
+Keep CLion host/plugin integration code inside `clion/`; do not leak CLion-specific branches into `src/`. Only make small, general-purpose changes in `src/` when needed for both hosts (for example progress throttling or optional MCP parameters). When changing Webview messaging (including `TypedArray`/binary payloads), `ExtensionContext` APIs (`asAbsolutePath`, `globalStorageUri`/`globalStoragePath`), `package.json` `contributes.debuggers`, or MCP workspace routing, update the corresponding `clion/host/` shims (`vscode-shim.js`, `http-bridge.js`, `prelude.js`, `debug-bridge.js`, `cmake-build.js`) in the same change.
 
 ## Build, Test, and Development Commands
 
@@ -34,20 +35,20 @@ Keep CLion host/plugin integration code inside `clion/`; do not leak CLion-speci
 - `npm run check` syntax-checks JavaScript under `src/` and `scripts/`, plus top-level JavaScript in `website/`. It then runs all normal tests.
 - `npm run check:syntax` / `npm run test:unit`: run syntax checks or all normal tests separately.
 - `npm run test:fast` / `npm run test:integration`: run the groups defined in `scripts/test-groups.js`.
-- `npm run quality`: run ESLint, Prettier checks, JavaScript type-checking, and coverage gates.
-- `npm run bundle` builds the extension, debug adapter, MCP server, and the sampling, ELF, SVD, and chart-history Workers. It also stages the sampling timer dependency.
+- `npm run quality`: run ESLint (including `scripts/backend-boundaries.js`), Prettier checks, JavaScript type-checking, and coverage gates.
+- `npm run bundle` builds the extension, debug adapter, MCP server, the sampling, ELF, SVD, chart-history, and FFT compute Workers, and the RTT xterm bundle (`rttPanelXterm.js`/`.css`). It also stages the sampling timer dependency.
 - `npm run test:e2e`: bundle and run the VS Code Extension Host smoke test.
 - `node clion/host/test/run.js`: run the CLion Node.js Sidecar host tests (no VS Code or CLion required).
-- `.\clion\plugin\gradlew.bat -p clion/plugin test buildPlugin -PlocalIdePath=<CLion> --no-daemon` (or `./clion/plugin/gradlew` on POSIX; requires JDK 25 and a prior `npm run bundle`): test and package the CLion 2026.3+ plugin ZIP with staged `emberprobe-runtime/`.
+- `.\clion\plugin\gradlew.bat -p clion/plugin test buildPlugin --no-daemon` (or `./clion/plugin/gradlew` on POSIX; requires JDK 25 and a prior `npm run bundle`, optionally pass `-PlocalIdePath=<CLion>`): test and package the CLion 2026.1+ plugin ZIP with staged `emberprobe-runtime/`.
 - `npm run check:release`: run release consistency tests separately from normal tests.
 - `npm run package`: create a local validation VSIX in `dist/`; release artifacts are built by CI.
-- `npm run test:hil`: run destructive real-board tests; follow `test/hil/README.md` and use dedicated hardware.
+- `npm run test:hil` / `npm run test:hil:mcp`: run destructive real-board tests or MCP HIL baseline; follow `test/hil/README.md` and use dedicated hardware.
 
 ## Coding Style & Naming Conventions
 
 Use `require`/`module.exports`, four-space indentation, double quotes, semicolons, LF endings, and a 120-character print width. Prettier and ESLint are authoritative. Use `camelCase` for functions and variables, `PascalCase` for classes, and descriptive kebab-case skill directories.
 
-`eslint.config.js` caps files at 1500 lines and non-webview functions at 300 lines (blank lines and comments excluded); the few larger files and functions carry their current size as a ceiling. Ceilings only go down: lower the entry in the change that shrinks the code and delete it once the code is under the default. Split code instead of raising a ceiling.
+`eslint.config.js` caps files at 1500 lines and non-webview functions at 300 lines (blank lines and comments excluded); any legacy file/function ceiling in `FILE_LINE_CEILINGS` / `FUNCTION_LINE_CEILINGS` only goes down: lower the entry in the change that shrinks the code and delete it once the code is under the default. Split code instead of raising a ceiling.
 
 Follow the [EmberProbe UI copy guidelines](docs/development/ui-copy.md) when writing or revising user-facing extension text.
 
@@ -55,7 +56,7 @@ Follow the [EmberProbe UI copy guidelines](docs/development/ui-copy.md) when wri
 
 Keep hardware operations behind services and preserve Bridge authentication, input validation, and flash/write/CubeMX authorization. Respect `probeCoordinator` ownership and shared-group leases; preserve cleanup on failures. Bind debug handles and writes to the selected session and stop generation, invalidating stale results after execution or session changes. Preserve byte, traversal, paging, and time budgets for ELF/DWARF, SVD, and runtime objects, including read-only restrictions where type or address identity is uncertain.
 
-Read supporting documents when relevant: `docs/design/debug-sessions.md` for session changes, `docs/design/cubemx-pipeline.md` for generation, and `docs/design/probe-selection.md` for probe/driver work. Use `docs/design/agent-trust-boundaries.md` when changing Agent access, authorization, or discovery.
+Read supporting documents when relevant: `docs/design/debug-sessions.md` for session changes, `docs/design/cubemx-pipeline.md` for generation, `docs/design/probe-selection.md` for probe/driver work, `docs/design/hardware-backends.md` for backend SPI work, and `docs/design/agent-trust-boundaries.md` / `docs/design/mcp-server.md` when changing Agent access, authorization, or discovery. See `docs/development/README.md` for the full documentation map.
 
 ## Testing Guidelines
 

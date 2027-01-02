@@ -35,7 +35,11 @@ Windows 设备实例尾串只是系统选择线索，不证明 USB 描述符原�
 
 当请求未指定序列号、工作区也未固定探针时，按目标芯片识别连接。侧栏的「自动」按钮当前隐藏，自动解析仍适用于未固定探针的工作区。
 
-读取芯片、故障读取、烧录、校验、调试和采样在各自的 OpenOCD 进程中，于 `init` 后、操作第一条命令前读取 CPUID、DBGMCU IDCODE 和 96 位 UID。校验本身不暂停、复位或写入目标。比较内核型号、DEV_ID 和 UID，跳过未读到的字段及修订版本。没有已知 DBGMCU 或 UID 地址的目标只比较 CPUID。任一已读字段与工作区记录不匹配时，通过 `shutdown error` 停止操作并返回 `PROBE_TARGET_MISMATCH`。侧栏显示记录芯片与当前芯片，用户可用「改用当前芯片」更新记录。
+读取芯片、故障读取、烧录、校验、调试和采样在各自的 OpenOCD 进程中，于 `init` 后、操作第一条命令前读取 CPUID、DBGMCU IDCODE 和 96 位 UID。校验本身不暂停、复位或写入目标。比较内核型号、DEV_ID 和 UID，跳过未读到的字段及修订版本。没有已知 DBGMCU 或 UID 地址的目标只比较 CPUID。任一已读字段与工作区记录不匹配时，通过 `shutdown error` 停止操作并返回 `PROBE_TARGET_MISMATCH`。`src/chip/targetIdentity.js`（`classifyTargetMismatch`）将不匹配细分为两类：
+- `suspected_sleep_or_bus_fault`（`category: "target_connection"`、`retryable: true`，附 `allZeroFields`）：关键身份字段读出全 0（常见于低功耗休眠、NRST 拉低或总线异常），不记作有效读数；
+- `different_chip`（`category: "user_decision"`、`retryable: false`）：明确换板。
+
+`hasVerifiedTargetIdentity` 拒绝将缺失或全 0 读数写入记录（覆盖 `rememberTargetReading`、`acceptTargetMismatch`、`recordObservedTarget` 与 `rebindTarget`）。侧栏显示记录芯片与当前芯片，用户可用「改用当前芯片」更新记录；MCP 路径可通过 `probe_select({ rebindTarget: true })` 在确认板卡恢复后重新扫描并调用 `rebindTarget` 解除锁定（观测仍为全 0 时拒绝重绑）。
 
 存在多台同类探针时，优先选择连接已记录芯片的设备。没有历史记录时，选择唯一一台连接匹配 STM32 系列的设备。先用已有读数，操作前校验可识别过期读数。缺少读数时并行短时连接各候选以识别芯片。Windows 下使用 SEGGER 驱动的 J-Link 无法读取时，返回 `PROBE_DRIVER_UNSUPPORTED` 并显示驱动提示。其他无法区分的情况返回 `PROBE_SELECTION_REQUIRED`，界面操作会展开设备列表。
 
@@ -43,7 +47,7 @@ Windows 设备实例尾串只是系统选择线索，不证明 USB 描述符原�
 
 ## 工作区探针记录
 
-工作区探针记录按本机保存在工作区内部状态（`mcu.selectedProbe`），不写入设置文件，也不覆盖用户设置。在列表中点选设备时记录接口脚本、序列号、探针类型、USB 设备 ID、来源 `user` 及实际接口配置指纹；在该设备上操作成功后刷新这条记录。独立操作通过显式序列号连接其他设备时，不替换侧栏选择。未点选时为自动模式，不记录探针：经过芯片校验的操作记录目标芯片（`source: "auto"`，见上文），其他成功操作只记录接口脚本（`source: "success"`），每次操作重新确认当前物理设备。旧版本的记录（v1、v2 及带序列号的 `success` 记录）保存的是最近一次连接的探针，读取时忽略其序列号和设备，因此这类工作区从自动模式开始。同时保留旧格式副本（`mcu.successfulProbeConnection`）供旧版本和已安装的 skill 读取；若旧版本之后在其中记录了另一台探针，也按同样方式读取。独立脚本使用相同决策规则，但没有工作区存储时不持久记忆。协议和速度覆盖项在 VS Code 插件设置中配置。写入授权绑定解析后的实际连接及接口配置。
+工作区探针记录按本机保存在工作区内部状态（`mcu.selectedProbe`），不写入设置文件，也不覆盖用户设置。在列表中点选设备时记录接口脚本、序列号、探针类型、USB 设备 ID、来源 `user` 及实际接口配置指纹；在该设备上操作成功后刷新这条记录。独立操作通过显式序列号连接其他设备时，不替换侧栏选择。未点选时为自动模式，不记录探针：经过芯片校验的操作记录目标芯片（`source: "auto"`，见上文），其他成功操作只记录接口脚本（`source: "success"`），每次操作重新确认当前物理设备。旧版本的记录（v1、v2 及带序列号的 `success` 记录）保存的是最近一次连接的探针，读取时忽略其序列号和设备，因此这类工作区从自动模式开始。`ProbeSelectionStore.set()` 仅写入 `mcu.selectedProbe`，不再回写旧键 `mcu.successfulProbeConnection`（仅 `get()` 保留只读升级回退、`clear()` 同步清理旧键）。协议和速度覆盖项在 VS Code 插件设置中配置。写入授权绑定解析后的实际连接及接口配置。
 
 probe-rs 通过 `discovery.probeSelection` 提供设备选择规则。侧栏与 Agent 的选中状态只认可来源为 `user`、接口与当前配置一致且设备 ID、类型和序列号与库存相符的记录。唯一设备、OpenOCD 自动模式的目标芯片和旧版序列号设置都不能代替点选。缺少可验证序列号或身份重复的设备不能点选。其他后端未提供该规则时，沿用默认的 OpenOCD 解析流程。
 
@@ -59,7 +63,7 @@ probe-rs 通过 `discovery.probeSelection` 提供设备选择规则。侧栏与 
 
 侧栏可见时，“选择调试器”下方的“已连接调试器”一行根据只读 USB 元数据列出所有已连接的调试器，与所选接口脚本无关。每次检测结束三秒后再次检测，连续五次无变化后放宽到十秒（macOS 枚举需启动 system_profiler，为十秒和三十秒）；点击刷新按钮或做任何选择都会立即检测。因此先配置再插入探针也会自动出现，无须重新选择调试器；Windows 尚未完成枚举时会在下次检测重试。切回保留的侧栏会立即补查，隐藏或关闭侧栏则停止轮询，过期检测结果不会覆盖新结果。这些检测不连接目标芯片，也不更改 USB 驱动。
 
-主动刷新还会尝试读取各探针连接的芯片。可打开的探针各自使用短时 OpenOCD 会话，采用当前目标配置，不暂停、复位或写入目标。正在被 EmberProbe 或其他程序占用的探针不显示新读数。侧栏在序列号后显示内核型号，悬停提供完整芯片信息。
+主动刷新还会尝试读取各探针连接的芯片。可打开的探针各自使用短时 OpenOCD 会话，采用当前目标配置，不暂停、复位或写入目标。正在被 EmberProbe 或其他程序占用的探针不显示新读数。侧栏在序列号后显示内核型号，悬停提供完整芯片信息。芯片信息解析（`src/chip/parser.js`）同时记录 `flashSizeSource`（`register_family`/`register_target`/`register_scan`/`openocd_log`）、`flashSizeAddress` 与 `flashSizeRawKb`。
 
 列表以对勾标记下次操作将使用的设备，依据包括工作区选择、唯一设备和目标芯片匹配。无法区分的设备仍列出，选择控件禁用并说明原因。自定义接口脚本自行选择设备时，列表只展示结果。所选设备断开后保留记录并显示「未连接」。
 
@@ -77,6 +81,8 @@ Windows 下优先用内置只读 helper 枚举探针，避免每次操作都启�
 
 非零速度设置保留 target 原有复位事件及其时钟、看门狗和 Flash 初始化，只限制其中的 `adapter speed` 提速请求，保留低于上限的速度。除[烧录时钟](flash-and-debug.md#烧录时钟)所述的烧录时钟外，不自动重试或切换协议；在这些事件之外修改速度的自定义脚本仍属于用户信任的代码。
 
+`emberprobe.dapPowerDownOnExit`（默认关闭）开启时，OpenOCD 退出前主动对 CoreSight DAP 发断电命令（`src/hardware/openocdLaunch.js`），避免部分芯片/探针退出后保持调试域上电而影响低功耗测量；该选项同步纳入连接配置指纹（`src/hardware/probeConnection.js`）。
+
 独立采样写入授权绑定配置的链路时钟以及原有探针身份。采样时钟设置变化使旧会话过期并停止，下一次显式启动应用新设置。工作区探针记录只保存探针选择信息，更换设备会清除波形中上次测得的频率。该设置可在 VS Code 中修改，Agent 配置快照只读提供它。
 
 ## Windows J-Link 驱动切换
@@ -93,20 +99,11 @@ helper 固定校验配对 libwdi DLL 的 SHA-256，在加载提权代码前核�
 
 Windows 下因 SEGGER 驱动被阻止的操作还会显示 VS Code 右下角警告，提供“切换到 WinUSB”和“忽略（当前工作区不再提醒）”按钮。切换使用侧栏已有的驱动切换流程，但针对被阻止操作所解析的那台 J-Link，不再按设置重新解析，因此插有多台 J-Link 时同样可用；切换前会重新核对该设备的 USB 接口，设备已断开则不切换。完成后需手动重试原操作。在列表中选择的探针会立即记为当前工作区探针（即使操作随后因驱动失败），侧栏和后续操作使用同一台 J-Link。若 J-Link 被阻止但其接口无法通过切换校验（USB 型号不在已验证列表、调试接口不唯一、驱动提供者或 INF 无法验证），警告不提供切换按钮，而是说明原因，并把各接口的实例 ID、服务、驱动提供者和 INF 写入“EmberProbe 芯片信息”输出面板；此时需用 Zadig 等工具手动更换驱动。“忽略”保存在当前工作区，重新打开后仍有效，不影响其他工作区，也不绕过驱动检查或隐藏插件页面中的操作错误。仅关闭通知而未选择“忽略”时，下次操作仍会提醒；并发操作只显示一条待处理通知。
 
-## 内置 Linux OpenOCD
+## 内置 OpenOCD 运行时
 
-部分系统 OpenOCD 0.12.0 构建在 CMSIS-DAP HID 后端匹配 `adapter serial` 时，会以
-`*** buffer overflow detected ***: terminated` 崩溃。上游修复 e01e180f 纠正了宽字符转换的长度单位。
-J-Link 不走这个后端，因此 J-Link 读取成功与此故障可以同时存在。仅凭版本字符串 `0.12.0`
-不能判断系统发行包是否已回移植修复。
+部分旧版系统 OpenOCD 0.12.0 构建在 CMSIS-DAP HID 后端匹配 `adapter serial` 时，会以 `*** buffer overflow detected ***: terminated` 崩溃（上游修复 `e01e180f` 纠正了宽字符转换长度单位）。J-Link 不走该后端，因此 J-Link 成功与此故障可同时存在，仅凭版本字符串 `0.12.0` 无法判断系统发行包是否已回移植修复。
 
-插件内置 Linux x64 的 xPack OpenOCD 0.12.0-7。路径为默认 `openocd` 或空值时，
-连接硬件前自动离线解压并验证，之后复用扩展全局存储中按预置包 SHA-256 分隔的目录。
-自动准备不改写设置或系统安装；包括 `/usr/bin/openocd` 在内的显式路径继续优先。
-准备失败时停止操作，不回退到有缺陷的系统构建；侧栏提供路径选择和重新检查，内置运行时无需手动安装。
-压缩包保留官方原始文件，并加入 [兼容配置](openocd-build.md)。上游基础包 SHA-256 为
-`94b3790983beaf8ed57e646c0620dd66d705fddae03d290823a6ed3b439468d6`。
-合入后的压缩包哈希及原始可执行文件哈希记录在 `resources/openocd-targets-manifest.json`。
+插件为 Windows x64、Linux x64 与 macOS ARM64 三个平台内置基于上游锁定基线与补丁构建的 OpenOCD 运行时（源码身份、补丁列表与三端归档及可执行文件 SHA-256 记录在 `resources/openocd-targets-manifest.json`，构建与打包流程见 [内置 OpenOCD 构建设计](openocd-build.md)）。路径为默认 `openocd` 或空值时，连接硬件前自动离线解压并校验到扩展全局存储中按预置包 SHA-256 分隔的目录；自动准备不改写用户设置，显式配置的路径（如 `/usr/bin/openocd`）继续优先。准备失败时中止操作，不回退到有缺陷的系统构建。
 
 原生崩溃报告为 `OPENOCD_NATIVE_CRASH`，不自动重试；单次读取诊断保留可执行路径、退出码、退出信号和有界原始日志。
 
@@ -134,17 +131,19 @@ Near-DAP 作为 `workspace-selected` 主后端注册在 `src/backends/nearDap/`�
 
 无序列号探针及自动选择的含 `_` Windows 别名，使用当前系统连接身份绑定待确认操作：Windows 最后接入时间、Linux USB 总线/地址及 sysfs inode/变更时间，或匹配的 macOS IORegistry entry ID。重新插拔后，即使端口或实例路径相同，原确认也会失效。无法读取连接身份（包括系统查询未找到匹配设备）时仍可检查设备，但固件下载、下载固件的调试启动、目标暂停/复位及内存写入返回 `PROBE_IDENTITY_UNVERIFIED`，配置准确 USB 序列号后即可使用；不下载固件的 attach 仍可使用。
 
-这类探针的 Agent 内存写入仅提供 `once`，每次操作都须确认；既有 24 小时许可不能跳过确认。Flash 和外设写入沿用原有逐次确认。界面中的写入、下载、调试启动点击仍各自代表一次显式操作，不新增第二次审批弹窗。
+`src/hardware/probeConnection.js` 将单次核验与持久授权严格分离（由 `AgentAuthorizationPolicy` 与各领域授权服务共用，详见[Agent 信任边界](agent-trust-boundaries.md#工作区信任与访问开关)）：
+- `canExecuteOnVerifiedConnection(connection)`：判断当前连接在 `fullAccess` 下是否满足单次执行条件（具备可靠序列号、完整 USB 清单证明唯一的 `attachmentId` 或已核验非零 `targetIdentity`）；
+- `canRememberWrite(connection)`：无序列号探针及匿名连接始终返回 `false`，24 小时持久授权永不可写入；普通模式下这类探针的 Agent 内存写入仅提供 `once`。Flash 和外设写入沿用原有逐次确认。界面中的写入、下载、调试启动点击仍各自代表一次显式操作，不新增第二次审批弹窗。
 
 写入确认绑定 ELF 与连接身份；工作区持久授权同样绑定连接，旧的仅绑定 ELF 的授权失效。外部 DAP 写入绑定调试会话与工作区。会话运行中更改连接设置（含对 CMSIS-DAP 探针修改 `emberprobe.cmsisDapQuirk`）后，旧会话通过 `ProbeConnectionService.markStale` 写入不可逆的过期标记并在 `BackendRouter.assertSessionCurrent` 中统一拒绝继续写入（即使配置 A → B → A 切回，旧会话仍报 `PROBE_SESSION_STALE`，须停止并重新启动新会话）；读取仍使用原连接。连接成功记录（`recordConnectionSuccess`）在会话策略中默认关闭，仅由显式 opt-in 的内建后端在确认连接后写入工作区记录。
 
 XR-DAP 的独立芯片读取、控制与故障诊断沿用 `chipInfo` 租约。控制前重新核对先前读到的芯片身份和 AP。复位只提交一次，通过 DHCSR 观察复位结果。故障诊断用 DCRSR 和 DCRDR 获取停核寄存器，若该次检查暂停了原本在运行的核，退出前会尝试恢复运行。
 
-## Agent 与命令行
+## Agent 与配置接口
 
-- `config.get` 返回 `selectedProbe`。`probe.list` 只读取系统 USB 元数据，并用 `selected: true` 标记当前所选设备。
-- Agent 按用户指定的设备，通过 MCP 的 `probe_select` 提交 `probe_list` 返回的准确设备 ID。该工具复用侧栏选择服务，重新核对设备是否连接、是否可区分及当前连接是否可编辑，再写入工作区记录。选择异族设备时，沿用侧栏更换默认接口脚本的规则。
-- `config.set` 可更新 `adapterSpeedKhz` 和 `cmsisDapQuirk`，MCP 入口为 `workspace_config`。更改前沿用连接可编辑性检查。`cmsisDapQuirk` 在 `config.get` 快照中可读，支持 `auto`、`enable` 和 `disable`，仅对 `cmsis-dap` 家族在探针与后端参数之后注入 `-c "cmsis-dap quirk enable|disable"`。`auto` 保留脚本默认行为。该设置用于烧录、芯片信息、Fault 与托管或独立会话。烧录、校验脚本的显式序列号、速度和协议参数按单次操作解析。预检记录参数来源与错误，其职责限于检查连接配置。
+- `workspace_status({ sections: ["config"] })`（Bridge `config.get`）返回 `selectedProbe`。`probe_list`（Bridge `probe.list`）只读取系统 USB 元数据，并用 `selected: true` 标记当前所选设备；`scanTargets: true` 额外读取芯片身份。
+- Agent 按用户指定的设备，通过 MCP 的 `probe_select` 提交 `probe_list` 返回的准确 `deviceId`（或传 `rebindTarget: true` 在板卡恢复后重新核验并更新目标记录）。该工具复用侧栏选择服务，重新核对设备是否连接、是否可区分及当前连接是否可编辑，再写入工作区记录。选择异族设备时，沿用侧栏更换默认接口脚本的规则。
+- `workspace_config`（Bridge `config.set`）可更新 `adapterSpeedKhz` 和 `cmsisDapQuirk`。更改前沿用连接可编辑性检查。`cmsisDapQuirk` 在配置快照中可读，支持 `auto`、`enable` 和 `disable`，仅对 `cmsis-dap` 家族在探针与后端参数之后注入 `-c "cmsis-dap quirk enable|disable"`。`auto` 保留脚本默认行为。该设置用于烧录、芯片信息、Fault 与托管或独立会话。`flash_program` / `flash_verify` 的显式 `probeSerial`、速度和协议参数按单次操作解析。预检记录参数来源与错误，其职责限于检查连接配置。
 
 ## 探针通信失败与退出确认
 
@@ -160,7 +159,7 @@ OpenOCD 的 `error writing data`、HID 读写失败、CMSIS-DAP 命令失败和 
 连接诊断详情同时携带实际选择的 `adapterBackend` 与非 `auto` 的 `cmsisDapQuirk`；若日志包含 `CMSIS-DAP command/transfer count mismatch`，建议列表额外提示启用 `emberprobe.cmsisDapQuirk` 与显式设置 `emberprobe.adapterSpeedKhz`（如 `1000` 或 `4000`）。
 恢复需要先清理会话、确认进程退出或重新连接探针，不自动重试，也不自动复位 USB、切换驱动或解除写保护。
 
-同一 provider 的 `ProbeCoordinator` 互斥芯片读取、下载、采样、Agent 临时读取、目标扫描和调试；
+同一 provider 的 `ProbeCoordinator` 互斥芯片读取、下载、采样、Agent 临时读取、目标扫描、后端向导（`backendSetup`）和调试，冲突时在 `PROBE_BUSY` 错误中携带结构化 `details`（当前持有者与操作）；同时支持 `retainIdle` / `waitForIdleRelease` 协调空闲句柄交接（如 Near-DAP 保活句柄在调试启动前优雅释放）。
 共享调试组持有一个租约，组内核复用服务器。临时 OpenOCD 操作在关闭后才释放租约，
 采样、独立 RTT 及调试停止确认进程退出后释放；退出未确认则保留服务器和租约，用户可重试停止。
 这不是跨 VS Code 窗口或跨应用的 USB 锁，进程退出也不能证明探针固件或 USB 端点恢复。

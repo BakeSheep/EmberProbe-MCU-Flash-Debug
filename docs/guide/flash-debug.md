@@ -301,12 +301,7 @@ FreeRTOS 还有任务面板，可以在暂停时查看任务列表。
 
 侧栏变量使用选定的 ELF，必须与当前核的固件一致；不一致时选择对应的 ELF 后重试。
 
-Agent 用 `debug.status` 查看候选会话，用 `debug.select` 选择：
-
-```text
-node <skill-dir>/scripts/debug.js --workspace <workspace> --status
-node <skill-dir>/scripts/debug.js --workspace <workspace> --select --group dual --core 1
-```
+Agent 可用 `workspace_status`（`sections: ["debug"]`）查看候选会话，再用 `workspace_config`（传入 `debugSession`）切换要操作的会话。
 
 ### 结束
 
@@ -410,7 +405,7 @@ RTT 默认手动启动，之后跟随会话变化：调试或采样开始后继�
 
 对象写法还可以设置：
 
-- `format`：`text`（默认，按行处理）、`raw`（解码后原样显示，用于 shell、光标控制等固件自己控制终端的场景）、`hex`（十六进制转储，带流偏移，用于二进制数据）、`defmt`（使用工作区 ELF 的 `.defmt` 表实时解码 Rust `defmt` 日志帧，含日志级别、固件时间戳与源码位置；兼容 OpenOCD、probe-rs 与 XR-DAP，自动忽略 `encoding` 和通道 0 虚拟终端标记，原始字节录制 `rtt.bin` 仍保存未解码字节）。
+- `format`：`text`（默认，按行处理）、`raw`（解码后原样显示，用于 shell、光标控制等固件自己控制终端的场景）、`hex`（十六进制转储，带流偏移，用于二进制数据）、`defmt`（使用工作区 ELF 的 `.defmt` 表实时解码 Rust `defmt` 日志帧，含日志级别、固件时间戳与源码位置；兼容所有硬件后端，自动忽略 `encoding` 和通道 0 虚拟终端标记，原始字节录制 `rtt.bin` 仍保存未解码字节）。
 - `encoding`：`utf-8`、`gbk`、`gb18030`、`big5`、`shift_jis`、`euc-kr`、`latin1`。默认取 `emberprobe.rtt.encoding`。
 - `down`：输入发往的 down 通道，默认与 up 通道同号。
 
@@ -458,9 +453,9 @@ ELF 中有多个 `_SEGGER_RTT` 时报 `RTT_CONTROL_BLOCK_AMBIGUOUS`，这时也�
 
 单个文件默认 8 MiB（`emberprobe.rtt.logFile.maxBytes`），写满后轮转为 `.1`，只保留一个备份。默认去除 ANSI 颜色序列，关闭 `emberprobe.rtt.logFile.stripAnsi` 可以保留。
 
-MCP 的 `rtt_configure` 可设置采集的 `channels` 和主机时间戳 `timestamps`。修改运行中的采集通道会重启 RTT，成功后请用 `rtt_status` 返回的新缓冲区游标。保留的通道会沿用原有设置。如果其中有通道配置了 `mode`，Agent 的变更请求会返回 `RTT_MODE_REQUIRES_UI_START`，当前采集和录制继续。此时请在 VS Code 的 RTT 卡片中点击“通道”完成修改。
+MCP 的 `rtt_control`（`action: "configure"`）可设置采集的 `channels` 和主机时间戳 `timestamps`。修改运行中的采集通道会重启 RTT，成功后请用 `workspace_status`（`sections: ["rtt"]`）返回的新缓冲区游标。保留的通道会沿用原有设置。如果其中有通道配置了 `mode`，Agent 的变更请求会返回 `RTT_MODE_REQUIRES_UI_START`，当前采集和录制继续。此时请在 VS Code 的 RTT 卡片中点击“通道”完成修改。
 
-用 `rtt_record` 的 `start` 操作保存日志，`outputDirectory` 要指定工作区内一个新目录，例如 `logs/run-1`。设置 `raw: true` 保存原始字节，省略时沿用终端设置。录制可先于 RTT 启动，日志文件在收到输出后写入。用 `rtt_status` 查看录制状态和文件。`rtt_record` 的 `stop` 只停止由该工具启动的录制。RTT 连接由 `rtt_control` 单独控制。
+用 `rtt_control` 的 `action: "record_start"` 保存日志，`outputDirectory` 要指定工作区内一个新目录，例如 `logs/run-1`。设置 `raw: true` 保存原始字节，省略时沿用终端设置。录制可先于 RTT 启动，日志文件在收到输出后写入。用 `workspace_status`（`sections: ["rtt"]`）查看录制状态和文件。`rtt_control` 的 `action: "record_stop"` 只停止由该工具启动的录制，RTT 连接启停则使用 `action: "start" | "stop"`。
 
 日志写入失败时会提示并停止该文件的记录，终端继续输出。修改日志设置或重新启动 RTT 后再次尝试。时间戳和日志设置立即生效。
 

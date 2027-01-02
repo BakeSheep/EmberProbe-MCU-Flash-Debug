@@ -38,7 +38,7 @@
 5. **契约与单元测试（`test/<id>-backend.test.js` + `scripts/test-groups.js`）**：
    - 调用 `runBackendContractSuite`（`test/helpers/backend-contract-suite.js`）并覆盖核心逻辑；登记到 `scripts/test-groups.js`。
 6. **原生二进制/打包（仅含原生依赖时需要）**：
-   - 更新 `scripts/esbuild.js`、平台资源清单、`THIRD_PARTY_NOTICES.md`；如引入临时升级兼容层，在 `scripts/compat-layers.js` 登记移除版本。
+   - 更新根目录 `esbuild.js`、平台资源清单、`THIRD_PARTY_NOTICES.md`；如引入临时升级兼容层，在 `scripts/compat-layers.js` 登记移除版本。
 
 ### 不可绕过的宿主约束
 
@@ -205,9 +205,13 @@ function createMyBackend(host, { vscode }) {
 | `BACKEND_UNSUPPORTED` | 当前激活后端不支持所请求的特性、分面或 Worker 方法 |
 | `BACKEND_BLOCKED` | 后端支持该特性，但当前被前置条件阻塞（如缺少工具链、外部调试独占、未完成环境准备） |
 | `BACKEND_NOT_FOUND` | 请求的后端 ID 未在 `BackendRegistry` 注册 |
+| `BACKEND_INVALID` | 后端描述符元数据或契约声明不合法（`validateBackendDescriptor` 校验失败） |
 | `ENDPOINT_INVALID` | TCP / Wi-Fi / 串口端点地址非法或包含控制字符 |
 | `PROBE_CONFIGURATION_BUSY` | 活跃会话未停止时尝试修改连接设置或切换主后端 |
 | `PROBE_CONFIGURATION_CHANGED` | 确认令牌创建后后端配置或 `backendGeneration` 已变化 |
+| `PROBE_SESSION_MISSING` | 写/控制路径需要活跃连接会话但当前无可用会话 |
+| `PROBE_SESSION_STALE` | 会话在运行期被标记为过期（如连接设置已变化），拒绝继续写入 |
+| `PROBE_IDENTITY_UNVERIFIED` | 无法验证探针物理或逻辑连接身份，拒绝敏感操作 |
 | `PROBE_EXIT_UNCONFIRMED` | 底层进程或硬件句柄未能确认释放 |
 
 ## 第四步：无线 / Wi-Fi / TCP / 串口调试器接入专题
@@ -337,5 +341,6 @@ await runBackendContractSuite("my-backend", (host, modules) => createMyBackend(h
 | `openocd`（内置） | `src/backends/openocd/index.js` | `workspace-selected`，全分面支持，`OpenOcdRttTransport` 封装本地 TCP 端口与停滞恢复，支持 USB 与 TCP 远程 OpenOCD |
 | `external-gdb`（内置） | `src/backends/externalGdb/index.js` | `explicit-external`，`exclusivity.persistentHold: true`，`debug.mode: "external-gdb"`，通过 `discovery.discoverEndpoints` 暴露已配置的外部 TCP 端点 |
 | `probe-rs`（内置） | `src/backends/probeRs/index.js` | `workspace-selected`，Rust helper 子进程通过 stdio 二进制/JSON IPC 接入 Worker；`rtt` 使用原生 push-stream `IRttTransport`（`supportsStallWatchdog: false`）；`checkHealth` 校验 helper 清单与 SHA-256 |
+| `near-dap`（内置） | `src/backends/nearDap/index.js` | `workspace-selected`，支持星闪无线（SLE）、USB 有线与局域网 Wi-Fi，通过 `NearDapSamplingSession`（`batchedFrames: true`、`drainOnStop`、`noWriteHaltRisk`）执行板端推流采样与直接 SWD 控制，并通过 `createBridgedOpenOcdFacets` 复用桥接 OpenOCD 烧录、调试与 RTT |
 | `xrdap`（内置） | `src/backends/xrdap/index.js` | `auto-overlay`（`overlayTargets: ["openocd"]`），`priority: 120`，`exclusivity.incompatibleWithActive: ["debug"]`。`sampling.limits` 声明最高 100 kHz / 50 MHz，通过通用 `batchedFrameDelivery` 与 `drainOnStop` 交付数据，支持采样与 RTT 按条件接管和回退主后端。 |
 | 无线 / 串口桥接 DAP（模板） | `src/backends/<id>/index.js` | `workspace-selected`，独立实现 `listPassiveProbes`（只读卡片）与高速采样 Worker（`batchedFrames: true`），并通过 `createBridgedOpenOcdFacets` 复用 OpenOCD-over-Bridge 的烧录、GDB 调试与 RTT，对默认 USB OpenOCD 零干扰。 |
