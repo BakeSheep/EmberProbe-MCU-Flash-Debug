@@ -10,8 +10,9 @@ scenario("Reference real MCP tools and apply the shared confirmation and failure
     for (const prompt of PROMPTS) {
         const text = promptText(prompt, "Work on the selected target");
         assert.ok(text.startsWith("Task: Work on the selected target"));
-        assert.ok(text.includes("wait for the user's approval"));
-        assert.ok(text.includes("Never automatically resend"));
+        assert.ok(text.includes("wait for explicit approval"));
+        assert.ok(text.includes("never auto-retry state-changing calls"));
+        assert.ok(prompt.toolset, `${prompt.name} must declare a toolset`);
         const referenced = [...text.matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)];
         assert.ok(referenced.length >= 2, prompt.name);
         for (const [, name] of referenced) assert.ok(toolNames.has(name), `${prompt.name} references ${name}`);

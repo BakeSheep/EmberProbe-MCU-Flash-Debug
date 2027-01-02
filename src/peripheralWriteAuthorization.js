@@ -2,6 +2,7 @@
 
 const crypto = require("crypto");
 const { ConfirmationStore } = require("./confirmationStore");
+const { attachAuthorizationPolicy } = require("./services/agentAuthorizationPolicy");
 
 const DEFAULT_TTL_MS = 5 * 60 * 1000;
 
@@ -46,7 +47,7 @@ function invalid(message, details) {
 class PeripheralWriteAuthorization {
     constructor(options = {}) {
         this.ttlMs = options.ttlMs || DEFAULT_TTL_MS;
-        this.fullAccess = options.fullAccess || (() => false);
+        this.policy = attachAuthorizationPolicy(this, options);
         this.now = options.now || (() => Date.now());
         this.createId = options.createId || (() => crypto.randomBytes(16).toString("hex"));
         this.confirmations = new ConfirmationStore({ ttlMs: this.ttlMs, now: this.now, createId: this.createId });
@@ -58,7 +59,8 @@ class PeripheralWriteAuthorization {
     }
 
     request(plan) {
-        if (this.fullAccess()) return { confirmationRequired: false, mode: "full" };
+        const verdict = this.policy.evaluate();
+        if (verdict.decision === "allow") return { confirmationRequired: false, mode: verdict.mode };
         this._prune();
         const { confirmationId, expiresAt } = this.confirmations.request(stableIdentity(plan));
         return {
@@ -88,7 +90,10 @@ class PeripheralWriteAuthorization {
     }
 
     authorize(plan, confirmationId) {
-        if (!confirmationId && this.fullAccess()) return { authorized: true, mode: "full" };
+        if (!confirmationId) {
+            const verdict = this.policy.evaluate();
+            if (verdict.decision === "allow") return { authorized: true, mode: verdict.mode };
+        }
         this._prune();
         const id = String(confirmationId || "").trim();
         const pending = this.pending.get(id);

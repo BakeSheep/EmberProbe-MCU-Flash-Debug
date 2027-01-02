@@ -93,8 +93,17 @@ const { buildMemoryElf, snapshot, memoryMap, h750Regions, f407Regions } = requir
     assert.strictEqual(result.regions[2].allocatedBytes, 1568);
     assert.strictEqual(result.regions[2].reservedBytes, 1536);
     assert.strictEqual(result.regions[2].unallocatedGapBytes, 224);
+    assert.strictEqual(result.usageBasis.reservedBasis, "section-name-heuristic");
     assert.ok(result.regions[2].allocatedPercent < result.regions[2].spanPercent);
     assert.strictEqual(result.regions[2].percent, result.regions[2].allocatedPercent);
+    const iarData = snapshot(
+        buildMemoryElf([
+            { name: ".bss", addr: 0x20000000, size: 64, type: 8, flags: 3 },
+            { name: "CSTACK", addr: 0x20000100, size: 512, type: 8, flags: 3 }
+        ])
+    );
+    const iarResult = analyzeMemory(iarData, f407Regions);
+    assert.strictEqual(iarResult.regions[0].reservedBytes, 512);
     const view = require("../src/webview/sidebar/memoryView");
     const html = view.render({ ...result, source: { mapFile: "app.map" }, topSymbols: [] }, (key) => key);
     assert.ok(html.includes(view.bytes(1568) + " / " + view.bytes(result.regions[2].capacity)));

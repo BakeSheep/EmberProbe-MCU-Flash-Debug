@@ -14,13 +14,13 @@ const DEBUG_TOOLS = [
                 enum: ["snapshot", "threads", "stack", "scopes", "variables", "breakpoints"],
                 default: "snapshot"
             }),
-            threadId: int("", 1),
-            frames: int("", 1, 100),
-            frame: str("", { minLength: 1, maxLength: 64 }),
-            reference: str("", { minLength: 1, maxLength: 64 }),
-            start: int("", 0, 100000),
-            count: int("", 1, 100),
-            filter: str("", { enum: ["named", "indexed"] })
+            threadId: int("snapshot|stack", 1),
+            frames: int("snapshot", 1, 100),
+            frame: str("scopes", { minLength: 1, maxLength: 64 }),
+            reference: str("variables", { minLength: 1, maxLength: 64 }),
+            start: int("stack|variables", 0, 100000),
+            count: int("snap|stack|vars", 1, 100),
+            filter: str("variables", { enum: ["named", "indexed"] })
         }),
         resolveMethod: (args) => {
             const action = args?.action || "snapshot";

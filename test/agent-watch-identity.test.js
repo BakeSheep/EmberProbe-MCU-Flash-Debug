@@ -74,8 +74,9 @@ function provider(symbols) {
             [2, hidden]
         ]);
         host._focusedLivePanel = () => focused;
+        host._samplingArchive = { status: () => ({ rows: 0, variables: [] }) };
         const routes = createAgentRoutes(host);
-        assert.deepStrictEqual(routes["chart.panels.list"](), {
+        assert.deepStrictEqual((await routes["workspace.status"]({ sections: ["charts"] })).charts.panels, {
             focusedPanelId: 1,
             panels: [
                 { panelId: 1, title: "Waveform #1", visible: true, ready: true },
@@ -83,8 +84,14 @@ function provider(symbols) {
             ]
         });
         await routes["watch.add"]({ variables: ["plain"], destination: "chart", panelId: 2 });
-        assert.deepStrictEqual(routes["watch.list"]({ panelId: 2 }).chart.variables, [{ name: "plain", type: "u16" }]);
-        assert.deepStrictEqual(routes["watch.list"]({}).chart, { panelId: 1, variables: [] });
+        assert.deepStrictEqual(
+            (await routes["workspace.status"]({ sections: ["watch"], panelId: 2 })).watch.chart.variables,
+            [{ name: "plain", type: "u16" }]
+        );
+        assert.deepStrictEqual((await routes["workspace.status"]({ sections: ["watch"] })).watch.chart, {
+            panelId: 1,
+            variables: []
+        });
         await rejectsCode(
             routes["watch.add"]({ variables: ["plain"], destination: "both", panelId: 3 }),
             "LIVE_PANEL_NOT_OPEN"

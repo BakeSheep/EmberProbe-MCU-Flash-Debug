@@ -3,13 +3,14 @@
 const { randomUUID } = require("node:crypto");
 const { batchFailures } = require("./results");
 
-const PAGE_BYTES = 40000;
-const CACHE_BYTES = 32 * 1024 * 1024;
-const LIFETIME = 600000;
+const PAGE_BYTES = 24000;
+const CACHE_BYTES = 8 * 1024 * 1024;
+const LIFETIME = 300000;
+const MAX_SNAPSHOTS = 8;
 const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
 
-// Split only between complete rows. A single oversized entry, or an
-// oversized envelope, needs lossless JSON fragments instead.
+// Split only between complete structured rows. Single oversized entries signal resultTooLarge
+// instead of asking the model to manually concatenate raw JSON string fragments.
 function rowPages(value, failures) {
     const key = [
         "rows",
@@ -33,6 +34,7 @@ function rowPages(value, failures) {
     const { [key]: items, nextStart, ...header } = value;
     const base = { ...header, ...failures };
     const budget = PAGE_BYTES - bytes(base) - 512;
+    if (budget < 1024) return null;
     const pages = [];
     let offset = 0,
         used = 0;
@@ -85,28 +87,6 @@ function objectPages(value, failures) {
     return pages;
 }
 
-function fragments(value, json, failures) {
-    const base = {
-        status: typeof value.status === "string" ? value.status : undefined,
-        sessionId: value.sessionId,
-        stopEpoch: value.stopEpoch,
-        inspectionEpoch: value.inspectionEpoch,
-        failedIndices: value.failedIndices,
-        ...failures,
-        format: "Concatenate jsonPart strings in order, then parse JSON."
-    };
-    const budget = PAGE_BYTES - bytes(base) - 512;
-    if (budget < 1024) return null;
-    const pages = [];
-    for (let start = 0; start < json.length;) {
-        let end = Math.min(json.length, start + budget);
-        while (bytes(json.slice(start, end)) > budget) end = start + Math.floor((end - start) / 2);
-        pages.push({ ...base, jsonPart: json.slice(start, end), resultOffset: start, resultTotal: json.length });
-        start = end;
-    }
-    return pages;
-}
-
 // Cursors are local to one MCP connection and one resolved tool/window.
 // Immutable serialized pages allow replay without repeating any Bridge action.
 function createResultPages(clock) {
@@ -144,9 +124,14 @@ function createResultPages(clock) {
         const json = JSON.stringify(value);
         if (Buffer.byteLength(json) <= PAGE_BYTES) return value;
         const failures = batchFailures(value);
-        const overflow = () => ({ ...value, ...failures, resultTooLarge: true });
+        const overflow = () => ({
+            ...value,
+            ...failures,
+            resultTooLarge: true,
+            hint: "Single entry exceeds page budget; narrow the request or query specific leaves/fields."
+        });
         if (Buffer.byteLength(json) > CACHE_BYTES) return overflow();
-        const parts = rowPages(value, failures) || objectPages(value, failures) || fragments(value, json, failures);
+        const parts = rowPages(value, failures) || objectPages(value, failures);
         if (!parts) return overflow();
         const id = randomUUID();
         const pages = [];
@@ -162,7 +147,7 @@ function createResultPages(clock) {
             if (size > CACHE_BYTES) return overflow();
             pages.push(encoded);
         }
-        while (used + size > CACHE_BYTES || snapshots.size >= 16) remove(snapshots.keys().next().value);
+        while (used + size > CACHE_BYTES || snapshots.size >= MAX_SNAPSHOTS) remove(snapshots.keys().next().value);
         used += size;
         const timer = clock.schedule(() => remove(id), LIFETIME);
         timer?.unref?.();
@@ -171,4 +156,5 @@ function createResultPages(clock) {
     }
     return { read, first, methodOf };
 }
-module.exports = { createResultPages };
+
+module.exports = { createResultPages, PAGE_BYTES };

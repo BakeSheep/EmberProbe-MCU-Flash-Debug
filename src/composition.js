@@ -362,7 +362,7 @@ function createSamplingServices(host, context, vscode) {
 }
 
 // Workspace configuration, CubeMX, ELF, SVD, and OpenOCD status.
-function createWorkspaceServices(host, context, vscode, fullAccess) {
+function createWorkspaceServices(host, context, vscode, fullAccess, agentAuthorizationPolicy) {
     const configurationStore = new ConfigurationStore({
         vscode,
         context,
@@ -428,6 +428,7 @@ function createWorkspaceServices(host, context, vscode, fullAccess) {
     });
     const cubemxService = new CubeMxService({
         fullAccess,
+        policy: agentAuthorizationPolicy,
         storage: context.workspaceState,
         storageDir: context.globalStorageUri?.fsPath,
         config: () => host._configurationStore.snapshot(),
@@ -535,6 +536,7 @@ function createAgentServices(host, context, vscode, { probeCoordinator, flashAut
         isTrusted: () => vscode.workspace.isTrusted,
         workspaceProvider: () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
         workspaceFoldersProvider: () => (vscode.workspace.workspaceFolders || []).map((folder) => folder.uri.fsPath),
+        hasCubeMxProvider: () => Boolean(host._configurationStore?.snapshot?.()?.iocPath),
         registry: bridgeRegistry,
         onAudit: (entry) => host._auditAgentCall(entry),
         handlers: createAgentRoutes(host)
@@ -582,8 +584,15 @@ function createServices(host, context, { vscode }) {
     const probe = createProbeServices(host, context, vscode);
     const sampling = createSamplingServices(host, context, vscode);
     const { debugBridge } = sampling;
-    const peripheralWriteAuthorization = new PeripheralWriteAuthorization({ fullAccess });
-    const flashAuthorization = new FlashAuthorization({ storage: context.workspaceState, fullAccess });
+    const peripheralWriteAuthorization = new PeripheralWriteAuthorization({
+        fullAccess,
+        policy: agentAuthorizationPolicy
+    });
+    const flashAuthorization = new FlashAuthorization({
+        storage: context.workspaceState,
+        fullAccess,
+        policy: agentAuthorizationPolicy
+    });
     const peripheralAccessService = new PeripheralAccessService({
         debugBridge,
         samplingSession: () =>
@@ -676,8 +685,14 @@ function createServices(host, context, { vscode }) {
         getConfig: () => host._configurationStore.snapshot(),
         forgetFirmware: () => firmwareRecord.forget()
     });
-    const writeAuthorization = new WriteAuthorization(context.workspaceState, { fullAccess });
-    const rttInputAuthorization = new RttInputAuthorization(context.workspaceState, { fullAccess });
+    const writeAuthorization = new WriteAuthorization(context.workspaceState, {
+        fullAccess,
+        policy: agentAuthorizationPolicy
+    });
+    const rttInputAuthorization = new RttInputAuthorization(context.workspaceState, {
+        fullAccess,
+        policy: agentAuthorizationPolicy
+    });
     const backendRegistry = createDefaultBackendRegistry(host, { vscode });
     const backendRouter = new BackendRouter({
         registry: backendRegistry,
@@ -708,7 +723,7 @@ function createServices(host, context, { vscode }) {
             inventory: () => host._connectedProbes.scan(),
             getBackendGeneration: () => host._samplingConfiguration.currentGeneration()
         }),
-        ...createWorkspaceServices(host, context, vscode, fullAccess),
+        ...createWorkspaceServices(host, context, vscode, fullAccess, agentAuthorizationPolicy),
         ...createAgentServices(host, context, vscode, {
             probeCoordinator: probe.probeCoordinator,
             flashAuthorization,

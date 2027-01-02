@@ -88,10 +88,7 @@ function sampleTooLong(count, intervalMs) {
         category: "input",
         retryable: false,
         details: { count, intervalMs, durationMs: count * intervalMs, maxDurationMs: MAX_SAMPLE_MS },
-        suggestedActions: [
-            "Lower count or intervalMs so the capture fits in 25 minutes.",
-            "For a longer capture: watch_update(add, destination='chart'), sampling_control(start), then chart_export_csv with outputPath."
-        ]
+        hint: "Lower count/intervalMs (<=25 min), or use watch_update + sampling_control + chart_export_csv for longer captures."
     });
 }
 

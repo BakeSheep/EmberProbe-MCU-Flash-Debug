@@ -4,37 +4,14 @@ const path = require("node:path");
 const fs = require("node:fs");
 const { scenario } = require("./scenario");
 const { loadModule } = require("./load-module");
-const { CubeMxService } = require("../../src/services/cubemxService");
 
-module.exports = async function projectFlow({ base, connect, startBridge, IOC, elfFile, sha256 }) {
+module.exports = async function projectFlow({ base, connect, startBridge, elfFile, sha256 }) {
     await scenario(
-        "Initialize a CubeMX project inside a bound workspace, then build, configure, flash and attach using one stable workspaceId",
+        "Sync workspace buffers and ELF index after external build, then configure, flash and attach using one stable workspaceId",
         async () => {
             const directory = path.join(base, "new-project");
             fs.mkdirSync(directory, { recursive: true });
             const elf = path.join(directory, "build", "demo.elf");
-            const store = new Map();
-            const initService = new CubeMxService({
-                platform: "linux",
-                storage: {
-                    get: (key, fallback) => (store.has(key) ? store.get(key) : fallback),
-                    update: async (key, value) => (value === undefined ? store.delete(key) : store.set(key, value))
-                },
-                roots: () => [directory],
-                config: () => ({ cubemxPath: process.execPath }),
-                storageDir: path.join(base, "init-storage"),
-                stagingDir: path.join(base, "init-stage"),
-                installation: async () => ({ executable: process.execPath, version: "6.12.0" }),
-                run: async (_tool, stage) => {
-                    fs.mkdirSync(path.join(stage, "Core/Src"), { recursive: true });
-                    fs.writeFileSync(path.join(stage, "Core/Src/main.c"), "int main(void){return 0;}\n");
-                    fs.writeFileSync(
-                        path.join(stage, "CMakeLists.txt"),
-                        "cmake_minimum_required(VERSION 3.16)\nproject(demo C)\nadd_executable(demo.elf Core/Src/main.c)\n"
-                    );
-                    return { log: "generated" };
-                }
-            });
 
             let preflights = 0;
             const { createServer } = loadModule("src/mcp/server.js", {
@@ -72,17 +49,22 @@ module.exports = async function projectFlow({ base, connect, startBridge, IOC, e
                     overview: { workspace: "new-project", mcu: "stm32f4x.cfg", fullAccess: false },
                     stateVersion: stateVersion()
                 }),
-                "cubemx.init": (p) => initService.init(p),
-                "project.build": () => {
-                    fs.mkdirSync(path.dirname(elf), { recursive: true });
-                    fs.copyFileSync(elfFile, elf);
-                    return { exitCode: 0, stage: "build", stateVersion: stateVersion() };
+                "workspace.sync": (p) => {
+                    if (p.refreshElf && !fs.existsSync(elf)) {
+                        fs.mkdirSync(path.dirname(elf), { recursive: true });
+                        fs.copyFileSync(elfFile, elf);
+                    }
+                    return {
+                        saved: !!p.saveDocuments,
+                        refreshed: !!p.refreshElf,
+                        elf: "build/demo.elf",
+                        stateVersion: stateVersion()
+                    };
                 },
                 "workspace.config": (p) => {
-                    assert.equal(p.iocPath, path.join(directory, "demo.ioc"));
                     assert.equal(p.elf, "build/demo.elf");
                     configRev++;
-                    return { updated: ["iocPath", "elf"], stateVersion: stateVersion() };
+                    return { updated: ["elf"], stateVersion: stateVersion() };
                 },
                 "probe.list": () => ({ devices: [{ id: "simulated-device" }] }),
                 "probe.select": (p) => {
@@ -132,23 +114,17 @@ module.exports = async function projectFlow({ base, connect, startBridge, IOC, e
                 const { workspaceId } = target;
 
                 // All steps below reuse the same stable workspaceId without ever re-binding or throwing CONTEXT_STALE.
-                const created = await call("cubemx_init", {
+                const synced = await call("workspace_sync", {
                     workspaceId,
-                    name: "demo",
-                    content: IOC + "#" + "x".repeat(70 * 1024)
+                    saveDocuments: true,
+                    refreshElf: true
                 });
-                assert.equal(created.generated, true);
-                assert.equal(created.iocPath, path.join(directory, "demo.ioc"));
-                assert.equal(elicitations.length, 1);
-                assert.match(elicitations[0].message, /SHA-256: [a-f0-9]{64}/);
-
-                const built = await call("project_build", { workspaceId });
-                assert.equal(built.exitCode, 0);
+                assert.equal(synced.saved, true);
+                assert.equal(synced.refreshed, true);
                 assert.equal(fs.readFileSync(elf).subarray(0, 4).toString("hex"), "7f454c46");
 
                 const configured = await call("workspace_config", {
                     workspaceId,
-                    iocPath: created.iocPath,
                     elf: "build/demo.elf"
                 });
                 assert.equal(configured.stateVersion.configRev, 1);
@@ -157,12 +133,12 @@ module.exports = async function projectFlow({ base, connect, startBridge, IOC, e
                 await call("probe_select", { workspaceId, deviceId: probes.devices[0].id });
 
                 await call("flash_plan", { workspaceId });
-                assert.equal(elicitations.length, 1);
+                assert.equal(elicitations.length, 0);
                 const flashed = await call("flash_program", { workspaceId });
                 assert.equal(flashed.verified, true);
                 assert.equal(flashed.commands, undefined, "flash_program success strips raw OpenOCD commands");
                 assert.equal(flashed.lines, undefined, "flash_program success strips raw OpenOCD lines");
-                assert.equal(elicitations.length, 2);
+                assert.equal(elicitations.length, 1);
 
                 const attached = await call("debug_control", { workspaceId, action: "attach" });
                 assert.equal(attached.attached, true);

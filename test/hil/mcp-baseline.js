@@ -228,9 +228,11 @@ class Baseline {
                 inputSchema,
                 annotations
             });
+            const hasCubeMx = listed.some((tool) => tool.name.startsWith("cubemx_"));
+            const expected = hasCubeMx ? TOOLS : TOOLS.filter((tool) => tool.toolset !== "cubemx");
             assert.deepStrictEqual(
                 listed.map(pick),
-                TOOLS.map((tool) => pick(listing(tool)))
+                expected.map((tool) => pick(listing(tool)))
             );
         });
         await this.step("prompts load", async () => {

@@ -615,7 +615,9 @@ async function panels() {
         p._chartHistory = null;
         const beforeRevision = entry.historyRevision;
         const otherMessageCount = panels[0].messages.length;
-        const panel2Status = routes["chart.history.status"]({ panelId: 2 });
+        const historyStatus = async (args = {}) =>
+            (await routes["workspace.status"]({ sections: ["charts"], ...args })).charts.history;
+        const panel2Status = await historyStatus({ panelId: 2 });
         assert.strictEqual(panel2Status.rows, 2);
         assert.strictEqual(panel2Status.source, "panel");
         assert.strictEqual(panel2Status.panelId, 2);
@@ -629,27 +631,28 @@ async function panels() {
         p._focusedLivePanel = () => null;
         p._sampling.agentChart = { watchKey: "agent.chart", historyRevision: 4 };
         scopes.set(p._debugSamplingScope("agent.chart"), { rows: 5, variables: ["bg"] });
-        const bgStatus = routes["chart.history.status"]({});
+        const bgStatus = await historyStatus({});
         assert.strictEqual(bgStatus.source, "background");
         assert.strictEqual(bgStatus.omitPanelId, true);
         assert.strictEqual(bgStatus.panelId, undefined);
         assert.strictEqual(bgStatus.rows, 5);
         assert.throws(
-            () => routes["chart.history.status"]({ panelId: 3 }),
+            () => p._agentOps.historyStatus({ panelId: 3 }),
             (error) =>
                 error.code === "LIVE_PANEL_NOT_OPEN" &&
                 error.details?.panelId === 3 &&
                 error.details?.backgroundHistoryAvailable === true &&
                 error.details?.omitPanelId === true
         );
+        assert.strictEqual(await historyStatus({ panelId: 3 }), null);
         p._focusedLivePanel = savedFocused;
         p._sampling.agentChart = savedAgentChart;
         assert.deepStrictEqual(await routes["chart.history.clear"]({ panelId: 2 }), {
             panelId: 2,
             historyRevision: beforeRevision + 1
         });
-        assert.strictEqual(routes["chart.history.status"]({ panelId: 2 }).rows, 0);
-        assert.strictEqual(routes["chart.history.status"]({ panelId: 1 }).rows, 3);
+        assert.strictEqual((await historyStatus({ panelId: 2 })).rows, 0);
+        assert.strictEqual((await historyStatus({ panelId: 1 })).rows, 3);
         assert.strictEqual(panels[0].messages.length, otherMessageCount);
         assert.deepStrictEqual(panels[1].messages.at(-1), {
             type: "samplingHistoryCleared",

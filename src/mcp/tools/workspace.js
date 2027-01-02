@@ -1,5 +1,4 @@
 "use strict";
-const { CMAKE_PRESET } = require("../../services/preFlashBuild");
 const { str, int, bool, panelId, object } = require("./common");
 
 const WORKSPACE_STATUS_SECTIONS = Object.freeze([
@@ -7,7 +6,6 @@ const WORKSPACE_STATUS_SECTIONS = Object.freeze([
     "config",
     "capabilities",
     "permissions",
-    "build",
     "sampling",
     "rtt",
     "debug",
@@ -35,27 +33,7 @@ const WORKSPACE_TOOLS = [
         toolset: "core",
         description:
             "Read status by sections (default ['overview'] with stateVersion; discover/backend/cubemx run only on request).",
-        methods: [
-            "workspace.status",
-            "context.get",
-            "config.get",
-            "project.discover",
-            "openocd.check",
-            "build.status",
-            "flash.permission",
-            "variables.write.permission",
-            "cubemx.permission",
-            "rtt.input.permission",
-            "memory.source.get",
-            "sampling.status",
-            "rtt.status",
-            "debug.status",
-            "rtos.status",
-            "chart.panels.list",
-            "chart.history.status",
-            "watch.list",
-            "cubemx.detect"
-        ],
+        methods: ["workspace.status"],
         inputSchema: object({
             sections: {
                 type: "array",
@@ -64,7 +42,7 @@ const WORKSPACE_TOOLS = [
                 items: str("", { enum: [...WORKSPACE_STATUS_SECTIONS] })
             },
             panelId,
-            resolveOpenOcd: bool()
+            resolveOpenOcd: bool("config")
         }),
         resolveMethod: () => "workspace.status",
         request: (args) => {
@@ -87,17 +65,7 @@ const WORKSPACE_TOOLS = [
         toolset: "core",
         description:
             "Update bindings, memorySource, svdHash, debugSession, resetPermissions, or settings (bare or emberprobe.* keys).",
-        methods: [
-            "workspace.config",
-            "config.set",
-            "memory.source.set",
-            "svd.bind",
-            "debug.select",
-            "flash.permission",
-            "variables.write.permission",
-            "cubemx.permission",
-            "rtt.input.permission"
-        ],
+        methods: ["workspace.config"],
         mutates: true,
         cancellable: true,
         inputSchema: object({
@@ -122,7 +90,11 @@ const WORKSPACE_TOOLS = [
                 uniqueItems: true,
                 items: str("", { enum: ["flash", "variables", "cubemx", "rtt", "all"] })
             },
-            settings: { type: "object", additionalProperties: true }
+            settings: {
+                type: "object",
+                description: "Keys from workspace_status(config)",
+                additionalProperties: true
+            }
         }),
         resolveMethod: () => "workspace.config",
         request: (args) => {
@@ -140,19 +112,27 @@ const WORKSPACE_TOOLS = [
         }
     },
     {
-        name: "project_build",
-        title: "Build project",
+        name: "workspace_sync",
+        title: "Sync workspace",
         toolset: "core",
-        description: "Save workspace files, run IDE/CMake build, refresh ELF, return stage/exitCode/diagnosticTail.",
-        methods: ["project.build"],
-        destructive: true,
-        cancellable: true,
+        description: "Save dirty workspace IDE buffers and/or reload the ELF index after an external build.",
+        methods: ["workspace.sync"],
+        mutates: true,
         inputSchema: object({
-            directory: str("Workspace-relative project directory (. for root)", { minLength: 1, maxLength: 512 }),
-            preset: str("", { pattern: CMAKE_PRESET.source })
+            saveDocuments: bool("Save dirty files (default false)"),
+            refreshElf: bool("Reload ELF index (default true)")
         }),
-        resolveMethod: () => "project.build",
-        request: (args) => ({ method: "project.build", params: args, timeoutMs: 900000 })
+        resolveMethod: () => "workspace.sync",
+        request: (args) => {
+            const saveDocuments = args.saveDocuments === true;
+            const refreshElf = args.refreshElf !== false;
+            if (!saveDocuments && !refreshElf) {
+                throw Object.assign(new Error("Enable saveDocuments, refreshElf, or both"), {
+                    code: "INVALID_PARAMS"
+                });
+            }
+            return { method: "workspace.sync", params: { saveDocuments, refreshElf }, timeoutMs: 60000 };
+        }
     }
 ];
 

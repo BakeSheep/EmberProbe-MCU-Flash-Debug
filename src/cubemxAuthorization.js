@@ -1,11 +1,12 @@
 "use strict";
 const { ConfirmationStore, fingerprint } = require("./confirmationStore");
+const { attachAuthorizationPolicy } = require("./services/agentAuthorizationPolicy");
 const KEY = "agent.cubemxTrusted";
 
 class CubeMxAuthorization {
     constructor(storage, options = {}) {
         this.storage = storage;
-        this.fullAccess = options.fullAccess || (() => false);
+        this.policy = attachAuthorizationPolicy(this, options);
         this.confirmations = new ConfirmationStore(options);
         this.now = this.confirmations.now;
     }
@@ -19,8 +20,8 @@ class CubeMxAuthorization {
         };
     }
     request(plan) {
-        if (this.fullAccess()) return { confirmationRequired: false, mode: "full" };
-        if (this.status(plan.trust).trusted) return { confirmationRequired: false, mode: "workspace" };
+        const verdict = this.policy.evaluate({ hasRememberedGrant: this.status(plan.trust).trusted });
+        if (verdict.decision === "allow") return { confirmationRequired: false, mode: verdict.mode };
         return {
             confirmationRequired: true,
             ...this.confirmations.request(plan.identity),
@@ -29,8 +30,10 @@ class CubeMxAuthorization {
         };
     }
     authorize(plan, id, remember) {
-        if (!id && !remember && this.fullAccess()) return;
-        if (!id && !remember && this.status(plan.trust).trusted) return;
+        if (!id && !remember) {
+            const verdict = this.policy.evaluate({ hasRememberedGrant: this.status(plan.trust).trusted });
+            if (verdict.decision === "allow") return;
+        }
         if (!this.confirmations.consume(id, plan.identity))
             throw Object.assign(new Error("CubeMX confirmation expired or the project changed; prepare again"), {
                 code: "CUBEMX_CONFIRMATION_INVALID",

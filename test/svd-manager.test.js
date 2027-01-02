@@ -262,15 +262,16 @@ const SVD = Buffer.from(
         assert.notStrictEqual(next.entries[0].hash, page.entries[0].hash);
         assert.strictEqual(next.nextStart, undefined);
         await assert.rejects(routes["svd.list"]({ count: 0 }), { code: "INVALID_PARAMS" });
-        assert.strictEqual((await routes["svd.bind"]({ hash: entry.hash })).binding.hash, entry.hash);
-        await assert.rejects(routes["svd.bind"]({ hash: "f".repeat(64) }), { code: "SVD_NOT_FOUND" });
-        await assert.rejects(routes["svd.bind"]({ hash: "../chip.svd" }), { code: "INVALID_SVD_ID" });
+        const bindSvd = async (hash) => (await routes["workspace.config"]({ svdHash: hash })).svd;
+        assert.strictEqual((await bindSvd(entry.hash)).binding.hash, entry.hash);
+        await assert.rejects(bindSvd("f".repeat(64)), { code: "SVD_NOT_FOUND" });
+        await assert.rejects(bindSvd("../chip.svd"), { code: "INVALID_SVD_ID" });
         const incompatible = path.join(workspacePath, "other.svd");
         await fs.promises.writeFile(incompatible, SVD.toString().replace("STM32F40x", "STM32H750VBT6"));
         const other = await manager.library.importFile(incompatible);
-        await assert.rejects(routes["svd.bind"]({ hash: other.hash }), { code: "SVD_DEVICE_MISMATCH" });
+        await assert.rejects(bindSvd(other.hash), { code: "SVD_DEVICE_MISMATCH" });
         assert.strictEqual((await routes["svd.list"]({})).total, 2);
-        assert.deepStrictEqual(await routes["svd.bind"]({ hash: "" }), { binding: null });
+        assert.deepStrictEqual(await bindSvd(""), { binding: null });
         assert.strictEqual(wsState.svd, undefined);
         const notices = messages.length;
         const result = await routes["svd.download"]();
@@ -282,7 +283,7 @@ const SVD = Buffer.from(
         const routes = createAgentRoutes({ _svdManager: manager });
         const download = official.download;
         official.download = async (...args) => {
-            await routes["svd.bind"]({ hash: "" });
+            await routes["workspace.config"]({ svdHash: "" });
             return download(...args);
         };
         try {

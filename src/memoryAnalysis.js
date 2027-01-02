@@ -177,7 +177,7 @@ function analyzeMemory(snapshot, definitions = [], initialDiagnostics = []) {
         const unallocatedGapBytes = complete ? Math.max(0, spanBytes - allocatedBytes) : null;
         const reservedRanges = complete
             ? region.sections
-                  .filter((section) => /(?:^|[._-])(?:heap|stack)(?:[._-]|$)/i.test(section.name))
+                  .filter((section) => /(?:^|[._-])(?:c?stack|heap)(?:[._-]|$)/i.test(section.name))
                   .map((section) => {
                       const start = Number.parseInt(section.address, 16);
                       return [start, start + section.size];
@@ -209,6 +209,7 @@ function analyzeMemory(snapshot, definitions = [], initialDiagnostics = []) {
             percent: "allocated-section-union",
             span: "high-water-span",
             totals: "section-range-union",
+            reservedBasis: "section-name-heuristic",
             includesLinkerReservations: true
         },
         diagnostics,

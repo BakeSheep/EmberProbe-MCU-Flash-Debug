@@ -9,7 +9,7 @@ const { RtosViewService } = require("../src/services/rtosViewService");
 const { diagnosticForError } = require("../src/agent/client");
 
 (async () => {
-    for (const method of ["debug.inspect", "rtos.status", "rtos.snapshot"]) {
+    for (const method of ["debug.inspect", "debug.status", "rtos.snapshot"]) {
         const diagnostic = diagnosticForError(
             Object.assign(new Error("timeout"), { code: "BRIDGE_TIMEOUT", details: { method } }),
             { operation: method }

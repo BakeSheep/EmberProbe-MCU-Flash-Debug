@@ -73,14 +73,14 @@ const CUBEMX_TOOLS = [
         name: "cubemx_inspect",
         title: "Inspect CubeMX",
         toolset: "cubemx",
-        description: "Inspect CubeMX: summary, keys, commands, quick_check, or status.",
+        description: "Inspect CubeMX project: summary, keys, commands, quick_check, or operation status.",
         methods: ["cubemx.inspect", "cubemx.status"],
         inputSchema: object({
             mode: str("", { enum: ["summary", "keys", "commands", "quick_check", "status"], default: "summary" }),
-            prefix: str(),
-            operationId: str(),
-            requestId: str(),
-            summary: bool()
+            prefix: str("summary|keys"),
+            operationId: str("status"),
+            requestId: str("status"),
+            summary: bool("status")
         }),
         resolveMethod: (args) => (args?.mode === "status" ? "cubemx.status" : "cubemx.inspect"),
         request: (args) => {
@@ -124,15 +124,15 @@ const CUBEMX_TOOLS = [
     },
     {
         name: "cubemx_query",
-        title: "Query CubeMX",
+        title: "Query CubeMX2",
         toolset: "cubemx",
-        description: "Query .ioc (local DB) or .ioc2/candidateHash; filter ('a|b') narrows, full adds raw metadata.",
+        description: "Run read-only CubeMX2 CLI queries on .ioc2/candidateHash; filter ('a|b') narrows params.",
         methods: ["cubemx.query"],
         inputSchema: object(
             {
                 operations: { type: "array", minItems: 1, maxItems: 64, items: cubemx2Operation },
                 candidateHash: cubemx2CandidateHash,
-                filter: str("", { minLength: 1, maxLength: 256 }),
+                filter: str("a|b", { minLength: 1, maxLength: 256 }),
                 full: bool()
             },
             ["operations"]
@@ -153,18 +153,24 @@ const CUBEMX_TOOLS = [
         name: "cubemx_prepare",
         title: "Prepare CubeMX candidate",
         toolset: "cubemx",
-        description: "Stage .ioc changes or .ioc2 operations (candidateHash appends; unescaped keys).",
-        methods: ["cubemx.prepare", "cubemx.candidate"],
+        description: "Stage .ioc changes or .ioc2 operations (candidateHash chains edits).",
+        methods: ["cubemx.prepare"],
         mutates: true,
         inputSchema: object({
             full: bool(),
-            candidatePath: str(),
+            candidatePath: str(".ioc"),
             candidateHash: cubemx2CandidateHash,
-            outputPath: str(),
-            changes: { type: "object", additionalProperties: { type: "string" } },
-            deletions: strings(),
-            changesFile: str(),
-            operations: { type: "array", minItems: 1, maxItems: 64, items: cubemx2Operation }
+            outputPath: str(".ioc"),
+            changes: { type: "object", description: ".ioc", additionalProperties: { type: "string" } },
+            deletions: strings(".ioc"),
+            changesFile: str(".ioc"),
+            operations: {
+                type: "array",
+                description: ".ioc2",
+                minItems: 1,
+                maxItems: 64,
+                items: cubemx2Operation
+            }
         }),
         resolveMethod: () => "cubemx.prepare",
         request: (args, context) => ({
@@ -221,8 +227,8 @@ const CUBEMX_TOOLS = [
         inputSchema: object(
             {
                 action: str("", { enum: ["deep_check", "cancel"] }),
-                operationId: str("", { minLength: 1 }),
-                wait: bool()
+                operationId: str("cancel", { minLength: 1 }),
+                wait: bool("deep_check")
             },
             ["action"]
         ),
@@ -246,40 +252,6 @@ const CUBEMX_TOOLS = [
                 ...(args.wait ? { timeoutMs: 360000 } : {})
             };
         }
-    },
-    {
-        name: "cubemx_init",
-        title: "Init STM32 project",
-        toolset: "cubemx",
-        description: "Init .ioc/.ioc2 in trusted workspace (optional new/empty relative dir).",
-        methods: ["cubemx.init"],
-        confirm: true,
-        destructive: true,
-        cancellable: true,
-        inputSchema: {
-            ...object(
-                {
-                    name: str("", { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$" }),
-                    directory: str("Relative dir", { maxLength: 512 }),
-                    mcu: str(".ioc MCU (e.g. STM32F407VGTx)", {
-                        pattern: "^STM32[A-Za-z0-9()_-]{4,40}$"
-                    }),
-                    cpn: str(".ioc2 CPN (e.g. STM32C593RGT6)", {
-                        pattern: "^STM32[A-Z0-9]{4,32}$"
-                    }),
-                    content: str(".ioc text", { minLength: 1, maxLength: 1048576 }),
-                    confirmationId: confirmation.confirmationId
-                },
-                ["name"]
-            ),
-            oneOf: [{ required: ["cpn"] }, { required: ["mcu"] }, { required: ["content"] }]
-        },
-        resolveMethod: () => "cubemx.init",
-        request: ({ confirmationId: _cid, ...params }) => ({
-            method: "cubemx.init",
-            params,
-            timeoutMs: 600000
-        })
     }
 ];
 

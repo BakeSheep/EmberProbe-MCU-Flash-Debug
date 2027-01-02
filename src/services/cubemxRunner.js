@@ -12,20 +12,9 @@ async function runCubeMx(tool, directory, iocName, options = {}) {
         if (/[\r\n"]/.test(value)) throw failure("CUBEMX_PATH_INVALID", "Invalid CLI path");
         return `"${value}"`;
     };
-    // The only alternative to generation is a fixed UM1718 script for a fresh configuration.
-    const mcu = options.createMcu;
-    const name = path.basename(iocName, ".ioc");
-    if (
-        mcu !== undefined &&
-        (!/^STM32[A-Za-z0-9()_-]{4,40}$/.test(mcu) ||
-            !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name) ||
-            iocName !== name + ".ioc")
-    )
-        throw failure("CUBEMX_IOC_INVALID", "Invalid CubeMX MCU or project name");
     const file = quote(path.join(directory, iocName));
     const script = path.join(directory, ".emberprobe-cubemx-script.txt");
-    // Suppress modal Swing dialogs in quiet mode (-w + popupwrapper), but answer CLOSE (-1) to
-    // missing-firmware and migration dialogs so CubeMX never silently downloads packs or migrates.
+    // Suppress modal Swing dialogs in quiet mode (-w + popupwrapper), closing missing-firmware/migration prompts.
     const popupGuard = [
         "popupwrapper set",
         'popupwrapper record_answer "Project Manager Settings" CLOSE',
@@ -33,19 +22,9 @@ async function runCubeMx(tool, directory, iocName, options = {}) {
     ];
     await fs.writeFile(
         script,
-        [
-            ...popupGuard,
-            ...(mcu
-                ? [
-                      "load " + mcu,
-                      "project name " + name,
-                      "project toolchain CMake",
-                      "config saveas " + file,
-                      "exit",
-                      ""
-                  ]
-                : ["config load " + file, "project path " + quote(directory), "project generate", "exit", ""])
-        ].join("\n"),
+        [...popupGuard, "config load " + file, "project path " + quote(directory), "project generate", "exit", ""].join(
+            "\n"
+        ),
         { flag: "wx", mode: 0o600 }
     );
     if (options.signal?.aborted) {
@@ -149,7 +128,7 @@ async function runCubeMx(tool, directory, iocName, options = {}) {
             if (stopped) reject(failure(stopped, "CubeMX stopped", details));
             else if (code !== 0 || failureLine)
                 reject(failure("CUBEMX_GENERATION_FAILED", "CubeMX did not complete cleanly", { code, ...details }));
-            else if (!mcu && !confirmed)
+            else if (!confirmed)
                 reject(failure("CUBEMX_OUTPUT_UNCONFIRMED", "CubeMX did not report successful generation", details));
             else resolve({ log, generatedFiles, logPath, warnings, warningSummary });
         });

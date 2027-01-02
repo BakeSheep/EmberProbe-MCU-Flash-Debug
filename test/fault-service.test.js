@@ -135,6 +135,53 @@ const { withService } = require("./helpers/service-fixture");
         assert.strictEqual(pausedFault.pcSymbol, "main+0x4");
         assert(pausedFault.faults.some((f) => f.flag === "PRECISERR" && f.faultAddress === "0x2000FFFC"));
         assert.strictEqual(pausedFault.execution.exception.handler, "Default_Handler");
+
+        // Register scope also matches via DAP presentationHint: "registers" when the display name is localized.
+        const localizedSession = {
+            ...pausedSession,
+            async customRequest(cmd, params) {
+                if (cmd === "scopes")
+                    return { scopes: [{ name: "CPU 寄存器", presentationHint: "registers", variablesReference: 7 }] };
+                return pausedSession.customRequest(cmd, params);
+            }
+        };
+        const localizedFault = await readPausedDebugFault(
+            { activeSession: localizedSession, paused: true, stopEpoch: 1, inspectionEpoch: 0, threadId: 1 },
+            { functionsProvider: () => functions }
+        );
+        assert.strictEqual(localizedFault.pcSymbol, "main+0x4");
+
+        // Non-Cortex-M targets fail fast with FAULT_READ_UNSUPPORTED instead of reading ARM SCB addresses.
+        let readMemoryCalled = false;
+        const guardSession = {
+            id: "dbg-riscv",
+            type: "emberprobe",
+            async customRequest(cmd) {
+                if (cmd === "readMemory") readMemoryCalled = true;
+                return {};
+            }
+        };
+        await assert.rejects(
+            readPausedDebugFault(
+                { activeSession: guardSession, paused: true, stopEpoch: 1, inspectionEpoch: 0, threadId: 1 },
+                { elfService: { cache: { elf: { machine: 243 } } } }
+            ),
+            { code: "FAULT_READ_UNSUPPORTED" }
+        );
+        await assert.rejects(
+            readPausedDebugFault(
+                {
+                    activeSession: { ...guardSession, configuration: { mcu: "esp32c3.cfg" } },
+                    paused: true,
+                    stopEpoch: 1,
+                    inspectionEpoch: 0,
+                    threadId: 1
+                },
+                {}
+            ),
+            { code: "FAULT_READ_UNSUPPORTED" }
+        );
+        assert.strictEqual(readMemoryCalled, false, "non-Cortex-M targets must never read ARM SCB addresses");
     });
 })().catch((error) => {
     console.error(error);

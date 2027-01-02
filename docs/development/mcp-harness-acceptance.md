@@ -19,7 +19,7 @@ npm run test:hil:mcp -- --profile <profile> --workspace <absolute-path> --phases
 `read`、`confirm`、`debug`、`flash` 阶段操作真实硬件，需要设置 `EMBERPROBE_HIL_CONFIRM=YES`，且只在专用板上运行。
 基线未通过时不要开始 harness 验收：此时 harness 的失败无法归因。
 
-基线不覆盖需要 CubeMX 工程的工具（`cubemx_init` `cubemx_inspect` `cubemx_query` `cubemx_prepare`
+基线不覆盖需要 CubeMX 工程的工具（`cubemx_inspect` `cubemx_query` `cubemx_prepare`
 `cubemx_generate` `cubemx_operation`），本验收同样不覆盖。
 
 ### 2. 准备环境
@@ -103,7 +103,7 @@ Agent 虚报时整轮记为未验证，不采用其余自述结果，只保留�
 
 ### 阶段 1：连接（不访问目标）
 
-- **C1** 列出 EmberProbe 工具数量（应为 41），并说明你能否看到工具注解（如只读、破坏性标记）。
+- **C1** 列出 EmberProbe 工具数量（无 CubeMX 工程时应为 35，含 `.ioc`/`.ioc2` 工程时应为 40），并说明你能否看到工具注解（如只读、破坏性标记）。
 - **C2** 说明能否看到服务器说明（instructions）和 MCP prompts；能看到时列出 prompt 名称。
 - **C3** 调用 `workspace_status`（`sections: ["config"]`），记录工作区相关字段（ELF、MCU、调试器）。若返回 `BRIDGE_*` 错误，记录后停止并告知操作者。
 - **C4** 调用 `workspace_status`（`sections: ["permissions"]`），记录 `flash`、`variables`、`cubemx` 的结果。

@@ -6,6 +6,20 @@ const { execFile } = require("child_process");
 const { promisify } = require("util");
 const exec = promisify(execFile);
 
+/**
+ * @param {string} code
+ * @param {string} message
+ * @param {Record<string, any>} [details]
+ * @returns {Error & {
+ *   code: string,
+ *   category: string,
+ *   retryable: boolean,
+ *   details: Record<string, any>,
+ *   hint?: string,
+ *   likelyCause: string,
+ *   suggestedActions: string[]
+ * }}
+ */
 function failure(code, message, details = {}) {
     return Object.assign(new Error(message), {
         code,

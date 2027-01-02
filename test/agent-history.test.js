@@ -110,8 +110,8 @@ const { createAgentRoutes } = require("../src/services/agentRoutes");
                         sidebarNames: ["n"]
                     });
                 tick(1, []);
-                const status = () => routes["chart.history.status"]({});
-                assert.equal(status().hasHistory, false);
+                const status = async () => (await routes["workspace.status"]({ sections: ["charts"] })).charts.history;
+                assert.equal((await status()).hasHistory, false);
                 await assert.rejects(query({ variables: ["n"] }), { code: "HISTORY_NOT_RECORDED" });
                 controller.agentChart = {
                     watchKey: key,
@@ -120,7 +120,7 @@ const { createAgentRoutes } = require("../src/services/agentRoutes");
                     historyScope: key
                 };
                 tick(2, ["n"]);
-                assert.equal(status().hasHistory, true);
+                assert.equal((await status()).hasHistory, true);
                 controller.agentChart = null;
                 tick(3, []);
                 assert.deepEqual(displayed, [1, 2, 3]);

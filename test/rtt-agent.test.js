@@ -79,9 +79,10 @@ function writeFixture() {
 }
 
 (async () => {
-    await scenario("Status works before RTT starts and omits local servers and private error fields", () => {
+    await scenario("Status works before RTT starts and omits local servers and private error fields", async () => {
         const { controller, routes } = fixture();
-        assert.deepStrictEqual(routes["rtt.status"](), {
+        const rttStatus = async () => (await routes["workspace.status"]({ sections: ["rtt"] })).rtt;
+        assert.deepStrictEqual(await rttStatus(), {
             state: "stopped",
             source: null,
             reason: null,
@@ -108,46 +109,49 @@ function writeFixture() {
                 failedChannels: []
             }
         });
-        assert.strictEqual("error" in routes["rtt.status"]({}), false);
+        assert.strictEqual("error" in (await rttStatus()), false);
         controller._servers = [{ channel: 0, port: 12345 }];
         controller.error = Object.assign(new Error("failure"), { code: "RTT_START_TIMEOUT", details: { port: 12345 } });
-        const status = routes["rtt.status"]({});
+        const status = await rttStatus();
         assert.deepStrictEqual(status.error, { code: "RTT_START_TIMEOUT", message: "failure" });
         assert.strictEqual("servers" in status, false);
         assert.deepStrictEqual(JSON.parse(JSON.stringify(status)), status);
     });
 
-    await scenario("Agent status keeps uncertain and partial mode outcomes while filtering private details", () => {
-        const { controller, routes } = fixture();
-        controller.error = Object.assign(new Error("mode could not be verified"), {
-            code: "RTT_READBACK_MISMATCH",
-            details: {
-                resultUnknown: true,
-                writeAcknowledged: true,
-                attempted: 0x20000030,
-                expectedFlags: 2,
-                actualFlags: 1,
-                completedChannels: [0, 2, -1, "3", 256],
-                completed: [{ index: 0, flags: 2, mode: "block", port: 12345, private: true }, null],
-                port: 12345,
-                socket: { secret: true },
-                commandCount: 10
-            }
-        });
-        assert.deepStrictEqual(routes["rtt.status"]().error, {
-            code: "RTT_READBACK_MISMATCH",
-            message: "mode could not be verified",
-            details: {
-                resultUnknown: true,
-                writeAcknowledged: true,
-                attempted: 0x20000030,
-                expectedFlags: 2,
-                actualFlags: 1,
-                completedChannels: [0, 2],
-                completed: [{ index: 0, flags: 2, mode: "block" }]
-            }
-        });
-    });
+    await scenario(
+        "Agent status keeps uncertain and partial mode outcomes while filtering private details",
+        async () => {
+            const { controller, routes } = fixture();
+            controller.error = Object.assign(new Error("mode could not be verified"), {
+                code: "RTT_READBACK_MISMATCH",
+                details: {
+                    resultUnknown: true,
+                    writeAcknowledged: true,
+                    attempted: 0x20000030,
+                    expectedFlags: 2,
+                    actualFlags: 1,
+                    completedChannels: [0, 2, -1, "3", 256],
+                    completed: [{ index: 0, flags: 2, mode: "block", port: 12345, private: true }, null],
+                    port: 12345,
+                    socket: { secret: true },
+                    commandCount: 10
+                }
+            });
+            assert.deepStrictEqual((await routes["workspace.status"]({ sections: ["rtt"] })).rtt.error, {
+                code: "RTT_READBACK_MISMATCH",
+                message: "mode could not be verified",
+                details: {
+                    resultUnknown: true,
+                    writeAcknowledged: true,
+                    attempted: 0x20000030,
+                    expectedFlags: 2,
+                    actualFlags: 1,
+                    completedChannels: [0, 2],
+                    completed: [{ index: 0, flags: 2, mode: "block" }]
+                }
+            });
+        }
+    );
 
     await scenario("a GBK channel reads as text without cutting a character across reads", () => {
         const { controller, routes } = fixture();
@@ -165,7 +169,7 @@ function writeFixture() {
 
     await scenario("All RTT routes reject non-objects and unknown keys before accessing the host", async () => {
         const routes = createAgentRoutes({});
-        for (const method of ["status", "read", "start", "stop"]) {
+        for (const method of ["read", "start", "stop"]) {
             for (const params of [null, [], 1, "x", false, { unknown: true }, { write: "command" }]) {
                 await rejectsCode(async () => routes[`rtt.${method}`](params), "INVALID_PARAMS");
             }
@@ -179,7 +183,7 @@ function writeFixture() {
         })) {
             for (const value of values) throwsCode(() => routes["rtt.read"]({ [key]: value }), "INVALID_PARAMS");
         }
-        for (const method of ["status", "start", "stop"])
+        for (const method of ["start", "stop"])
             await rejectsCode(async () => routes[`rtt.${method}`]({ channel: 0 }), "INVALID_PARAMS");
     });
 
@@ -305,14 +309,12 @@ function writeFixture() {
     await scenario("RTT input is exposed through one confirmed Bridge route and MCP tool", () => {
         const routes = Object.keys(createAgentRoutes({})).filter((method) => method.startsWith("rtt."));
         assert.deepStrictEqual(routes, [
-            "rtt.status",
             "rtt.configure",
             "rtt.record",
             "rtt.read",
             "rtt.start",
             "rtt.stop",
-            "rtt.write",
-            "rtt.input.permission"
+            "rtt.write"
         ]);
         assertColumn(
             TOOLS.filter((tool) => tool.name.startsWith("rtt_")),
@@ -327,10 +329,9 @@ function writeFixture() {
         });
         for (const set of [client.READ_ONLY_METHODS, client.OBSERVATION_METHODS, client.DRIVER_SETUP_METHODS])
             assert.strictEqual(set.has("rtt.write"), false, "RTT input is state-changing and never retried");
-        assert.strictEqual(client.OBSERVATION_METHODS.has("rtt.input.permission"), true);
+        assert.strictEqual(client.OBSERVATION_METHODS.has("rtt.read"), true);
         assert.strictEqual(client.DRIVER_SETUP_METHODS.has("rtt.start"), true);
         assert.strictEqual(client.DRIVER_SETUP_METHODS.has("rtt.read"), false);
-        assert.strictEqual(client.DRIVER_SETUP_METHODS.has("rtt.status"), false);
         for (const method of ["rtt.start", "rtt.stop"]) {
             const diagnostic = client.diagnosticForError(
                 Object.assign(new Error("timeout"), {
@@ -339,7 +340,7 @@ function writeFixture() {
                 }),
                 { operation: method }
             );
-            assert.ok(diagnostic.error.actions.some((action) => action.method === "rtt.status"));
+            assert.ok(diagnostic.error.hint.includes("workspace.status"));
         }
     });
     await scenario("RTT input asks for a plan-bound confirmation and writes only the approved bytes", async () => {
@@ -417,9 +418,9 @@ function writeFixture() {
         host.elfSha256 = "rebuilt";
         assert.strictEqual((await routes["rtt.write"]({ text: "b" })).confirmationRequired, true);
         host.elfSha256 = "abc";
-        const summary = await routes["rtt.input.permission"]({});
+        const summary = (await routes["workspace.status"]({ sections: ["permissions"] })).permissions.rtt;
         assertColumn(summary.grants, "channel", [0]);
-        await routes["rtt.input.permission"]({ action: "reset" });
+        await routes["workspace.config"]({ resetPermissions: ["rtt"] });
         assert.strictEqual((await routes["rtt.write"]({ text: "b" })).confirmationRequired, true);
         // Without a known ELF digest only a one-time approval is offered.
         host.elfSha256 = "";

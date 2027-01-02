@@ -94,9 +94,45 @@ class AgentAuthorizationPolicy {
     }
 }
 
+function resolvePolicy(options = {}) {
+    if (options.policy && typeof options.policy.evaluate === "function") return options.policy;
+    return new AgentAuthorizationPolicy({ isFullAccess: options.fullAccess || (() => false) });
+}
+
+/**
+ * @param {object} target
+ * @param {{ policy?: AgentAuthorizationPolicy, fullAccess?: () => boolean }} [options]
+ * @returns {AgentAuthorizationPolicy}
+ */
+function attachAuthorizationPolicy(target, options = {}) {
+    let policy = resolvePolicy(options);
+    let fullAccessFn = () => policy.isFullAccess();
+    Object.defineProperty(target, "policy", {
+        get: () => policy,
+        set: (next) => {
+            policy = resolvePolicy({ policy: next });
+            fullAccessFn = () => policy.isFullAccess();
+        },
+        enumerable: true,
+        configurable: true
+    });
+    Object.defineProperty(target, "fullAccess", {
+        get: () => fullAccessFn,
+        set: (fn) => {
+            fullAccessFn = typeof fn === "function" ? fn : () => false;
+            policy = new AgentAuthorizationPolicy({ isFullAccess: fullAccessFn });
+        },
+        enumerable: true,
+        configurable: true
+    });
+    return policy;
+}
+
 module.exports = {
     AgentAuthorizationPolicy,
     evaluateAgentAuthorization,
+    resolvePolicy,
+    attachAuthorizationPolicy,
     canRememberGrant: canRememberWrite,
     canExecuteOnVerifiedConnection
 };

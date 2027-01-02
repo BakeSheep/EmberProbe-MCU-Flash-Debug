@@ -7,31 +7,22 @@ const READ_ONLY_METHODS = new Set([
     "cubemx.inspect",
     "cubemx.query",
     "config.get",
-    "context.get",
-    "build.status",
     "variables.describe",
     "chart.fft",
     "deployment.list",
     "probe.list",
     "elf.analyze",
-    "memory.source.get",
     "svd.list",
     "debug.status",
-    "sampling.status",
-    "rtt.status",
     "rtt.read",
     "debug.snapshot",
     "debug.inspect",
-    "rtos.status",
     "rtos.snapshot",
     "debug.breakpoints.list",
     "peripherals.list",
     "debug.evaluate",
     "memory.read",
     "variables.list",
-    "watch.list",
-    "chart.panels.list",
-    "chart.history.status",
     "chart.history.query"
 ]);
 
@@ -40,21 +31,14 @@ const READ_ONLY_METHODS = new Set([
 // sets.
 const OBSERVATION_METHODS = new Set([
     ...READ_ONLY_METHODS,
-    "project.discover",
-    "openocd.check",
     "probe.scan.targets",
-    "cubemx.detect",
     "cubemx.status",
     "chip.read",
     "fault.read",
     "variables.read",
     "variables.sample",
     "peripherals.read",
-    "rtt.input.permission",
-    "deployment.plan",
-    "flash.permission",
-    "variables.write.permission",
-    "cubemx.permission"
+    "deployment.plan"
 ]);
 
 module.exports = { READ_ONLY_METHODS, OBSERVATION_METHODS };

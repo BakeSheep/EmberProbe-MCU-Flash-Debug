@@ -56,9 +56,9 @@ const VARIABLE_TOOLS = [
         description: "Search ELF symbols by query/userOnly, or pass symbol to page its DWARF members.",
         methods: ["variables.list", "variables.describe"],
         inputSchema: object({
-            symbol: str("", { minLength: 1, maxLength: 512 }),
-            userOnly: bool(),
-            query: str("", { maxLength: 256 }),
+            symbol: str("layout only", { minLength: 1, maxLength: 512 }),
+            userOnly: bool("search"),
+            query: str("search", { maxLength: 256 }),
             start: int("", 0, 10000000),
             count: int("", 1, 200)
         }),
@@ -94,9 +94,9 @@ const VARIABLE_TOOLS = [
         inputSchema: object(
             {
                 variables,
-                count: int("", 1, 1000),
-                intervalMs: int("", 5, 60000),
-                summaryOnly: bool()
+                count: int(">=2 samples", 1, 1000),
+                intervalMs: int("count>=2", 5, 60000),
+                summaryOnly: bool("count>=2")
             },
             ["variables"]
         ),
@@ -265,15 +265,15 @@ const VARIABLE_TOOLS = [
             ...object({
                 mode: str("", { enum: ["raw", "summary", "fft"], default: "raw" }),
                 panelId,
-                variables: strings("", { minItems: 1, maxItems: 16, uniqueItems: true }),
+                variables: strings("1..8 for fft", { minItems: 1, maxItems: 16, uniqueItems: true }),
                 lastSeconds: { type: "number", exclusiveMinimum: 0 },
                 from: { type: ["number", "string"] },
                 to: { type: ["number", "string"] },
-                maxPoints: int("", 1, 1000, { default: 200 }),
-                cursor: str("", { minLength: 1 }),
-                removeDc: { type: "boolean" },
-                window: str(),
-                fftSize: { type: ["integer", "string"] }
+                maxPoints: int("raw", 1, 1000, { default: 200 }),
+                cursor: str("raw", { minLength: 1 }),
+                removeDc: bool("fft"),
+                window: str("fft"),
+                fftSize: { type: ["integer", "string"], description: "fft" }
             }),
             oneOf: [{ required: ["variables"] }, { required: ["cursor"] }],
             if: { required: ["mode"], properties: { mode: { const: "fft" } } },

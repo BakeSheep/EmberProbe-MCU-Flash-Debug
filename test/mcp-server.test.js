@@ -345,6 +345,7 @@ const inspection = new AgentDebugInspection(debugBridge);
                 index === 63 ? { index, error: { code: "FAIL", message: "last" } } : { index, data: "x".repeat(3000) }
             );
             const { client } = await connect({
+                env: { EMBERPROBE_MCP_TOOLSETS: "all" },
                 factory: (opts) =>
                     createServer({
                         ...opts,
@@ -387,69 +388,104 @@ const inspection = new AgentDebugInspection(debugBridge);
                         ...opts,
                         call: async (_via, _target, method) => {
                             if (method === "debug.status") return status;
-                            assert.equal(method, "debug.snapshot");
+                            assert.equal(method, "rtos.snapshot");
                             return {
                                 sessionId: "s",
                                 stopEpoch: 2,
                                 inspectionEpoch: 3,
-                                locals: Array(90).fill({ value: "x".repeat(800) })
+                                tasks: Array(90).fill({ name: "t", stack: "x".repeat(800) })
                             };
                         }
                     })
             });
             try {
-                const call = (args) => client.callTool({ name: "debug_inspect", arguments: args });
+                const call = (args) => client.callTool({ name: "rtos_snapshot", arguments: args });
                 const { resultCursor } = (await call({})).structuredContent;
                 assert.ok(resultCursor);
-                assert.ok((await call({ resultCursor })).structuredContent.locals.length);
+                assert.ok((await call({ resultCursor })).structuredContent.tasks.length);
                 status.epoch++;
                 assert.equal((await call({ resultCursor })).structuredContent.error.code, "DEBUG_INSPECTION_STALE");
             } finally {
                 await client.close();
             }
         });
-        await scenario("List every tool with annotations", async () => {
-            const { client } = await connect();
-            const { tools } = await client.listTools();
-            const names = tools.map((tool) => tool.name);
-            assert.strictEqual(names.length, 41);
-            assert.ok(
-                names.includes("variables_write") && names.includes("cubemx_generate") && names.includes("cubemx_init")
-            );
-            const write = tools.find((tool) => tool.name === "variables_write");
-            assert.strictEqual(write.annotations.destructiveHint, true);
-            assert.strictEqual(write.annotations.readOnlyHint, false);
-            assert.ok(client.getInstructions().includes("Never guess"));
-            await client.close();
+        await scenario("List default core+debug tools on non-CubeMX dir and expand on CubeMX workspace", async () => {
+            const plain = await connect({ env: { EMBERPROBE_WORKSPACE: path.join(base, "other") } });
+            try {
+                const { tools } = await plain.client.listTools();
+                const names = tools.map((tool) => tool.name);
+                assert.strictEqual(names.length, 35);
+                assert.ok(names.includes("variables_write") && names.includes("workspace_sync"));
+                assert.ok(!names.some((name) => name.startsWith("cubemx_")));
+                const write = tools.find((tool) => tool.name === "variables_write");
+                assert.strictEqual(write.annotations.destructiveHint, true);
+                assert.strictEqual(write.annotations.readOnlyHint, false);
+                assert.ok(plain.client.getInstructions().includes("Never guess"));
+            } finally {
+                await plain.client.close();
+            }
+            const cubeClient = await connect({ env: { EMBERPROBE_WORKSPACE: workspace } });
+            try {
+                const names = (await cubeClient.client.listTools()).tools.map((tool) => tool.name);
+                assert.strictEqual(names.length, 40);
+                assert.ok(names.includes("cubemx_generate"));
+            } finally {
+                await cubeClient.client.close();
+            }
         });
 
-        await scenario("Ignore legacy toolset filters for tools, calls and workflow prompts", async () => {
-            await Promise.all(
-                ["core", "cubemx", "unknown", "all", ""].map(async (value) => {
-                    const { client } = await connect({
-                        env: { EMBERPROBE_WORKSPACE: workspace, EMBERPROBE_MCP_TOOLSETS: value }
-                    });
-                    try {
-                        assert.deepStrictEqual(
-                            (await client.listTools()).tools.map((tool) => tool.name),
-                            require("../src/mcp/tools").TOOLS.map((tool) => tool.name)
-                        );
-                        assert.deepStrictEqual(
-                            (await client.listPrompts()).prompts.map((prompt) => prompt.name),
-                            require("../src/mcp/prompts").PROMPTS.map((prompt) => prompt.name)
-                        );
-                        const result = await client.callTool({
-                            name: "workspace_status",
-                            arguments: { sections: ["debug"] }
-                        });
-                        assert.strictEqual(result.isError, undefined);
-                        assert.deepStrictEqual(result.structuredContent.debug, { state: "paused" });
-                        assert.ok((await client.getPrompt({ name: "cubemx_generate" })).messages.length);
-                    } finally {
-                        await client.close();
-                    }
-                })
-            );
+        await scenario("Activate cubemx toolset on demand and honor EMBERPROBE_MCP_TOOLSETS overrides", async () => {
+            const allTools = require("../src/mcp/tools").TOOLS;
+            const allPrompts = require("../src/mcp/prompts").PROMPTS;
+            const otherDir = path.join(base, "other");
+            const { client: plainClient } = await connect({ env: { EMBERPROBE_WORKSPACE: otherDir } });
+            try {
+                assert.deepStrictEqual(
+                    (await plainClient.listTools()).tools.map((t) => t.name),
+                    allTools.filter((t) => t.toolset !== "cubemx").map((t) => t.name)
+                );
+                assert.deepStrictEqual(
+                    (await plainClient.listPrompts()).prompts.map((p) => p.name),
+                    allPrompts.filter((p) => p.toolset !== "cubemx").map((p) => p.name)
+                );
+                const disabled = await plainClient.callTool({ name: "cubemx_inspect", arguments: {} });
+                assert.strictEqual(disabled.isError, true);
+                assert.strictEqual(disabled.structuredContent.error.code, "TOOLSET_DISABLED");
+            } finally {
+                await plainClient.close();
+            }
+            const { client: explicitCore } = await connect({
+                env: { EMBERPROBE_WORKSPACE: workspace, EMBERPROBE_MCP_TOOLSETS: "core" }
+            });
+            try {
+                assert.deepStrictEqual(
+                    (await explicitCore.listTools()).tools.map((t) => t.name),
+                    allTools.filter((t) => t.toolset === "core").map((t) => t.name)
+                );
+                const deniedDebug = await explicitCore.callTool({
+                    name: "debug_control",
+                    arguments: { action: "pause" }
+                });
+                assert.strictEqual(deniedDebug.isError, true);
+                assert.strictEqual(deniedDebug.structuredContent.error.code, "TOOLSET_DISABLED");
+            } finally {
+                await explicitCore.close();
+            }
+            const { client: explicitAll } = await connect({
+                env: { EMBERPROBE_WORKSPACE: otherDir, EMBERPROBE_MCP_TOOLSETS: "all" }
+            });
+            try {
+                assert.deepStrictEqual(
+                    (await explicitAll.listTools()).tools.map((t) => t.name),
+                    allTools.map((t) => t.name)
+                );
+                assert.deepStrictEqual(
+                    (await explicitAll.listPrompts()).prompts.map((p) => p.name),
+                    allPrompts.map((p) => p.name)
+                );
+            } finally {
+                await explicitAll.close();
+            }
         });
 
         await scenario("Call the Bridge as the MCP channel and resolve the workspace from roots", async () => {
@@ -457,11 +493,17 @@ const inspection = new AgentDebugInspection(debugBridge);
             const first = await client.callTool({ name: "workspace_status", arguments: {} });
             assert.strictEqual(first.structuredContent.overview.workspace, workspace);
             assert.deepStrictEqual(bridge.metas.at(-1), { channel: "mcp", client: "test-client/9.9.9" });
+            assert.strictEqual((await client.listTools()).tools.length, 40);
             state.roots = [path.join(base, "other")];
             await client.sendRootsListChanged();
             await new Promise((resolve) => setTimeout(resolve, 20));
             const second = await client.callTool({ name: "workspace_status", arguments: {} });
             assert.strictEqual(second.structuredContent.overview.workspace, "other", "roots changes re-locate");
+            assert.strictEqual(
+                (await client.listTools()).tools.length,
+                35,
+                "cubemx tools hide when leaving CubeMX root"
+            );
             await client.close();
         });
 
@@ -643,7 +685,8 @@ const inspection = new AgentDebugInspection(debugBridge);
             assert.strictEqual(missing.structuredContent.tool, "workspace_status");
             assert.strictEqual(missing.structuredContent.action, "workspace.status");
             assert.strictEqual(missing.structuredContent.error.code, "BRIDGE_UNAVAILABLE");
-            assert.strictEqual(missing.structuredContent.type, "diagnostic", "same shape as skill diagnostics");
+            assert.ok(missing.structuredContent.error.hint);
+            assert.strictEqual(missing.structuredContent.type, undefined);
             await fallback.client.close();
         });
 
@@ -655,7 +698,6 @@ const inspection = new AgentDebugInspection(debugBridge);
                 args: [launcher],
                 env: {
                     ELECTRON_RUN_AS_NODE: "1",
-                    EMBERPROBE_MCP_TOOLSETS: "core",
                     EMBERPROBE_BRIDGE_REGISTRY: process.env.EMBERPROBE_BRIDGE_REGISTRY
                 }
             };
@@ -691,7 +733,7 @@ const inspection = new AgentDebugInspection(debugBridge);
                         assert.deepStrictEqual(
                             tools.tools.map((tool) => tool.name),
                             require("../src/mcp/tools").TOOLS.map((tool) => tool.name),
-                            "legacy client environments cannot restrict the catalog"
+                            "CubeMX workspace activates all 40 tools over stdio"
                         );
                         const result = await client.callTool({ name: "workspace_status", arguments: {} });
                         assert.ok(!result.isError, JSON.stringify(result));
@@ -926,13 +968,13 @@ const inspection = new AgentDebugInspection(debugBridge);
             assert.strictEqual(result.structuredContent.error.code, "BRIDGE_TIMEOUT");
             assert.strictEqual(result.structuredContent.error.details.resultUnknown, true);
             assert.strictEqual(result.structuredContent.error.retryable, false);
+            assert.strictEqual(result.structuredContent.nextActions, undefined);
+            assert.strictEqual(result.structuredContent.error.suggestedActions, undefined);
+            // Hint points at MCP tools rather than CLI arguments.
             assert.ok(
-                Array.isArray(result.structuredContent.nextActions) && result.structuredContent.nextActions.length > 0
+                result.structuredContent.error.hint.includes("workspace_status") &&
+                    !result.structuredContent.error.hint.includes("--status")
             );
-            // Suggested actions point at MCP tools rather than CLI arguments
-            const advice = result.structuredContent.error.suggestedActions.join("\n");
-            assert.ok(advice.includes("workspace_status") && !advice.includes("--status"));
-            assert.deepStrictEqual(result.structuredContent.error.actions, [{ method: "debug.status" }]);
             await client.close();
         });
 
@@ -943,11 +985,10 @@ const inspection = new AgentDebugInspection(debugBridge);
             assert.strictEqual(failed.structuredContent.ok, false);
             assert.strictEqual(failed.structuredContent.tool, "rtt_control");
             assert.strictEqual(failed.structuredContent.action, "rtt.start");
-            assert.strictEqual(failed.structuredContent.operation, "rtt.start");
+            assert.strictEqual(failed.structuredContent.operation, undefined);
             assert.strictEqual(failed.structuredContent.error.code, "PROBE_NOT_CONNECTED");
-            assert.ok(
-                Array.isArray(failed.structuredContent.nextActions) && failed.structuredContent.nextActions.length > 0
-            );
+            assert.strictEqual(failed.structuredContent.error.category, "target_connection");
+            assert.strictEqual(failed.structuredContent.error.message, "No probe connected for RTT");
             await client.close();
         });
 
@@ -1274,7 +1315,8 @@ const inspection = new AgentDebugInspection(debugBridge);
                 assert.equal(elicitations.length, 0);
                 const notReady = await client.callTool({ name: "flash_program", arguments: { elf: "not-ready" } });
                 assert.strictEqual(notReady.isError, true);
-                assert.strictEqual(notReady.structuredContent.type, "diagnostic");
+                assert.strictEqual(notReady.structuredContent.ok, false);
+                assert.strictEqual(notReady.structuredContent.type, undefined);
                 assert.equal(notReady.structuredContent.stage, "preflight");
                 assert.equal(notReady.structuredContent.error.details.preflight.ready, false);
                 assert.strictEqual(bridge.calls.length, before, "no confirmation for a failed preflight");

@@ -25,7 +25,9 @@ const validator = new AjvJsonSchemaValidator();
     await scenario(
         "Map every tool to existing Bridge routes, every route to a tool, and stay within schema budgets",
         () => {
-            assert.strictEqual(tools.TOOLS.length, 41, "refactored MCP catalog exposes exactly 41 tools");
+            assert.strictEqual(tools.TOOLS.length, 40, "MCP catalog exposes 40 tools total");
+            const defaultTools = tools.TOOLS.filter((tool) => tool.toolset !== "cubemx");
+            assert.strictEqual(defaultTools.length, 35, "default core+debug toolsets expose 35 tools");
             const mapped = new Set();
             for (const tool of tools.TOOLS) {
                 assert.match(tool.name, /^[a-z]+(_[a-z]+)*$/, `${tool.name} must be snake_case`);
@@ -53,8 +55,13 @@ const validator = new AjvJsonSchemaValidator();
                 inputSchema: tool.inputSchema,
                 annotations: tools.annotations(tool)
             }));
+            const defaultListed = listed.filter(
+                (entry) => tools.TOOLS.find((tool) => tool.name === entry.name).toolset !== "cubemx"
+            );
+            const defaultBytes = Buffer.byteLength(JSON.stringify({ tools: defaultListed }), "utf8");
+            assert.ok(defaultBytes <= 24 * 1024, `default tools/list (${defaultBytes} bytes) exceeds 24 KiB gate`);
             const totalBytes = Buffer.byteLength(JSON.stringify({ tools: listed }), "utf8");
-            assert.ok(totalBytes <= 28 * 1024, `tools/list payload (${totalBytes} bytes) exceeds 28 KiB gate`);
+            assert.ok(totalBytes <= 28 * 1024, `all tools/list payload (${totalBytes} bytes) exceeds 28 KiB gate`);
             for (const entry of listed) {
                 const schemaBytes = Buffer.byteLength(JSON.stringify(entry.inputSchema), "utf8");
                 assert.ok(schemaBytes <= 2560, `${entry.name} schema (${schemaBytes} bytes) exceeds 2.5 KiB gate`);
@@ -65,6 +72,11 @@ const validator = new AjvJsonSchemaValidator();
             );
             assert.ok(configBytes < 1536, `workspace_config schema (${configBytes} bytes) must stay compact`);
             assert.ok(Buffer.byteLength(INSTRUCTIONS, "utf8") <= 1536, "server instructions stay within 1.5 KiB");
+            // Native domain-paged tools must not also advertise conflicting resultCursor paging.
+            for (const name of ["variables_list", "peripherals_list", "svd_list", "debug_inspect"]) {
+                const props = tools.TOOLS.find((tool) => tool.name === name).inputSchema.properties;
+                assert.strictEqual(props.resultCursor, undefined, `${name} uses native paging, not resultCursor`);
+            }
         }
     );
 
@@ -93,18 +105,16 @@ const validator = new AjvJsonSchemaValidator();
         assert.strictEqual(byName.workspace_list.readOnlyHint, true);
         assert.strictEqual(byName.workspace_status.readOnlyHint, true);
         assert.strictEqual(byName.workspace_config.readOnlyHint, false);
-        assert.strictEqual(byName.cubemx_init.readOnlyHint, false);
-        assert.strictEqual(byName.cubemx_init.destructiveHint, true);
+        assert.strictEqual(byName.workspace_sync.readOnlyHint, false);
+        assert.strictEqual(byName.workspace_sync.destructiveHint, false);
         assert.strictEqual(byName.chip_read.readOnlyHint, true);
         assert.strictEqual(byName.chip_read.idempotentHint, false, "hardware reads are not retry-safe");
         for (const name of [
-            "project_build",
             "flash_program",
             "variables_write",
             "peripherals_write",
             "rtt_write",
             "cubemx_generate",
-            "cubemx_init",
             "debug_control",
             "target_control",
             "chart_history_clear"
@@ -354,12 +364,17 @@ const validator = new AjvJsonSchemaValidator();
             () => tool("sampling_control").request({ action: "configure", frequencyHz: 20, intervalMs: 50 }),
             { code: "INVALID_PARAMS" }
         );
-        for (const prop of ["cpn", "mcu", "content", "directory"]) {
-            assert.ok(
-                tool("cubemx_init").inputSchema.properties[prop].description,
-                `cubemx_init.${prop} must document its mode`
-            );
-        }
+        // workspace_sync validates booleans and requires at least one enabled sync action.
+        assert.strictEqual(check("workspace_sync", {}), true);
+        assert.strictEqual(check("workspace_sync", { saveDocuments: true, refreshElf: false }), true);
+        assert.deepStrictEqual(tool("workspace_sync").request({}), {
+            method: "workspace.sync",
+            params: { saveDocuments: false, refreshElf: true },
+            timeoutMs: 60000
+        });
+        assert.throws(() => tool("workspace_sync").request({ saveDocuments: false, refreshElf: false }), {
+            code: "INVALID_PARAMS"
+        });
         const hash = "a".repeat(64);
         assert.strictEqual(
             check("cubemx_query", {
@@ -422,7 +437,7 @@ const validator = new AjvJsonSchemaValidator();
         assert.strictEqual(tool("svd_download").request({}).timeoutMs, 300000);
     });
 
-    await scenario("Route CubeMX inspect, query, prepare, generate, operation, and workspace init", () => {
+    await scenario("Route CubeMX inspect, query, prepare, generate, and operation", () => {
         const tool = (name) => tools.TOOLS.find((item) => item.name === name);
         const schema = (name) => validator.getValidator(tool(name).inputSchema);
 
@@ -519,11 +534,6 @@ const validator = new AjvJsonSchemaValidator();
             params: { operationId: "op-1" }
         });
         assert.throws(() => tool("cubemx_operation").request({ action: "cancel" }), { code: "INVALID_PARAMS" });
-
-        assert.strictEqual(schema("cubemx_init")({ name: "demo", cpn: "STM32F407VGT6" }).valid, true);
-        assert.strictEqual(schema("cubemx_init")({ name: "demo", mcu: "STM32F407VGTx", directory: "fw" }).valid, true);
-        assert.strictEqual(schema("cubemx_init")({ name: "demo" }).valid, false);
-        assert.strictEqual(tool("cubemx_init").request({ name: "demo", cpn: "STM32F407VGT6" }).method, "cubemx.init");
     });
 
     await scenario("Translate target, memory, peripheral, and sampling duration boundaries", () => {
@@ -555,7 +565,7 @@ const validator = new AjvJsonSchemaValidator();
                 error.code === "SAMPLE_DURATION_TOO_LONG" &&
                 error.retryable === false &&
                 error.details.maxDurationMs === 1500000 &&
-                error.suggestedActions.some((action) => action.includes("chart_export_csv"))
+                String(error.hint || "").includes("chart_export_csv")
         );
     });
 
@@ -630,8 +640,10 @@ const validator = new AjvJsonSchemaValidator();
         assert.equal(tool("cubemx_inspect").request({ mode: "status", summary: false }).params.summary, false);
         const reply = results.failure(new Error("failed"));
         const visible = JSON.parse(reply.content[0].text);
-        assert.deepEqual(visible.nextActions, reply.structuredContent.error.suggestedActions);
-        assert.ok(!visible.error.suggestedActions);
+        assert.deepEqual(visible, reply.structuredContent);
+        assert.equal(visible.nextActions, undefined);
+        assert.equal(visible.error.suggestedActions, undefined);
+        assert.equal(visible.error.likelyCause, undefined);
     });
 
     await scenario("Shorten oversized text into valid JSON while preserving control keys", () => {
@@ -646,8 +658,7 @@ const validator = new AjvJsonSchemaValidator();
             status: "partial",
             nextCursor: longCursor,
             failedIndices: [1, 3, 5],
-            nextActions: ["Call chart_history_query again with cursor"],
-            error: { code: "PARTIAL_FAILURE", retryable: true, message: "some failed" },
+            error: { code: "PARTIAL_FAILURE", retryable: true, message: "some failed", hint: "Retry with cursor." },
             count: 5000,
             samples,
             log: "y".repeat(100000)
@@ -657,7 +668,7 @@ const validator = new AjvJsonSchemaValidator();
         const text = full.content[0].text;
         assert.ok(text.length <= results.MAX_TEXT, `${text.length}`);
         const parsed = JSON.parse(text);
-        assert.match(parsed.textTruncated, /structuredContent holds the full result/);
+        assert.match(parsed.textTruncated, /Shortened from \d+ characters/);
         assert.strictEqual(parsed.ok, false);
         assert.strictEqual(parsed.tool, "chart_history_query");
         assert.strictEqual(parsed.action, "chart.history.query");
@@ -665,9 +676,9 @@ const validator = new AjvJsonSchemaValidator();
         assert.strictEqual(parsed.status, "partial");
         assert.strictEqual(parsed.nextCursor, longCursor, "nextCursor must not be truncated");
         assert.deepStrictEqual(parsed.failedIndices, [1, 3, 5], "failedIndices must not be truncated");
-        assert.deepStrictEqual(parsed.nextActions, ["Call chart_history_query again with cursor"]);
         assert.strictEqual(parsed.error.code, "PARTIAL_FAILURE");
         assert.strictEqual(parsed.error.retryable, true);
+        assert.strictEqual(parsed.error.hint, "Retry with cursor.");
         assert.strictEqual(parsed.count, 5000);
         assert.deepStrictEqual(parsed.samples[0], samples[0]);
         assert.match(parsed.samples.at(-1), /^… \d+ more items$/);

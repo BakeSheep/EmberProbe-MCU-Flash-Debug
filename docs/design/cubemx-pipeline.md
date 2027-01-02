@@ -75,14 +75,14 @@ Agent 展示工程和变更计划，等待用户明确答复后提交绑定计�
 | 操作 | MCP 工具 |
 | --- | --- |
 | 查看芯片、外设、引脚与导出设置 | `cubemx_inspect` |
-| 运行只读查询（经典 `.ioc` 读本地 `db/mcu` XML；CubeMX2 跑后端 CLI） | `cubemx_query`（支持 `candidateHash`、`filter` 与 `full`） |
-| 在暂存副本准备或追加配置变更 | `cubemx_prepare`（`operations`，可选父 `candidateHash`） |
+| 运行 CubeMX2 只读查询（仅 `.ioc2` 后端 CLI） | `cubemx_query`（支持 `candidateHash`、`filter` 与 `full`） |
+| 在暂存副本准备或追加配置变更 | `cubemx_prepare`（`operations` 或 `.ioc` 变更，可选父 `candidateHash`） |
 | 按确认计划生成 | `cubemx_generate`（`candidateHash`，`wait: true/false`） |
-| 检查一致性 | `cubemx_inspect`（`mode: "quick_check"`） / `cubemx_operation`（`action: "deep_check"`） |
+| 检查一致性或取消后台任务 | `cubemx_inspect`（`mode: "quick_check"`） / `cubemx_operation`（`action: "deep_check" | "cancel"`） |
 
 操作示例为 `{ "command": "peripherals enable", "args": { "peripheral": "USART1", "mode": "Async" } }`。选项名不带短横线，标志以 `true` 表示。宿主负责提供工程路径与端口，拒绝调用方传入 `project-path`、`port` 和 `host`。`src/services/cubemx2Commands.js` 定义允许的外设、引脚、时钟、NVIC、DMA、EXTI、中间件、软件配置和构建目标操作，也允许相关的只读实用查询。创建或删除项目、安装包、启用中间件组件、`generate` 和 `save` 由宿主管理或留给应用界面。
 
-准备阶段在新的暂存工作区依次执行操作、保存并查询 `clock get-clock-status`；同时传入父 `candidateHash` 时，先校验其完整性与工程归属，再在父候选基础上追加本批操作（经典 `.ioc` 的 `changes`/`deletions` 与 CubeMX2 的 `operations` 均支持），并继续计算相对工作区的累计语义差异。经典 `.ioc` 的 `changes`/`deletions` 接受未转义的属性键名（自动按 Java `.properties` 规则转义，拒绝疑似二次转义的键名），且 `outputPath` 仅允许与内联修改同传。结果包含各操作输出、时钟状态、`candidateHash`（增量修改时附 `parentCandidateHash`）和按主题归类的语义变更。扩展存储保留最近 20 个候选，不写工作区。任一操作或保存失败使本批全部不保存（错误详情附 `saved: false`、失败索引、已完成数及可用的 `parentCandidateHash`），父候选保持不变。`cubemx_inspect` 的 `mode: "commands"` 在 CubeMX2 `.ioc2` 返回 CLI 查询与修改命令目录，在经典 `.ioc` 返回本地 `db/mcu` XML 只读查询命令目录（7 条）与 `.ioc` 修改说明；`mode: "status"` 摘要保留诊断路径、日志路径、未就绪 IP 与 `deep_check` 摘要结果。`cubemx_operation` 的 `deep_check` 支持 `wait: true` 同步等待并拒绝误传 `operationId`。`cubemx_query` 统一返回 `{ status, succeeded, failed, results: [{ index, command, ok, data | error }] }`，支持单批部分失败，并对未过滤的大外设参数表（如 `RCC`）做条数上限截断与 `filter` 提示；对经典 `.ioc` 的 `cubemx_prepare` 还会基于本地 `db/mcu` XML 返回轻量静态预检警告（未知 IP 参数、非法 `IPParameters`、普通 GPIO 误设 `.Mode`、非规范引脚名/无效 `.Signal`，以及经典 CubeMX CLI 不会自动重算 `I2C*.Timing` 需显式设置 `CustomTiming=Enabled` 与 `Timing` 的提醒）。`cubemx_init` 初始化落盘后同步写入所有权清单（`quick_check` 立即可用），并返回新建 `iocPath`、可操作告警与当前工作区 `iocPath` 绑定状态（`configuredIocPath`、`activeProjectBound`）。
+准备阶段在新的暂存工作区依次执行操作、保存并查询 `clock get-clock-status`；同时传入父 `candidateHash` 时，先校验其完整性与工程归属，再在父候选基础上追加本批操作（经典 `.ioc` 的 `changes`/`deletions` 与 CubeMX2 的 `operations` 均支持），并继续计算相对工作区的累计语义差异。经典 `.ioc` 的 `changes`/`deletions` 接受未转义的属性键名（自动按 Java `.properties` 规则转义，拒绝疑似二次转义的键名），且 `outputPath` 仅允许与内联修改同传。结果包含各操作输出、时钟状态、`candidateHash`（增量修改时附 `parentCandidateHash`）和按主题归类的语义变更。扩展存储保留最近 20 个候选，不写工作区。任一操作或保存失败使本批全部不保存（错误详情附 `saved: false`、失败索引、已完成数及可用的 `parentCandidateHash`），父候选保持不变。`cubemx_inspect` 的 `mode: "commands"` 仅对 CubeMX2 `.ioc2` 返回 CLI 查询与修改命令目录；`mode: "status"` 摘要保留诊断路径、日志路径、未就绪 IP 与 `deep_check` 摘要结果。`cubemx_operation` 的 `deep_check` 支持 `wait: true` 同步等待并拒绝误传 `operationId`。`cubemx_query` 仅用于 CubeMX2 `.ioc2` 工程（经典 `.ioc` 返回 `CUBEMX_QUERY_UNSUPPORTED`），统一返回 `{ status, succeeded, failed, results: [{ index, command, ok, data | error }] }`，支持单批部分失败，并对未过滤的大外设参数表（如 `RCC`）做条数上限截断与 `filter` 提示。
 
 CubeMX2 的诊断区分缺少工具或应用包（`CUBEMX2_MISSING`、`CUBEMX2_BUNDLE_MISSING`）、版本或工程不符（`CUBEMX2_VERSION_MISMATCH`、`CUBEMX2_PROJECT_INVALID`、`CUBEMX2_PROJECT_REQUIRED`）、无效操作和命令失败（`CUBEMX2_OPERATION_INVALID`、`CUBEMX2_COMMAND_FAILED`）、缺包（`CUBEMX2_PACK_MISSING`）以及后端、超时或生成结果错误（`CUBEMX2_BACKEND_FAILED`、`CUBEMX2_TIMEOUT`、`CUBEMX2_OUTPUT_TOO_LARGE`、`CUBEMX2_BUILD_TARGET_MISSING`、`CUBEMX2_OUTPUT_INVALID`）。
 

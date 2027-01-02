@@ -99,6 +99,70 @@ const { ConfigurationStore } = require("../src/services/configurationStore");
             await permissions.setEnabled(false);
         }
     );
+    await scenario(
+        "Unified AgentAuthorizationPolicy governs all five authorization services consistently",
+        async () => {
+            const { AgentAuthorizationPolicy } = require("../src/services/agentAuthorizationPolicy");
+            const { FlashAuthorization } = require("../src/flashAuthorization");
+            const { WriteAuthorization } = require("../src/writeAuthorization");
+            const { PeripheralWriteAuthorization } = require("../src/peripheralWriteAuthorization");
+            const { RttInputAuthorization } = require("../src/rttInputAuthorization");
+            const { CubeMxAuthorization } = require("../src/cubemxAuthorization");
+
+            let trusted = true;
+            let enabled = true;
+            let full = true;
+            const policy = new AgentAuthorizationPolicy({
+                isTrusted: () => trusted,
+                isAgentEnabled: () => enabled,
+                isFullAccess: () => full
+            });
+            const storage = { get: () => undefined, update: async () => {} };
+            const flashAuth = new FlashAuthorization({ storage, policy });
+            const writeAuth = new WriteAuthorization(storage, { policy });
+            const peripheralAuth = new PeripheralWriteAuthorization({ policy });
+            const rttAuth = new RttInputAuthorization(storage, { policy });
+            const cubeAuth = new CubeMxAuthorization(storage, { policy });
+
+            const flashPlan = {
+                operation: "flash.execute",
+                elf: { path: "/ws/app.elf", sha256: "a".repeat(64) },
+                target: "target/stm32f4x.cfg",
+                probe: "interface/stlink.cfg",
+                probeSerial: "SER01",
+                openocd: "openocd"
+            };
+            const writePlan = {
+                elfResult: { elf: { path: "/ws/app.elf", sha256: "a".repeat(64) } },
+                connection: { probe: "stlink.cfg", target: "stm32f4x.cfg", probeSerial: "SER01", transport: "swd" },
+                items: [{ name: "g", address: 0x20000000, type: "u32", size: 4, bytes: Buffer.alloc(4), value: 1 }]
+            };
+            const rttPlan = { identity: "id1", trust: { channel: 0 }, anonymous: false, preview: {} };
+            const cubePlan = { identity: "id1", trust: { ioc: "/ws/a.ioc" } };
+
+            assert.strictEqual(flashAuth.isFullyAllowed(flashPlan), true);
+            assert.strictEqual(writeAuth.authorize(writePlan, {}).mode, "full");
+            assert.strictEqual(peripheralAuth.request({ svd: {}, items: [] }).mode, "full");
+            assert.strictEqual(rttAuth.request(rttPlan).mode, "full");
+            assert.strictEqual(cubeAuth.request(cubePlan).mode, "full");
+
+            // Disabling workspace trust or Agent access revokes full-access across all five classes.
+            trusted = false;
+            assert.strictEqual(flashAuth.isFullyAllowed(flashPlan), false);
+            assert.strictEqual(writeAuth.authorize(writePlan, {}).authorized, false);
+            assert.strictEqual(peripheralAuth.request({ svd: {}, items: [] }).confirmationRequired, true);
+            assert.strictEqual(rttAuth.request(rttPlan).confirmationRequired, true);
+            assert.strictEqual(cubeAuth.request(cubePlan).confirmationRequired, true);
+
+            trusted = true;
+            enabled = false;
+            assert.strictEqual(flashAuth.isFullyAllowed(flashPlan), false);
+            assert.strictEqual(writeAuth.authorize(writePlan, {}).authorized, false);
+            assert.strictEqual(peripheralAuth.request({ svd: {}, items: [] }).confirmationRequired, true);
+            assert.strictEqual(rttAuth.request(rttPlan).confirmationRequired, true);
+            assert.strictEqual(cubeAuth.request(cubePlan).confirmationRequired, true);
+        }
+    );
     console.log("Workspace Agent full-access grants, revocation and UI-only authorization passed");
 })().catch((error) => {
     console.error(error);

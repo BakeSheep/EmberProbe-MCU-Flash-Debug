@@ -48,7 +48,7 @@ Agent 访问按工作区开启，工作区必须受信任。在侧栏“Agent �
 
 默认关闭，只保存在当前工作区，只能在侧栏开启，Agent 不能自己打开。需要受信任的工作区，开启时同时启用 Agent 访问。关闭后恢复逐次确认，Agent 连接和已有的授权保留，已开始的操作不会取消。
 
-开启后，烧录、Flash 校验、修改变量和外设寄存器、RTT 输入、CubeMX 生成与工程初始化、敏感设置更新以及工程构建均不再逐次确认或弹窗。
+开启后，烧录、Flash 校验、修改变量和外设寄存器、RTT 输入、CubeMX 生成以及敏感设置更新均不再逐次确认或弹窗。
 
 仍然保留的检查：
 
@@ -152,21 +152,22 @@ EmberProbe 随扩展提供 MCP 服务器，让支持 MCP 的 Agent 客户端直�
 
 ### 选择工程
 
-单工程可以从工程目录直接调用。多窗口或任意目录下可先调用 `workspace_list` 获取稳定的 `workspaceId`，后续工具统一传入该 `workspaceId`。`workspaceId` 仅绑定目标窗口，配置、编译、切换探针或单步调试都不会让它失效。用 `workspace_status` 按需读取概览、配置、能力、权限、构建、采样、RTT 或调试状态；如果 `pending` 为真，`backend` 是当前后端，`requestedBackend` 是等待切换的后端，请等切换完成后再核对目标。
+单工程可以从工程目录直接调用。多窗口或任意目录下可先调用 `workspace_list` 获取稳定的 `workspaceId`，后续工具统一传入该 `workspaceId`。`workspaceId` 仅绑定目标窗口，配置、编译、切换探针或单步调试都不会让它失效。用 `workspace_status` 按需读取概览、配置、能力、权限、采样、RTT 或调试状态；如果 `pending` 为真，`backend` 是当前后端，`requestedBackend` 是等待切换的后端，请等切换完成后再核对目标。
 
-### 在空工作区或子目录初始化工程
+### 编译与同步工作区
 
-1. 在已信任且启用 Agent 访问的 IDE 窗口中，可调用 `cubemx_init` 在工作区根目录或其空相对子目录内新建 STM32 工程，使用你在 IDE 设置中配置的 `emberprobe.cubemxPath` 或 `emberprobe.cubemx2Path`。
-2. CubeMX2 传完整 MCU 订货号 `cpn`（例如 `STM32C593RET6`），复用本地安装与固件包创建工程并生成驱动。经典 CubeMX 可传 `mcu`（例如 `STM32F407VGTx`）或已核对的完整 `.ioc` 文本 `content`。初始化不会下载工具或替你接受许可。
-3. 初始化结果会同时返回新建 `iocPath` 及当前工作区绑定状态；如果工作区尚未绑定到该工程，先通过 `workspace_config` 更新 `iocPath` 再继续查询或配置。
-3. 生成后可直接调用 `project_build` 保存工作区文件并编译工程（已配置工程可省略 `preset`），构建失败会返回脱敏的编译器诊断尾部。
-4. 用 `workspace_status`（`sections: ["discover"]`）查看候选 ELF、`.ioc`/`.ioc2` 与脚本，再用 `workspace_config` 更新绑定；用 `probe_list` 和 `probe_select` 选择调试器，用 `flash_plan` 预览，获批后调用 `flash_program` 烧录。需要不重启直接附加调试时，调用 `debug_control` 并传 `action: "attach"`。
+EmberProbe 不替 Agent 锁定构建系统，编译由 Agent 直接在自己的终端运行工程命令（CMake、Make、Cargo、Zephyr west 等）：
+
+1. 构建前如需确保编辑器中的未保存修改落盘，调用 `workspace_sync`（`saveDocuments: true`）。
+2. Agent 使用终端完成编译。
+3. 构建完成后调用 `workspace_sync`（`refreshElf: true`）刷新已绑定的 ELF 符号索引；如果是新工程或 ELF 路径变更，可用 `workspace_status`（`sections: ["discover"]`）查看候选 ELF 与脚本，再用 `workspace_config` 更新绑定。
+4. 用 `probe_list` 和 `probe_select` 选择调试器，用 `flash_plan` 预览，获批后调用 `flash_program` 烧录。需要不重启直接附加调试时，调用 `debug_control` 并传 `action: "attach"`。
 
 ### 读取详情和续页
 
 - `peripherals_list` 默认每页最多 50 个寄存器。带上原筛选条件，用返回的 `nextStart` 作为下次的 `start`。需要解码位域时给 `peripherals_list` 或 `peripherals_read` 传 `includeFields: true`。
-- `cubemx_query` 默认精简参数列表。修改配置前，可传 `full: true` 查看枚举和条件。`cubemx_inspect` 查询操作状态时默认给摘要，传 `summary: false` 查看完整记录。
-- 如果返回 `resultCursor`，请在 10 分钟内用同一个工具续读，只传该游标和原来使用的 `workspaceId`。先取完这一批，再按 `nextStart` 翻页。续读不会重新采样或生成候选。快照可能因缓存已满而提前失效，调试继续运行后请重新检查停点。
+- `cubemx_query` 适用于 `.ioc2` 工程，默认精简参数列表；修改配置前可传 `full: true` 查看枚举和条件。`cubemx_inspect` 查询操作状态时默认给摘要，传 `summary: false` 查看完整记录。
+- 如果批量工具返回 `resultCursor`，请在 5 分钟内用同一个工具续读，只传该游标和原来使用的 `workspaceId`。续读不会重新采样或生成候选。快照可能因缓存已满而提前失效，调试继续运行后请重新检查停点。
 
 ### 读取已有采样
 
@@ -182,15 +183,15 @@ EmberProbe 随扩展提供 MCP 服务器，让支持 MCP 的 Agent 客户端直�
 
 ### 工具
 
-MCP 固定提供 41 个工具和 6 个工作流提示，按功能分为三类：
+MCP 默认提供 35 个核心与调试工具；检测到工作区包含 `.ioc`/`.ioc2` 工程（或通过 `EMBERPROBE_MCP_TOOLSETS` 显式启用 `cubemx`）时自动扩展为 40 个工具，按功能分为三类：
 
 | 分类   | 工具                                                                                             |
 | ------ | ------------------------------------------------------------------------------------------------ |
-| 基础   | 工作区状态/配置/构建、探针与芯片、故障读取、ELF 分析、烧录与校验、变量读写与采样、历史与 CSV、外设、RTT |
+| 基础   | 工作区状态/配置/同步、探针与芯片、故障读取、ELF 分析、烧录与校验、变量读写与采样、历史与 CSV、外设、RTT |
 | 调试   | 调试启停与执行控制、现场检查与断点、表达式求值、内存读取、FreeRTOS 任务                          |
-| CubeMX | 工程初始化、检查与命令清单、只读查询、候选准备、代码生成、深度校验与取消                         |
+| CubeMX | 工程检查与命令清单、CubeMX2 只读查询、候选准备、代码生成、深度校验与取消（仅 CubeMX 工作区按需显示） |
 
-另有六个工作流提示：`flash`、`fault_triage`、`variable_debug`、`rtos_inspect`、`rtt_logging`、`cubemx_generate`。
+另有工作流提示：`flash`、`fault_triage`、`variable_debug`、`rtos_inspect`、`rtt_logging`（以及 CubeMX 工作区下的 `cubemx_generate`）。
 
 Agent 可以启动、配置、录制和停止 [RTT](flash-debug.md#rtt-日志)，通过 `rtt_read`（可选 `waitMs` 等待新日志到达）读取固件输出，并在你确认后通过 `rtt_write` 向固件发送文本或原始字节（写入结果同时返回游标便于衔接读取）。Agent 发送的文本会以 `[Agent]` 标记显示在 RTT 终端中。
 
@@ -212,7 +213,7 @@ MCP 还可以[调整采样设置、管理波形窗口的观察列表和历史](v
 
 Agent 也可以在内置调试器暂停时用 `debug_breakpoints` 设置、启停和删除[数据断点](flash-debug.md#数据断点查出是谁修改了变量)。这些断点与侧边栏的数据断点是同一组，可以在侧边栏中查看和删除；命中时调试状态会给出变量和新旧值。
 
-烧录、写入、RTT 输入、CubeMX 生成与工程初始化需要确认。客户端支持时以表单询问，默认选项是拒绝；不支持时在对话中确认。见 [Agent 权限](#agent-权限)。
+烧录、写入、RTT 输入与 CubeMX 生成需要确认。客户端支持时以表单询问，默认选项是拒绝；不支持时在对话中确认。见 [Agent 权限](#agent-权限)。
 
 ### 限制
 

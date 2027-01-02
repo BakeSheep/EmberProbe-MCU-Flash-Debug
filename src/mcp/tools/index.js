@@ -39,17 +39,15 @@ const TOOLS = [
     ...CUBEMX_TOOLS
 ];
 
-// Only these tools accept snapshot continuation. Cursor-only calls bypass normal request construction.
+// Only batch/aggregate tools without native domain cursors accept snapshot continuation.
+// Tools with native start/count/nextStart pagination (variables_list, peripherals_list, svd_list, debug_inspect)
+// keep a single pagination mechanism to avoid cursor ambiguity.
 const paged = new Set([
     "variables_read",
-    "debug_inspect",
     "rtos_snapshot",
     "cubemx_query",
     "peripherals_read",
     "cubemx_inspect",
-    "peripherals_list",
-    "variables_list",
-    "svd_list",
     "debug_evaluate",
     "workspace_status",
     "cubemx_prepare"
@@ -69,8 +67,8 @@ for (const tool of TOOLS) {
     }
 }
 
-// Bridge routes deliberately not exposed as MCP tools (drift test requires every route to be mapped or listed here).
-const EXCLUDED_METHODS = Object.freeze([]);
+// Internal Bridge routes called directly by MCP server/preflight helpers rather than exposed as standalone tools.
+const EXCLUDED_METHODS = Object.freeze(["debug.status"]);
 
 function annotations(tool) {
     const observation = tool.methods.every((method) => OBSERVATION_METHODS.has(method)) && !tool.mutates;

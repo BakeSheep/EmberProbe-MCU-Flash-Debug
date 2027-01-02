@@ -97,6 +97,32 @@ function stallVerdict(pc, samples, symbolize) {
     return { verdict, samples: entries };
 }
 
+const EM_ARM = 40;
+const NON_CORTEX_M_TARGET = /(?:riscv|rv32|rv64|esp32|xtensa|avr|mips|aarch64|cortex-a|cortex-r)/i;
+
+function assertCortexMTarget(session, elfService) {
+    const machine = elfService?.cache?.elf?.machine ?? elfService?.lastResult?.elf?.machine;
+    if (typeof machine === "number" && machine !== EM_ARM) {
+        throw Object.assign(
+            new Error(`Paused DAP fault_read requires an ARM Cortex-M target (ELF machine=${machine})`),
+            {
+                code: "FAULT_READ_UNSUPPORTED",
+                category: "backend",
+                retryable: false
+            }
+        );
+    }
+    const cfg = session?.configuration || {};
+    const targetHint = [cfg.device, cfg.mcu, cfg.target, cfg.configFiles].flat().filter(Boolean).join(" ");
+    if (targetHint && NON_CORTEX_M_TARGET.test(targetHint)) {
+        throw Object.assign(new Error("Paused DAP fault_read is only supported on ARM Cortex-M targets"), {
+            code: "FAULT_READ_UNSUPPORTED",
+            category: "backend",
+            retryable: false
+        });
+    }
+}
+
 async function readPausedDebugFault(bridge, { faultService, elfService, functionsProvider }) {
     const { unwrapResponse } = require("./debugSessionBridge");
     const faultInfo = require("../faultInfo");
@@ -131,6 +157,8 @@ async function readPausedDebugFault(bridge, { faultService, elfService, function
         return Buffer.from(res?.data || "", "base64");
     };
     const elfLoad = elfService?.load?.().catch(() => null);
+    await elfLoad;
+    assertCortexMTarget(session, elfService);
     const [icsrBlock, faultBlock] = await Promise.all([readBlock(0xe000ed04, 8), readBlock(0xe000ed24, 24)]);
     const values = {};
     const registers = {};
@@ -175,7 +203,11 @@ async function readPausedDebugFault(bridge, { faultService, elfService, function
             if (Number.isInteger(frameId)) {
                 const scopesRes = unwrapResponse(await session.customRequest("scopes", { frameId }));
                 guard();
-                const regScope = (scopesRes?.scopes || []).find((s) => s.name === "Registers" && s.variablesReference);
+                const regScope = (scopesRes?.scopes || []).find(
+                    (s) =>
+                        s.variablesReference &&
+                        (s.presentationHint === "registers" || /register/i.test(String(s.name || "")))
+                );
                 if (regScope) {
                     const varsRes = unwrapResponse(
                         await session.customRequest("variables", {

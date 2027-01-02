@@ -146,78 +146,6 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
             await fs.writeFile(path.join(output, "main.c"), "baud=" + values["USART2.BaudRate"] + ";\n");
             return { log: "generated" };
         };
-        const generateDemo = async (tool, dir, name) => {
-            await fs.mkdir(path.join(dir, "Core/Src"), { recursive: true });
-            await fs.writeFile(path.join(dir, "Core/Src/main.c"), "int main(void){return 0;}");
-            return fakeRun(tool, dir, name);
-        };
-        await scenario(
-            "Workspace-scoped cubemx_init generates a classic CubeMX project in an empty subdir",
-            async () => {
-                const ws = path.join(root, "classic-init-ws");
-                await fs.mkdir(ws);
-                let fullAccess = false;
-                const initSvc = new CubeMxService({
-                    platform: "win32",
-                    storage,
-                    storageDir: path.join(root, "classic-init-storage"),
-                    stagingDir: path.join(root, "classic-init-staging"),
-                    fullAccess: () => fullAccess,
-                    installation: async () => tool,
-                    config: () => ({ cubemxPath: tool.executable }),
-                    roots: () => [ws],
-                    run: generateDemo
-                });
-                const args = { directory: "empty", name: "demo", content };
-                await assert.rejects(initSvc.init({ ...args, name: "other" }), { code: "CUBEMX_IOC_INVALID" });
-                const proposal = await initSvc.init(args);
-                assert.match(proposal.preview.contentSha256, /^[a-f0-9]{64}$/);
-                await assert.rejects(
-                    initSvc.init({
-                        ...args,
-                        content: content.replace("9600", "115200"),
-                        confirmationId: proposal.confirmationId
-                    }),
-                    { code: "CUBEMX_CONFIRMATION_INVALID" }
-                );
-                const first = await initSvc.init(args);
-                assert.strictEqual(first.confirmationRequired, true);
-                assert.deepStrictEqual(await fs.readdir(ws), []);
-                const result = await initSvc.init({ ...args, confirmationId: first.confirmationId });
-                assert.strictEqual(result.initialized, true);
-                assert.strictEqual(result.generated, true);
-                assert.strictEqual(await fs.readFile(path.join(ws, "empty", "main.c"), "utf8"), "baud=9600;\n");
-                await assert.rejects(initSvc.init(args), { code: "PROJECT_NOT_EMPTY" });
-                fullAccess = true;
-                let abort;
-                initSvc.options.run = async (...params) => {
-                    const result = await generateDemo(...params);
-                    abort();
-                    return result;
-                };
-                const retry = { directory: "auto", name: "demo", content };
-                await assert.rejects(
-                    initSvc.init(retry, {
-                        onAbort: (fn) => {
-                            abort = fn;
-                        }
-                    }),
-                    { code: "CUBEMX_CANCELLED" }
-                );
-                if (process.platform !== "win32") {
-                    initSvc.options.run = async (...params) => {
-                        const result = await generateDemo(...params);
-                        await fs.symlink("main.c", path.join(params[1], "zzz"));
-                        return result;
-                    };
-                    await assert.rejects(initSvc.init(retry), { code: "CUBEMX_OUTPUT_INVALID" });
-                }
-                initSvc.options.run = generateDemo;
-                const direct = await initSvc.init(retry);
-                assert.strictEqual(direct.initialized, true);
-                assert.strictEqual(direct.authorization.mode, "full");
-            }
-        );
         const service = new CubeMxService({
             platform: "win32",
             storage,
@@ -597,41 +525,8 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
             };
         assert((await runCubeMx(tool, runnerDir, "demo.ioc", { spawn: spawn("ok") })).log.includes("successfully"));
         await scenario(
-            "Workspace cubemx_init rejects invalid MCU names, conflicting modes, and symlink escapes; inline cubemx_prepare stages by candidateHash",
+            "Inline cubemx_prepare stages by candidateHash and classic .ioc rejects cubemx_query",
             async () => {
-                const ws = path.join(root, "classic-val-ws");
-                await fs.mkdir(ws);
-                const outside = path.join(root, "outside-dir");
-                await fs.mkdir(outside);
-                const link = path.join(ws, "escape-link");
-                await fs.symlink(outside, link).catch(() => {});
-                const initSvc = new CubeMxService({
-                    platform: "win32",
-                    storage,
-                    storageDir: path.join(root, "classic-val-storage"),
-                    stagingDir: path.join(root, "classic-val-staging"),
-                    fullAccess: () => true,
-                    installation: async () => tool,
-                    config: () => ({ cubemxPath: tool.executable }),
-                    roots: () => [ws],
-                    run: generateDemo
-                });
-                await assert.rejects(initSvc.init({ directory: "a", name: "demo", mcu: "STM32F407VGTx\nexit" }), {
-                    code: "PROJECT_INIT_INVALID"
-                });
-                await assert.rejects(initSvc.init({ directory: "a", name: "demo", mcu: "STM32F407VGTx", content }), {
-                    code: "PROJECT_INIT_INVALID"
-                });
-                if (
-                    await fs.lstat(link).then(
-                        () => true,
-                        () => false
-                    )
-                ) {
-                    await assert.rejects(initSvc.init({ directory: "escape-link/sub", name: "demo", content }), {
-                        code: "PATH_OUTSIDE_WORKSPACE"
-                    });
-                }
                 // Classic cubemx_prepare supports inline changes without polluting the workspace with candidate files,
                 // supports incremental chaining via candidateHash, rejects pre-escaped keys, and rejects orphan outputPath.
                 const prepared = await service.prepare({ summary: true, changes: { "USART2.BaudRate": "230400" } });
@@ -677,126 +572,11 @@ const rejects = (fn, code) => assert.rejects(fn, (error) => error.code === code)
                 });
                 const commands = await service.inspect({ mode: "commands" });
                 assert.strictEqual(commands.generator, "cubemx");
-                assert.ok(commands.query.some((item) => item.command === "pinout pin"));
+                assert.deepStrictEqual(commands.query, []);
                 assert.deepStrictEqual(commands.mutating, []);
-                assert.match(commands.note, /cubemx_query/);
-
-                // Classic MCU init calls runCubeMx with positional arguments (createMcu then generate).
-                const recordedScripts = [];
-                const classicSpawn = (_cmd, args) => {
-                    const child = new EventEmitter();
-                    child.stdout = new EventEmitter();
-                    child.stderr = new EventEmitter();
-                    child.kill = () => {};
-                    const scriptFile = args[args.length - 1];
-                    setImmediate(async () => {
-                        const text = await fs.readFile(scriptFile, "utf8");
-                        recordedScripts.push(text);
-                        const dir = path.dirname(scriptFile);
-                        if (text.includes("load STM32F407VGTx")) {
-                            await fs.writeFile(
-                                path.join(dir, "demo.ioc"),
-                                [
-                                    "Mcu.Name=STM32F407V(E-G)Tx",
-                                    "Mcu.UserName=STM32F407VGTx",
-                                    "Mcu.CPN=STM32F407VGT6",
-                                    "MxCube.Version=6.12.0",
-                                    "ProjectManager.ProjectName=demo",
-                                    "ProjectManager.TargetToolchain=CMake",
-                                    "ProjectManager.KeepUserCode=true",
-                                    "ProjectManager.UnderRoot=true",
-                                    ""
-                                ].join("\n")
-                            );
-                        } else if (text.includes("project generate")) {
-                            await fs.mkdir(path.join(dir, "Core/Src"), { recursive: true });
-                            await fs.writeFile(path.join(dir, "Core/Src/main.c"), "int main(void){return 0;}\n");
-                        }
-                        child.stdout.emit("data", "Code generation successfully completed\n");
-                        child.emit("close", 0, null);
-                    });
-                    return child;
-                };
-                let activeInitIoc = "";
-                const mcuInitSvc = new CubeMxService({
-                    platform: "win32",
-                    storage,
-                    storageDir: path.join(root, "classic-mcu-storage"),
-                    stagingDir: path.join(root, "classic-mcu-staging"),
-                    fullAccess: () => true,
-                    installation: async () => tool,
-                    config: () => ({ cubemxPath: tool.executable, iocPath: activeInitIoc }),
-                    roots: () => [ws],
-                    spawn: classicSpawn
+                await assert.rejects(service.query({ operations: [{ command: "peripherals list" }] }), {
+                    code: "CUBEMX_QUERY_UNSUPPORTED"
                 });
-                const created = await mcuInitSvc.init({ directory: "by-mcu", name: "demo", mcu: "STM32F407VGTx" });
-                assert.strictEqual(created.initialized, true);
-                assert.strictEqual(created.generated, true);
-                assert.strictEqual(created.iocPath, path.join(ws, "by-mcu", "demo.ioc"));
-                activeInitIoc = created.iocPath;
-                const initQuickCheck = await mcuInitSvc.inspect({ mode: "quick_check" });
-                assert.strictEqual(initQuickCheck.status, "consistent");
-                assert.strictEqual(initQuickCheck.iocChanged, false);
-                assert.deepStrictEqual(initQuickCheck.drift, []);
-                assert.strictEqual(recordedScripts.length, 2);
-                assert.ok(recordedScripts[0].includes("popupwrapper set"));
-                assert.ok(recordedScripts[0].includes('popupwrapper record_answer "Project Manager Settings" CLOSE'));
-                assert.ok(
-                    recordedScripts[0].includes(
-                        'popupwrapper record_answer "New STM32Cube firmware version available" CLOSE'
-                    )
-                );
-                assert.ok(recordedScripts[0].includes("load STM32F407VGTx"));
-                assert.ok(recordedScripts[0].includes("config saveas "));
-                assert.ok(!recordedScripts[0].includes("config save "));
-                assert.ok(recordedScripts[1].includes("popupwrapper set"));
-                assert.ok(recordedScripts[1].includes('popupwrapper record_answer "Project Manager Settings" CLOSE'));
-                assert.ok(recordedScripts[1].includes("project generate"));
-                assert.strictEqual(
-                    await fs.readFile(path.join(ws, "by-mcu", "Core/Src/main.c"), "utf8"),
-                    "int main(void){return 0;}\n"
-                );
-                // When CubeMX2 is also configured, a failed classic mcu init hints to retry with cpn.
-                const hintInitSvc = new CubeMxService({
-                    platform: "linux",
-                    storage: { get: () => undefined, update: async () => {} },
-                    storageDir: path.join(root, "classic-hint-storage"),
-                    stagingDir: path.join(root, "classic-hint-staging"),
-                    fullAccess: () => true,
-                    installation: async () => tool,
-                    config: () => ({ cubemxPath: tool.executable, cubemx2Path: "/opt/cubemx2/stm32cubemx2" }),
-                    roots: () => [ws],
-                    run: async () => {
-                        throw Object.assign(new Error("MCU not found"), { code: "CUBEMX_GENERATION_FAILED" });
-                    }
-                });
-                await assert.rejects(
-                    hintInitSvc.init({ directory: "c5-hint", name: "demo", mcu: "STM32C593RGT6" }),
-                    (error) => {
-                        assert.strictEqual(error.code, "CUBEMX_GENERATION_FAILED");
-                        assert.match(error.details.hint, /cpn="STM32C593RGT6"/);
-                        assert.match(error.suggestedActions[0], /cpn="STM32C593RGT6"/);
-                        return true;
-                    }
-                );
-                const onlyCubeMx2Svc = new CubeMxService({
-                    platform: "linux",
-                    storage: { get: () => undefined, update: async () => {} },
-                    storageDir: path.join(root, "classic-only2-storage"),
-                    stagingDir: path.join(root, "classic-only2-staging"),
-                    fullAccess: () => true,
-                    config: () => ({ cubemx2Path: "/opt/cubemx2/stm32cubemx2" }),
-                    roots: () => [ws]
-                });
-                await assert.rejects(
-                    onlyCubeMx2Svc.init({ directory: "c5-preflight", name: "demo", mcu: "STM32C593RGT6" }),
-                    (error) => {
-                        assert.strictEqual(error.code, "PROJECT_TOOL_REQUIRED");
-                        assert.strictEqual(error.stage, "preflight");
-                        assert.match(error.suggestedActions[0], /cpn="STM32C593RGT6"/);
-                        return true;
-                    }
-                );
             }
         );
         const scriptPath = path.join(runnerDir, ".emberprobe-cubemx-script.txt");

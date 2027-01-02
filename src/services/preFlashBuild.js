@@ -5,10 +5,6 @@ const { spawn } = require("child_process");
 const { leavesDirectory } = require("../fileIdentity");
 const { frontendConfiguration } = require("./frontendSettings");
 
-const CMAKE_PRESET = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
-function validCmakePreset(value) {
-    return typeof value === "string" && CMAKE_PRESET.test(value);
-}
 const CMAKE_TOOLS_EXTENSION_ID = "ms-vscode.cmake-tools";
 const MAX_PARENT_SEARCH_DEPTH = 5;
 const CANDIDATE_BUILD_DIRS = Object.freeze([
@@ -89,9 +85,9 @@ function canonicalOrResolved(target) {
     }
 }
 
-async function saveWorkspaceDocuments(vscode, workspaceRoot) {
+async function saveWorkspaceDocuments(vscode, workspaceRoot, options = {}) {
     const workspace = vscode?.workspace;
-    if (!workspace) return;
+    if (!workspace) return { savedDocuments: 0, skippedUntitled: 0 };
     if (typeof workspace.saveWorkspaceDocuments === "function") {
         const ok = await workspace.saveWorkspaceDocuments(workspaceRoot);
         if (ok === false) {
@@ -99,13 +95,19 @@ async function saveWorkspaceDocuments(vscode, workspaceRoot) {
                 stage: "save"
             });
         }
-        return;
+        return { savedDocuments: 0, skippedUntitled: 0 };
     }
     if (Array.isArray(workspace.textDocuments) && workspaceRoot) {
         const rootReal = canonicalOrResolved(workspaceRoot);
+        let savedDocuments = 0;
+        let skippedUntitled = 0;
         for (const doc of workspace.textDocuments) {
             if (!doc?.isDirty) continue;
             if (doc.isUntitled) {
+                if (options.skipUntitled) {
+                    skippedUntitled++;
+                    continue;
+                }
                 throw createBuildError(
                     "flash.saveFailed",
                     "Could not save all files before building: untitled dirty document",
@@ -126,14 +128,16 @@ async function saveWorkspaceDocuments(vscode, workspaceRoot) {
                     { stage: "save", file: path.relative(rootReal, docReal) }
                 );
             }
+            savedDocuments++;
         }
-        return;
+        return { savedDocuments, skippedUntitled };
     }
     if ((await workspace.saveAll?.(false)) === false) {
         throw createBuildError("flash.saveFailed", "Could not save all files before building", undefined, {
             stage: "save"
         });
     }
+    return { savedDocuments: 0, skippedUntitled: 0 };
 }
 
 function hasCmakeCache(dir, existsSync) {
@@ -315,43 +319,10 @@ function runCmakeCliBuild({
     });
 }
 
-const CMAKE_PRESET_FILES = Object.freeze(["CMakePresets.json", "CMakeUserPresets.json"]);
-const MAX_PRESETS_FILE_BYTES = 512 * 1024;
-const MAX_REPORTED_PRESETS = 20;
-
-function readCmakePresets(workspaceRoot, deps = {}) {
-    if (!workspaceRoot) return [];
-    const existsSync = deps.existsSync || fs.existsSync;
-    const readFileSync = deps.readFileSync || fs.readFileSync;
-    const statSync = deps.statSync || fs.statSync;
-    const configure = new Set();
-    const build = new Set();
-    for (const fileName of CMAKE_PRESET_FILES) {
-        const filePath = path.join(workspaceRoot, fileName);
-        if (!existsSync(filePath)) continue;
-        let parsed;
-        try {
-            if (!deps.readFileSync && statSync(filePath).size > MAX_PRESETS_FILE_BYTES) continue;
-            parsed = JSON.parse(readFileSync(filePath, "utf8"));
-        } catch {
-            continue;
-        }
-        for (const entry of Array.isArray(parsed?.configurePresets) ? parsed.configurePresets : []) {
-            if (entry && entry.hidden !== true && validCmakePreset(entry.name)) configure.add(entry.name);
-        }
-        for (const entry of Array.isArray(parsed?.buildPresets) ? parsed.buildPresets : []) {
-            if (entry && entry.hidden !== true && validCmakePreset(entry.name)) build.add(entry.name);
-        }
-    }
-    const both = [...configure].filter((name) => build.has(name));
-    const list = both.length ? both : [...configure];
-    return list.slice(0, MAX_REPORTED_PRESETS);
-}
-
 /**
- * @param {{ host?: any, vscode?: any, elfPath?: string, context?:any, projectRoot?:string, preset?:string, assertCurrent?:()=>void, deps?: { existsSync?: typeof fs.existsSync, readFileSync?: typeof fs.readFileSync, statSync?: typeof fs.statSync, findCmakeBuildDir?: typeof findCmakeBuildDir, spawn?: typeof spawn } }} options
+ * @param {{ host?: any, vscode?: any, elfPath?: string, context?:any, projectRoot?:string, assertCurrent?:()=>void, deps?: { existsSync?: typeof fs.existsSync, findCmakeBuildDir?: typeof findCmakeBuildDir, spawn?: typeof spawn } }} options
  */
-async function runPreFlashBuild({ host, vscode, elfPath, context, projectRoot, preset, assertCurrent, deps = {} }) {
+async function runPreFlashBuild({ host, vscode, elfPath, context, projectRoot, assertCurrent, deps = {} }) {
     if (vscode?.workspace?.isTrusted === false) {
         throw createBuildError("flash.buildUntrusted", "Workspace is not trusted");
     }
@@ -364,18 +335,6 @@ async function runPreFlashBuild({ host, vscode, elfPath, context, projectRoot, p
         await saveWorkspaceDocuments(vscode, workspaceRoot);
 
         assertCurrent?.();
-        if (preset !== undefined) {
-            const root = projectRoot || workspaceRoot;
-            const cli = {
-                vscode,
-                context,
-                runner: host?._flashService?.runner,
-                buildDir: root,
-                workspaceRoot: root,
-                spawnFn: deps.spawn || spawn
-            };
-            return await runCmakePreset(cli, preset, assertCurrent);
-        }
         const cmakeTools = vscode?.extensions?.getExtension?.(CMAKE_TOOLS_EXTENSION_ID);
         let fallbackToCli = false;
         if (vscode?.workspace?.buildBeforeFlash || (cmakeTools && vscode?.commands?.executeCommand)) {
@@ -426,33 +385,15 @@ async function runPreFlashBuild({ host, vscode, elfPath, context, projectRoot, p
                         }
                     );
                 }
-                const usedCmakeToolsCommand = !vscode.workspace.buildBeforeFlash;
-                const availablePresets =
-                    usedCmakeToolsCommand && !diagnosticTail ? readCmakePresets(workspaceRoot, deps) : [];
-                const fallbackDiagnostic =
-                    usedCmakeToolsCommand && !diagnosticTail
-                        ? exitCode === -1
-                            ? availablePresets.length
-                                ? `VS Code CMake Tools returned exit code -1 without build output (usually no active kit or CMake preset). Pass an explicit preset to project_build (available: ${availablePresets.join(", ")}), or select a preset in CMake Tools.`
-                                : "VS Code CMake Tools returned exit code -1 without build output (usually no active kit or CMake preset, or CMake configure has not run). Select a kit/preset in CMake Tools or pass preset to project_build."
-                            : `VS Code CMake Tools build failed with exit code ${exitCode} without returning compiler output.${
-                                  availablePresets.length
-                                      ? ` Re-run project_build with an explicit preset (${availablePresets.join(", ")}) for CLI diagnostics.`
-                                      : " Check the IDE CMake output panel or pass an explicit preset to project_build."
-                              }`
-                        : undefined;
-                const effectiveTail = diagnosticTail || fallbackDiagnostic;
                 throw createBuildError(
                     "flash.buildFailed",
                     `CMake build failed (exit code ${exitCode})`,
                     { code: exitCode },
                     {
-                        ...(usedCmakeToolsCommand ? { tool: "cmake-tools" } : {}),
                         stage,
                         exitCode,
                         ...(buildDir ? { buildDir } : {}),
-                        ...(availablePresets.length ? { availablePresets } : {}),
-                        ...(effectiveTail ? { diagnosticTail: effectiveTail } : {})
+                        ...(diagnosticTail ? { diagnosticTail } : {})
                     }
                 );
             }
@@ -481,31 +422,10 @@ async function runPreFlashBuild({ host, vscode, elfPath, context, projectRoot, p
     }
 }
 
-// Both tool and directory come from the approved IDE or bootstrap plan.
-async function runCmakePreset(cli, preset, assertCurrent) {
-    if (!validCmakePreset(preset)) throw Object.assign(new Error("Invalid CMake preset"), { code: "INVALID_PARAMS" });
-    await runCmakeCliBuild({ ...cli, stage: "configure", preset, args: ["--preset", preset] });
-    assertCurrent?.();
-    const built = await runCmakeCliBuild({ ...cli, stage: "build", preset, args: ["--build", "--preset", preset] });
-    return {
-        tool: "cmake-cli",
-        stage: "build",
-        preset,
-        buildDir: cli.buildDir,
-        exitCode: 0,
-        code: 0,
-        ...(built.diagnosticTail ? { diagnosticTail: built.diagnosticTail } : {})
-    };
-}
-
 module.exports = {
-    CMAKE_PRESET,
     TAIL_MAX_BYTES,
-    validCmakePreset,
-    readCmakePresets,
     sanitizeBuildTail,
     saveWorkspaceDocuments,
-    runCmakePreset,
     CMAKE_TOOLS_EXTENSION_ID,
     isBuildBeforeFlashEnabled,
     isBuildRunning,

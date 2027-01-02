@@ -2,7 +2,6 @@
 const http = require("http");
 const { locate } = require("./bridgeLocator");
 const { DEFAULT_IMAGE_START_AND_STATE_TIMEOUT_MS } = require("../debug/timeouts");
-
 const { DIAGNOSTICS } = require("./diagnostics");
 const { READ_ONLY_METHODS, OBSERVATION_METHODS } = require("./methods");
 const { classifyTargetMismatch } = require("../chip/targetIdentity");
@@ -24,43 +23,38 @@ const DRIVER_SETUP_METHODS = new Set([
     "flash.verify"
 ]);
 
-// Queries that confirm the real outcome after a state-changing call times out; unlisted methods get a generic hint.
+// Status queries that confirm the real outcome after a state-changing call times out.
 const STATUS_QUERY_FOR = {
     "workspace.config": "workspace.status",
-    "project.build": "build.status",
-    "rtt.start": "rtt.status",
-    "rtt.stop": "rtt.status",
-    "rtt.configure": "rtt.status",
-    "rtt.record": "rtt.status",
+    "workspace.sync": "workspace.status",
+    "rtt.start": "workspace.status",
+    "rtt.stop": "workspace.status",
+    "rtt.configure": "workspace.status",
+    "rtt.record": "workspace.status",
     "rtt.write": "rtt.read",
     "chip.read": "probe.list",
     "fault.read": "probe.list",
     "peripherals.read": "probe.list",
     "variables.read": "probe.list",
     "variables.sample": "probe.list",
-    "variables.exportCsv": "chart.history.status",
+    "variables.exportCsv": "workspace.status",
     "cubemx.execute": "cubemx.status",
     "cubemx.start": "cubemx.status",
     "cubemx.prepare": "cubemx.status",
     "cubemx.check": "cubemx.status",
     "cubemx.cancel": "cubemx.status",
-    "cubemx.init": "workspace.status",
-    "config.set": "config.get",
     "probe.select": "probe.list",
     "probe.scan.targets": "probe.list",
-    "svd.bind": "svd.list",
     "svd.download": "svd.list",
-    "memory.source.set": "memory.source.get",
-    "debug.start": "debug.status",
-    "debug.select": "debug.status",
-    "debug.control": "debug.status",
+    "debug.start": "workspace.status",
+    "debug.control": "workspace.status",
     "target.control": "chip.read",
-    "watch.add": "watch.list",
-    "watch.remove": "watch.list",
-    "chart.history.clear": "chart.history.status",
-    "sampling.start": "sampling.status",
-    "sampling.stop": "sampling.status",
-    "sampling.configure": "sampling.status",
+    "watch.add": "workspace.status",
+    "watch.remove": "workspace.status",
+    "chart.history.clear": "workspace.status",
+    "sampling.start": "workspace.status",
+    "sampling.stop": "workspace.status",
+    "sampling.configure": "workspace.status",
     "debug.breakpoints.update": "debug.breakpoints.list",
     "peripherals.write": "peripherals.read",
     "variables.write": "variables.read",
@@ -81,71 +75,66 @@ function requiresNativeSession(operation) {
     );
 }
 
-// Diagnostic placeholders render tool and parameter names and attach the corresponding Bridge actions.
-const RENDERINGS = {
-    config: {
-        label: 'workspace_status（sections: ["config"]）与 workspace_config',
-        methods: ["workspace.status", "workspace.config"]
-    },
-    configSvd: { label: "workspace_config（svd/svdHash）", methods: ["workspace.config"] },
-    list: { label: "variables_list（query）", methods: ["variables.list"] },
-    chipRead: { label: "chip_read", methods: ["chip.read"] },
-    peripheralRead: { label: "peripherals_read", methods: ["peripherals.read"] },
-    peripheralList: { label: "peripherals_list（query）", methods: ["peripherals.list"] },
-    debugStart: { label: "debug_control（action: start/attach）", methods: ["debug.start"] },
-    debugPause: { label: "debug_control（action: pause）", methods: ["debug.control"] },
-    debugStatus: { label: 'workspace_status（sections: ["debug"]）', methods: ["debug.status"] },
-    pause: { label: "debug_control（action: pause）", methods: ["debug.control"] },
-    restart: { label: "debug_control（action: restart）", methods: ["debug.control"] },
-    stop: { label: "debug_control（action: stop）", methods: ["debug.control"] },
-    start: { label: "debug_control（action: start）", methods: ["debug.start"] },
-    thread: { label: "threadId", methods: [] },
-    source: { label: "file 参数", methods: [] },
-    breakpoints: { label: "debug_inspect（action: breakpoints）", methods: ["debug.breakpoints.list"] },
-    last: { label: "lastSeconds", methods: [] },
-    panel: { label: "panelId", methods: [] },
-    csvVariables: { label: "variables", methods: [] }
-};
-
-function renderSuggestions(texts, methodLabel = (method) => method) {
-    const methods = new Set();
-    const suggestedActions = texts.map((text) =>
-        String(text).replace(/\{\{([a-zA-Z]+)(?::([^}]*))?\}\}/g, (match, key, value) => {
-            if (key === "method") {
-                if (value) methods.add(value);
-                if (value) return methodLabel(value);
-                return "对应的状态查询工具";
-            }
-            const rendering = RENDERINGS[key];
-            if (!rendering) return match;
-            for (const method of rendering.methods) methods.add(method);
-            return rendering.label;
-        })
-    );
-    return { suggestedActions, actions: Array.from(methods, (method) => ({ method })) };
+// Lightweight prefix/suffix category inference so throw sites don't need a 500-entry static table.
+function inferCategory(code) {
+    if (!code || typeof code !== "string") return "error";
+    if (
+        code === "BAD_REQUEST" ||
+        code === "INVALID_PARAMS" ||
+        code === "INVALID_ARGUMENT" ||
+        code.startsWith("INVALID_")
+    )
+        return "input";
+    if (
+        code === "UNAUTHORIZED" ||
+        code === "FORBIDDEN_HOST" ||
+        code.includes("PERMISSION") ||
+        code.includes("FORBIDDEN")
+    )
+        return "permission";
+    if (code.endsWith("_CANCELLED") || code.endsWith(".cancelled")) return "cancelled";
+    if (code.endsWith("_TIMEOUT")) return "timeout";
+    if (code.endsWith("_BUSY") || code.endsWith("_CONFLICT") || code.endsWith("_LIMIT_EXCEEDED"))
+        return "resource_conflict";
+    if (code.includes("CONFIRMATION")) return "user_decision";
+    if (code.startsWith("BACKEND_") || code.endsWith("_UNSUPPORTED")) return "backend";
+    if (code.startsWith("PROBE_DRIVER_")) return "probe_driver";
+    if (code.startsWith("PROBE_") || code.startsWith("TARGET_") || code.startsWith("CHIP_")) return "target_connection";
+    if (code.startsWith("DEBUG_") || code.startsWith("RTOS_")) return "debug_state";
+    if (code.startsWith("RTT_")) return "rtt";
+    if (code.startsWith("SVD_") || code.startsWith("PERIPHERAL_")) return "peripherals";
+    if (code.startsWith("ELF_") || code.startsWith("DWARF_") || code.startsWith("HEX_") || code.startsWith("FLASH_"))
+        return "firmware";
+    if (code.startsWith("CUBEMX")) return "cubemx";
+    if (code.startsWith("CONFIG_") || code.startsWith("NO_WORKSPACE") || code.startsWith("PATH_OUTSIDE_"))
+        return "configuration";
+    if (code.startsWith("deployment.") || code.startsWith("flash.")) return "configuration";
+    if (code.startsWith("HISTORY_") || code.startsWith("CSV_") || code.startsWith("SAMPLING_")) return "history";
+    if (code.startsWith("VARIABLE") || code.startsWith("LIVE_") || code.startsWith("WRITE_")) return "variables";
+    if (code.startsWith("BRIDGE_")) return "connection";
+    return "error";
 }
 
+/**
+ * Normalizes any Bridge/service/transport error into a compact, fact-based diagnostic object.
+ * @param {any} error
+ * @param {{ operation?: string, stage?: string, methodLabel?: (method: string) => string }} [context]
+ */
 function diagnosticForError(error, context = {}) {
     let code = error?.code || "UNKNOWN_ERROR";
     if (code === "ECONNREFUSED" || code === "ECONNRESET") code = "BRIDGE_UNAVAILABLE";
-    const preset = DIAGNOSTICS[code] || [];
-    const details = { ...(error?.details || {}) };
-    let category = error?.category || preset[0] || "unknown";
-    let likelyCause = error?.likelyCause || preset[1] || "当前错误未能自动归类，请结合 message 与 details 继续判断。";
-    let retryable = error?.retryable ?? preset[3] ?? false;
-    let suggestedActions = error?.suggestedActions || preset[2] || ["保留本诊断并检查 EmberProbe 与当前硬件后端日志。"];
+    const preset = DIAGNOSTICS[code];
+    const details = error?.details && typeof error.details === "object" ? { ...error.details } : {};
+    let category = error?.category || preset?.[0] || inferCategory(code);
+    let hint = typeof error?.hint === "string" && error.hint ? error.hint : preset?.[1] || "";
+    let retryable = error?.retryable ?? preset?.[2] ?? false;
 
     if (
         code === "FLASH_CONFIRMATION_REQUIRED" &&
         (context.operation === "flash.execute" || context.operation === "flash.verify")
     ) {
         if (!error?.category) category = "user_decision";
-        if (!error?.likelyCause)
-            likelyCause = "烧录或校验需要新的显式确认（缺少 confirmationId，或连接的芯片/链路速率已变化）。";
-        if (!error?.suggestedActions)
-            suggestedActions = [
-                "重新调用 flash_program 或 flash_verify 获取新的确认计划，向用户确认后再提交返回的 confirmationId。"
-            ];
+        if (!error?.hint) hint = "Re-run flash_program or flash_verify to obtain a fresh confirmation plan.";
     }
 
     if (code === "PROBE_TARGET_MISMATCH") {
@@ -158,74 +147,51 @@ function diagnosticForError(error, context = {}) {
         if (mismatchKind === "suspected_sleep_or_bus_fault") {
             if (!error?.category) category = "target_connection";
             if (error?.retryable === undefined) retryable = true;
-            if (!error?.likelyCause)
-                likelyCause =
-                    "观测到的芯片身份寄存器为全 0 或缺失，目标可能处于低功耗/WFI、未启用 DBGMCU 时钟、未供电或 SWD 连接异常，并非一定是更换了开发板。";
-            if (!error?.suggestedActions)
-                suggestedActions = [
-                    "先检查目标供电、复位状态与 SWD 接线（或确认固件未在低功耗休眠中关闭调试端口），再调用 {{chipRead}} 重新确认芯片身份。",
-                    "若确认已更换为目标开发板且芯片身份非全 0，再调用 probe_select（rebindTarget: true）显式重新核验并绑定，不要对全 0 读数强行重绑。"
-                ];
-        } else {
-            if (!error?.likelyCause)
-                likelyCause =
-                    "检测到与自动模式已记录目标不同的有效芯片（非零 UID/IDCODE 不一致），已中止操作以防误刷或误写。";
-            if (!error?.suggestedActions)
-                suggestedActions = [
-                    "先核对物理连接的开发板是否为预期目标；如接错探针，调用 probe_list（scanTargets: true）查看各探针对应的芯片并用 probe_select 切换。",
-                    "若确认已换板并要切换到当前芯片，调用 probe_select（rebindTarget: true）重新读取并确认绑定当前目标后重试。"
-                ];
+            if (!error?.hint)
+                hint =
+                    "Observed all-zero IDCODE/UID (possible sleep/WFI, unpowered target, or SWD fault). Check power/reset and retry chip_read; do not rebind on all-zero readings.";
+        } else if (!error?.hint) {
+            hint =
+                "Different chip detected; check probe_list(scanTargets: true) or call probe_select(rebindTarget: true) if the board change is intentional.";
         }
     }
 
-    // RTOS snapshots and paused-object inspection need a native emberprobe session; suggested actions must say how to
-    // start one.
     if (requiresNativeSession(context.operation || details.method)) {
-        if (code === "DEBUG_SESSION_NOT_ACTIVE" && !error?.suggestedActions)
-            suggestedActions = [
-                "RTOS 快照与暂停对象检查需要原生 emberprobe 调试会话：使用 {{debugStart}} 启动后重试。"
-            ];
-        else if (code === "DEBUG_SESSION_CONFLICT" && !error?.suggestedActions)
-            suggestedActions = ["在 IDE 中停止多余的调试会话，保留唯一的原生 emberprobe 会话后重试。"];
-        else if (code === "TARGET_NOT_PAUSED" && !error?.suggestedActions)
-            suggestedActions = ["使用 {{debugPause}} 暂停原生 emberprobe 会话后重试。"];
+        if (code === "DEBUG_SESSION_NOT_ACTIVE" && !error?.hint)
+            hint = "Requires a native emberprobe debug session; start or attach with debug_control.";
+        else if (code === "DEBUG_SESSION_CONFLICT" && !error?.hint)
+            hint = "Select one native emberprobe session via workspace_config(debugSession) or stop extra sessions.";
+        else if (code === "TARGET_NOT_PAUSED" && !error?.hint)
+            hint = "Pause the native emberprobe session with debug_control(action: 'pause') first.";
     }
-    // A transport timeout has no server result: read-only methods may be retried once if preconditions are unchanged;
-    // state-changing methods have an unknown result, so query the actual state, never resend automatically, and never
-    // claim the request was cancelled.
+
     if (code === "BRIDGE_TIMEOUT") {
         const method = details.method || context.operation || "";
         const readOnly = isReadOnlyMethod(method);
         details.resultUnknown = !readOnly;
         if (error?.retryable === undefined) retryable = readOnly;
-        if (!error?.suggestedActions)
-            suggestedActions = readOnly
-                ? [
-                      "超时只说明未在预算内收到响应，不代表请求失败；先区分事实与假设。",
-                      "这是只读查询：前置条件不变时最多重试一次，仍超时则保留诊断并检查 Bridge 与扩展状态。"
-                  ]
-                : [
-                      "超时只说明未在预算内收到响应；这是状态变更请求，成败未知，需核对实际状态后再判断。",
-                      `先用 {{method:${STATUS_QUERY_FOR[method] || ""}}} 核对实际状态，再决定下一步；不要自动重发该请求。`,
-                      "确认未生效且前置条件允许后，才可重新发起。"
-                  ];
+        if (!error?.hint) {
+            const label = context.methodLabel || ((m) => m);
+            const statusTarget = STATUS_QUERY_FOR[method] ? label(STATUS_QUERY_FOR[method]) : "workspace_status";
+            hint = readOnly
+                ? "Read-only request timed out; safe to retry once if preconditions are unchanged."
+                : `State-changing request timed out with unknown outcome; verify via ${statusTarget} before retrying.`;
+        }
     }
-    const rendered = renderSuggestions(suggestedActions, context.methodLabel);
+
+    const normalized = {
+        code,
+        category,
+        stage: error?.stage || details.stage || context.stage || "request",
+        retryable: Boolean(retryable),
+        message: error?.message || String(error),
+        ...(hint ? { hint } : {}),
+        ...(Object.keys(details).length ? { details } : {})
+    };
     return {
         ok: false,
-        type: "diagnostic",
         operation: context.operation || "",
-        error: {
-            code,
-            category,
-            stage: error?.stage || details.stage || context.stage || "request",
-            message: error?.message || String(error),
-            likelyCause,
-            retryable,
-            suggestedActions: rendered.suggestedActions,
-            actions: rendered.actions,
-            details
-        }
+        error: normalized
     };
 }
 
@@ -251,7 +217,6 @@ function send(located, channel, method, params, budget, signal) {
                     Authorization: `Bearer ${info.token}`,
                     "Content-Type": "application/json",
                     "Content-Length": body.length,
-                    ...(method === "cubemx.init" ? { "X-EmberProbe-Method": method } : {}),
                     ...channelHeaders(channel)
                 },
                 timeout: budget,
@@ -283,8 +248,6 @@ function send(located, channel, method, params, budget, signal) {
             )
         );
         request.on("error", (error) => {
-            // Connection failures (ECONNREFUSED, ECONNRESET, ...) keep the original transport error code and method
-            // context; diagnosticForError maps them to BRIDGE_UNAVAILABLE, described separately from request timeouts.
             const err = /** @type {NodeJS.ErrnoException & { details?: Record<string, unknown> }} */ (error);
             if (err && typeof err === "object" && !err.details)
                 err.details = { method, transportError: err.code || "transport" };
@@ -294,11 +257,10 @@ function send(located, channel, method, params, budget, signal) {
     });
 }
 
-// Timeout errors report the effective (clamped) timeout budget and start time so agents can judge elapsed time and
-// recovery.
+// Timeout errors report the effective (clamped) timeout budget and start time so agents can judge elapsed time.
 function requestBudget(method, timeoutMs) {
     let defaultMs = DRIVER_SETUP_METHODS.has(method) ? 360000 : 20000;
-    if (method === "config.set") defaultMs = 120000;
+    if (method === "workspace.config") defaultMs = 120000;
     if (method === "debug.start") defaultMs += DEFAULT_IMAGE_START_AND_STATE_TIMEOUT_MS;
     return Math.max(1000, Math.min(2147483647, Number(timeoutMs) || defaultMs));
 }
@@ -358,12 +320,11 @@ module.exports = {
     call,
     callVia,
     diagnosticForError,
+    inferCategory,
     isReadOnlyMethod,
     READ_ONLY_METHODS,
     OBSERVATION_METHODS,
     DRIVER_SETUP_METHODS,
     STATUS_QUERY_FOR,
-    DIAGNOSTICS,
-    RENDERINGS,
-    renderSuggestions
+    DIAGNOSTICS
 };

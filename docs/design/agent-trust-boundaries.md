@@ -8,17 +8,15 @@ Agent Bridge 在受信任的工作区按工作区授权启动。`emberprobe.agen
 
 侧栏的「Agent 配置」集中管理工作区 Agent 访问、MCP 安装和「完全允许 Agent 操作」。完全访问默认关闭，保存在工作区状态 `emberprobe.agentFullAccess`。只有侧栏操作可修改此项。启用时同时开启 Agent 访问。侧栏以宿主完成保存后的状态为准，Webview 重开后由宿主重新提供状态。
 
-在受信任且启用了 Agent 访问的工作区，宿主通过统一裁决模块 `src/services/agentAuthorizationPolicy.js`（`AgentAuthorizationPolicy`）基于工作区信任、Agent 访问开关、`emberprobe.agentFullAccess`、24 小时持久授权与单次确认状态统一裁决。开启完全访问后，适用操作（烧录、Flash 校验、变量/外设/RTT 写入、CubeMX 生成与初始化、敏感 `workspace_config` 键及 `project_build`）返回 `mode: "full"` 并跳过逐次确认与宿主弹窗。关闭完全访问只影响后续授权，普通 Agent 访问继续可用，已在运行的操作继续执行。硬件和身份校验、寄存器副作用限制、文件边界和固件一致性检查仍生效。MCP 客户端信任设置独立于该开关，MCP 参数永远不能提升宿主权限。
+在受信任且启用了 Agent 访问的工作区，宿主通过统一裁决模块 `src/services/agentAuthorizationPolicy.js`（`AgentAuthorizationPolicy.evaluate()`，已统一接入 `FlashAuthorization`、`WriteAuthorization`、`PeripheralWriteAuthorization`、`RttInputAuthorization` 与 `CubeMxAuthorization`）基于工作区信任、Agent 访问开关、`emberprobe.agentFullAccess`、24 小时持久授权与单次确认状态统一裁决。开启完全访问后，适用操作（烧录、Flash 校验、变量/外设/RTT 写入、CubeMX 生成与敏感 `workspace_config` 键）返回 `mode: "full"` 并跳过逐次确认与宿主弹窗。关闭完全访问只影响后续授权，普通 Agent 访问继续可用，已在运行的操作继续执行。硬件和身份校验、寄存器副作用限制、文件边界和固件一致性检查仍生效。MCP 客户端信任设置独立于该开关，MCP 参数永远不能提升宿主权限。
 
 **单次连接核验 vs 24 小时记忆分离**：
 - `canExecuteOnVerifiedConnection(connection)`：在 `fullAccess` 下，除具备可靠序列号的探针外，只要后端完整 USB 清单证明物理连接唯一（携带 `attachmentId` 的单台无序列号 USB 探针）或已核验非零目标芯片身份，即可允许本次执行；拔插、断开或目标变化后该身份失效。
 - `canRememberWrite(connection)`：维持原有严格限制，无可靠序列号或匿名端点一律返回 `false`，不得写入 24 小时持久授权。
 
-## 工作区内工程初始化与构建
+## 工作区同步与外部构建边界
 
-已移除独立 stdio 进程外的 `project_initialize`、`openEditor`、`buildPreset` 与 `EMBERPROBE_*_PATH` 环境变量。工程初始化由工作区内的 `cubemx_init`（Bridge 路由 `cubemx.init`，实现位于 `src/services/cubemxInit.js`）承接，仅允许在已绑定的受信任工作区根目录或其空相对子目录内运行，拒绝路径越界、符号链接与非空目录，并复用 IDE 设置中的 `cubemxPath` / `cubemx2Path`。经典 CubeMX 与 CubeMX2 均在私有沙箱中生成并在退出确认后以 `COPYFILE_EXCL` 排他发布；若未开启完全访问，则通过同一确认流程批准。单次确认绑定工程名、目录、工具身份和目标，内联 `.ioc` 还绑定完整 UTF-8 内容的 SHA-256。仅 `cubemx.init` 的内联正文允许最多 1 MiB，Bridge 只为该方法预留 JSON 转义开销，其他请求和非正文部分仍限 64 KiB。
-
-IDE 构建（`project_build`）仅保存当前受信任工作区内的已修改文档（拒绝未命名脏文档），在确认前绑定真实路径与目录身份，执行前复查，并在完成后同步刷新 ELF 索引。未开启完全访问时由宿主确认，开启完全访问后零弹窗执行。`svd_download` 在非交互 Agent 环境下对多候选或未接受许可明确返回 `SVD_CANDIDATE_AMBIGUOUS` / `SVD_LICENSE_REQUIRED`，不阻塞弹窗。
+MCP 不代跑通用构建或工程脚手架：已移除 `project_initialize`、`cubemx_init`、`project_build`、`openEditor`、`buildPreset` 与 `EMBERPROBE_*_PATH`。编译与工程脚手架由 Agent 使用其自身终端与项目工具链（CMake、Make、Meson、Cargo、west 等）执行；宿主仅通过 `workspace_sync`（Bridge 路由 `workspace.sync`）暴露 IDE 专属能力：保存受信任工作区内已修改的编辑器缓冲区（跳过未命名缓冲），并在构建完成后刷新已绑定的 ELF 索引。`svd_download` 在非交互 Agent 环境下对多候选或未接受许可明确返回 `SVD_CANDIDATE_AMBIGUOUS` / `SVD_LICENSE_REQUIRED`，不阻塞弹窗。
 
 硬件动作仍由已授权的 Bridge 执行。会下载固件的调试启动必须先走烧录授权，再通过 `debug_control({ action: "attach" })` 附加。窗口标识（`workspaceId`）和诊断预览均不能替代授权。
 

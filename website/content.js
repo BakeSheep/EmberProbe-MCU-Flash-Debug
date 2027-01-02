@@ -55,7 +55,7 @@ const agentClients = [
 ];
 
 const mcpTools = {
-    config: ["workspace_list", "workspace_status", "workspace_config", "project_build", "probe_list", "probe_select"],
+    config: ["workspace_list", "workspace_status", "workspace_config", "workspace_sync", "probe_list", "probe_select"],
     target: ["chip_read", "target_control", "fault_read"],
     flash: ["flash_plan", "flash_program", "flash_verify"],
     variables: ["variables_list", "variables_read", "variables_write"],
@@ -67,7 +67,7 @@ const mcpTools = {
     peripherals: ["svd_list", "svd_download", "peripherals_list", "peripherals_read", "peripherals_write"],
     rtt: ["rtt_read", "rtt_control", "rtt_write"],
     elf: ["elf_analyze"],
-    cubemx: ["cubemx_init", "cubemx_inspect", "cubemx_query", "cubemx_prepare", "cubemx_generate", "cubemx_operation"]
+    cubemx: ["cubemx_inspect", "cubemx_query", "cubemx_prepare", "cubemx_generate", "cubemx_operation"]
 };
 
 // Copy says what the visitor gets, not how to operate it or how it works; facts still follow docs/guide/.
@@ -326,7 +326,11 @@ const content = {
             clientsTitle: "支持的 Agent 客户端",
             capabilitiesTitle: "MCP 能力",
             capabilities: [
-                ["config", "工程与权限配置", "读取与更新工作区状态、配置和权限，编译工程，列出并选择已连接的调试器。"],
+                [
+                    "config",
+                    "工程与权限配置",
+                    "读取与更新工作区状态、配置和权限，同步编辑器文档与 ELF 索引，列出并选择已连接的调试器。"
+                ],
                 ["target", "芯片与运行状态", "读取芯片信息与故障现场，独立暂停、继续或复位目标。"],
                 ["flash", "固件烧录与校验", "烧录 ELF 固件、校验 Flash 内容，并复位运行。"],
                 ["variables", "变量读写", "搜索全局与静态变量，通过 C++ 引用或指针读取成员，写入可写标量并回读。"],
@@ -698,7 +702,7 @@ const content = {
                 [
                     "config",
                     "Workspace setup",
-                    "Read and update workspace status, settings, and permissions, build projects, and list or select connected debug probes."
+                    "Read and update workspace status, settings, and permissions, sync editor buffers and ELF symbols, and list or select connected debug probes."
                 ],
                 [
                     "target",
@@ -746,7 +750,7 @@ const content = {
                 [
                     "cubemx",
                     "CubeMX generation",
-                    "Initialize, inspect, and check projects, prepare configuration changes, generate code, and track or cancel operations. Supports .ioc and .ioc2."
+                    "Inspect and check projects, prepare configuration changes, generate code, and track or cancel operations. Supports .ioc and .ioc2."
                 ]
             ],
             groups: [

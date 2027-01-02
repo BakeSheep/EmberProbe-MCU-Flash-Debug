@@ -191,149 +191,64 @@ function createVscodeStub({
         );
     });
 
-    await scenario("Run two fixed CMake preset commands and recheck the project between stages", async () => {
-        const { vscode } = createVscodeStub({ workspaceFolders: [{ uri: { fsPath: process.cwd() } }] });
-        const { calls, spawnFn } = createFakeSpawn();
-        const args = { vscode, preset: "Debug", deps: { spawn: spawnFn } };
-        await runPreFlashBuild(args);
-        assert.deepStrictEqual(
-            calls.map((c) => c.args),
-            [
-                ["--preset", "Debug"],
-                ["--build", "--preset", "Debug"]
-            ]
-        );
-        assert.ok(calls.every((c) => c.command === "cmake" && c.options.shell === false));
-        let checks = 0;
-        await assert.rejects(
-            runPreFlashBuild({
-                ...args,
-                assertCurrent: () => {
-                    if (++checks === 2) throw new Error("changed");
-                }
-            }),
-            /changed/
-        );
-        assert.equal(calls.length, 3);
-        let detached = false;
-        const cancelled = runPreFlashBuild({
-            ...args,
-            context: {
-                onAbort(fn) {
-                    queueMicrotask(fn);
-                    return () => {
-                        detached = true;
-                    };
-                }
-            }
-        });
-        await assert.rejects(cancelled, { code: "flash.buildCancelled" });
-        assert.equal(detached, true);
-        assert.equal(calls.length, 4, "cancelled configure must not launch build");
-        const { AgentOperations } = require("../src/services/agentOperations");
-        const host = { _t: (key) => key, _configurationStore: { snapshot: () => ({}) } };
-        const ops = new AgentOperations(host, { vscode });
-        vscode.window = { showWarningMessage: async () => undefined };
-        await assert.rejects(ops.buildProject({}), { code: "BUILD_CANCELLED" });
-        await assert.rejects(ops.buildProject({ preset: "--foo" }), { code: "INVALID_PARAMS" });
-        vscode.window.showWarningMessage = async (_msg, opts, yes) => (opts.modal ? yes : null);
-        vscode.workspace.buildBeforeFlash = async () => 0;
-        await assert.rejects(
-            ops.buildProject({}, undefined, () => {
-                throw new Error("stale after prompt");
-            }),
-            /stale after prompt/
-        );
-        assert.equal((await ops.buildProject({})).code, 0);
-        vscode.workspace.isTrusted = false;
-        await assert.rejects(ops.buildProject({}), { code: "BUILD_WORKSPACE_REQUIRED" });
-    });
-    await scenario("Bind both preset stages and ELF discovery to the selected child project", async () => {
-        const fs = require("node:fs");
-        const { loadModule } = require("./helpers/load-module");
-        const root = fs.realpathSync(fs.mkdtempSync(path.join(require("node:os").tmpdir(), "nested-build-")));
-        try {
-            const child = path.join(root, "child");
-            fs.mkdirSync(child);
-            for (const dir of [root, child])
-                fs.writeFileSync(
-                    path.join(dir, "CMakePresets.json"),
-                    JSON.stringify({ configurePresets: [{ name: "Debug" }], buildPresets: [{ name: "Debug" }] })
-                );
-            const { calls, spawnFn } = createFakeSpawn();
-            const { vscode } = createVscodeStub({ workspaceFolders: [{ uri: { fsPath: root } }] });
-            const { AgentOperations } = loadModule("src/services/agentOperations.js", {
-                "./preFlashBuild": loadModule("src/services/preFlashBuild.js", { child_process: { spawn: spawnFn } })
-            });
-            const ops = new AgentOperations(
+    await scenario(
+        "syncWorkspace saves dirty workspace docs (skipping untitled) and refreshes ELF bindings",
+        async () => {
+            const wsRoot = path.resolve("/ws-sync");
+            const otherRoot = path.resolve("/ws-other");
+            const saved = [];
+            let elfRefreshed = 0;
+            const { vscode } = createVscodeStub({ workspaceFolders: [{ uri: { fsPath: wsRoot } }] });
+            vscode.workspace.textDocuments = [
                 {
-                    _configurationStore: { snapshot: () => ({}) },
-                    _agentPermissions: { isAllowed: () => true },
-                    _cubemxConfiguration: { projectChoices: async () => ({ iocPath: path.join(child, "demo.ioc") }) },
-                    _elfView: {
-                        refreshBindings: async () => {
-                            throw new Error("index failed");
-                        }
+                    isDirty: true,
+                    isUntitled: false,
+                    uri: { fsPath: path.join(wsRoot, "src", "main.c") },
+                    save: async () => {
+                        saved.push("main.c");
+                        return true;
                     }
                 },
-                { vscode }
-            );
-            ops.discoverProject = async (dir) => ({ elf: path.join(dir, "app.elf") });
-            for (const args of [{}, { preset: "Debug" }, { directory: "child", preset: "Debug" }]) {
-                const result = await ops.buildProject(args);
-                assert.deepStrictEqual(result.elfCandidates, [path.join(child, "app.elf")]);
-                assert.equal(result.warnings[0].stage, "elfIndex");
-            }
-            await assert.rejects(ops.buildProject({ directory: ".." }), { code: "PATH_OUTSIDE_WORKSPACE" });
-            assert.equal(calls.length, 6);
-            assert.ok(calls.every((call) => call.options.cwd === child));
-        } finally {
-            fs.rmSync(root, { recursive: true, force: true });
-        }
-    });
-    await scenario("Refuse replacement of the approved IDE folder before save or between preset stages", async () => {
-        const fs = require("fs"),
-            os = require("os");
-        const { loadModule } = require("./helpers/load-module");
-        const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "build-identity-")));
-        try {
-            for (const duringPrompt of [true, false]) {
-                const root = path.join(base, String(duringPrompt));
-                fs.mkdirSync(root);
-                const replace = () => {
-                    fs.renameSync(root, root + "-old");
-                    fs.mkdirSync(root);
-                };
-                const { vscode, events } = createVscodeStub({ workspaceFolders: [{ uri: { fsPath: root } }] });
-                vscode.window = {
-                    showWarningMessage: async (_msg, _opts, yes) => {
-                        if (duringPrompt) replace();
-                        return yes;
+                {
+                    isDirty: true,
+                    isUntitled: true,
+                    uri: { fsPath: "" },
+                    save: async () => assert.fail("untitled buffers must be skipped")
+                },
+                {
+                    isDirty: true,
+                    isUntitled: false,
+                    uri: { fsPath: path.join(otherRoot, "other.c") },
+                    save: async () => assert.fail("other workspace docs must not be saved")
+                }
+            ];
+            const { AgentOperations } = require("../src/services/agentOperations");
+            const host = {
+                _configurationStore: { snapshot: () => ({ elf: path.join(wsRoot, "build", "app.elf") }), revision: 2 },
+                _elfService: { cache: { elf: { sha256: "d".repeat(64) } } },
+                _elfView: {
+                    refreshBindings: async () => {
+                        elfRefreshed++;
                     }
-                };
-                const { calls, spawnFn } = createFakeSpawn();
-                const host = { _configurationStore: { snapshot: () => ({}) }, _t: (k) => k };
-                const stub = loadModule("src/services/preFlashBuild.js", {
-                    child_process: {
-                        spawn(...args) {
-                            replace();
-                            return spawnFn(...args);
-                        }
-                    }
-                });
-                const BoundOps = loadModule("src/services/agentOperations.js", {
-                    "./preFlashBuild": stub
-                }).AgentOperations;
-                await assert.rejects(new BoundOps(host, { vscode }).buildProject({ preset: "Debug" }), {
-                    code: "CONTEXT_STALE"
-                });
-                assert.equal(calls.length, duringPrompt ? 0 : 1);
-                if (duringPrompt) assert.deepEqual(events, []);
-            }
-        } finally {
-            fs.rmSync(base, { recursive: true, force: true });
+                }
+            };
+            const ops = new AgentOperations(host, { vscode });
+            const result = await ops.syncWorkspace({ saveDocuments: true, refreshElf: true });
+            assert.deepStrictEqual(saved, ["main.c"]);
+            assert.strictEqual(result.saved, true);
+            assert.strictEqual(result.savedDocuments, 1);
+            assert.strictEqual(result.skippedUntitled, 1);
+            assert.strictEqual(result.refreshed, true);
+            assert.strictEqual(result.elfSha256, "d".repeat(64));
+            assert.strictEqual(elfRefreshed, 1);
+            await assert.rejects(ops.syncWorkspace({ saveDocuments: false, refreshElf: false }), {
+                code: "INVALID_PARAMS"
+            });
+            vscode.workspace.isTrusted = false;
+            await assert.rejects(ops.syncWorkspace({ saveDocuments: true }), { code: "WORKSPACE_UNTRUSTED" });
         }
-    });
+    );
+
     await scenario("CLI fallback only builds in the most specific workspace containing the ELF", async () => {
         const parent = path.resolve("projects");
         const selected = path.join(parent, "device");
@@ -365,50 +280,6 @@ function createVscodeStub({
         });
         assert.deepStrictEqual(events, []);
         assert.strictEqual(isBuildRunning(host), false);
-    });
-
-    await scenario("Report available presets when CMake Tools fails without output", async () => {
-        const cmakeTools = { isActive: true };
-        const wsRoot = path.resolve("/ws-presets");
-        const presetsFile = path.join(wsRoot, "CMakePresets.json");
-        const presetsJson = JSON.stringify({
-            version: 3,
-            configurePresets: [
-                { name: "default", hidden: true },
-                { name: "debug_GCC_STM32C593RGT6" },
-                { name: "release_GCC_STM32C593RGT6" }
-            ],
-            buildPresets: [{ name: "debug_GCC_STM32C593RGT6", configurePreset: "debug_GCC_STM32C593RGT6" }]
-        });
-        const failedNoPreset = createVscodeStub({
-            cmakeTools,
-            workspaceFolders: [{ uri: { fsPath: wsRoot } }],
-            executeCommand: async () => -1
-        });
-        await assert.rejects(
-            () =>
-                runPreFlashBuild({
-                    host: {},
-                    vscode: failedNoPreset.vscode,
-                    elfPath: path.join(wsRoot, "build/app.elf"),
-                    deps: {
-                        existsSync: (p) => p === presetsFile,
-                        readFileSync: (p) => {
-                            assert.strictEqual(p, presetsFile);
-                            return presetsJson;
-                        }
-                    }
-                }),
-            (error) => {
-                assert.strictEqual(error.code, "flash.buildFailed");
-                assert.strictEqual(error.details.tool, "cmake-tools");
-                assert.strictEqual(error.details.exitCode, -1);
-                assert.deepStrictEqual(error.details.availablePresets, ["debug_GCC_STM32C593RGT6"]);
-                assert.match(error.details.diagnosticTail, /debug_GCC_STM32C593RGT6/);
-                assert.match(error.details.diagnosticTail, /exit code -1/);
-                return true;
-            }
-        );
     });
 
     await scenario("runPreFlashBuild falls back to cmake --build and handles ENOENT / missing cache", async () => {

@@ -10,14 +10,15 @@ const PROBE_TOOLS = [
         methods: ["probe.list", "probe.scan.targets"],
         cancellable: (args) => args?.scanTargets === true,
         inputSchema: object({
-            family: str(),
+            family: str("!scanTargets"),
             vidPid: {
                 type: "array",
+                description: "!scanTargets",
                 maxItems: 16,
                 items: { type: "array", items: int("", 0, 65535), minItems: 2, maxItems: 2 }
             },
-            scanTargets: bool(),
-            deviceId: str("", { minLength: 1, maxLength: 512 })
+            scanTargets: bool("read chips"),
+            deviceId: str("scanTargets", { minLength: 1, maxLength: 512 })
         }),
         resolveMethod: (args) => (args?.scanTargets === true ? "probe.scan.targets" : "probe.list"),
         request: (args) => {

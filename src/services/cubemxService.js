@@ -147,7 +147,10 @@ function legacyManifestFiles(before, after, ownedFiles) {
 class CubeMxService {
     constructor(options) {
         this.options = options;
-        this.authorization = new CubeMxAuthorization(options.storage, { fullAccess: options.fullAccess });
+        this.authorization = new CubeMxAuthorization(options.storage, {
+            fullAccess: options.fullAccess,
+            policy: options.policy
+        });
         this.jobs = new Map();
         this.stageExits = new Map();
         this.activeExecutions = new Map();
@@ -269,9 +272,9 @@ class CubeMxService {
             }
             return {
                 generator: "cubemx",
-                query: require("./cubemxDb").describeClassicQueryCommands(),
+                query: [],
                 mutating: [],
-                note: "Classic .ioc supports read-only cubemx_query against the local CubeMX XML database; stage edits with cubemx_prepare({ changes, deletions })."
+                note: "Classic .ioc is a plain properties file; inspect it directly or via cubemx_inspect and stage edits with cubemx_prepare({ changes, deletions })."
             };
         }
         if (params?.mode === "quick_check") {
@@ -471,9 +474,6 @@ class CubeMxService {
             }
         }
         const plan = await this.plan(planParams);
-        const warnings = await require("./cubemxDb")
-            .analyzeClassicCandidateWarnings(plan.tool, plan.values, parseIoc(plan.candidate), plan.changes)
-            .catch(() => []);
         const auth = this.authorization.request(plan);
         const verification = {
             propertiesSyntax: "passed",
@@ -486,8 +486,7 @@ class CubeMxService {
         const candidateMeta = {
             ...(stagedCandidatePath ? { candidatePath: stagedCandidatePath } : {}),
             ...(stagedCandidateHash ? { candidateHash: stagedCandidateHash } : {}),
-            ...(parentCandidateHash ? { parentCandidateHash } : {}),
-            ...(warnings.length ? { warnings } : {})
+            ...(parentCandidateHash ? { parentCandidateHash } : {})
         };
         if (params.summary && !params.full) {
             const diffsDir = path.join(this.store.projectDir(plan.root), "diffs");
@@ -538,10 +537,6 @@ class CubeMxService {
         };
     }
 
-    async init(params = {}, context = null) {
-        return require("./cubemxInit").initWorkspaceProject(this, params, context);
-    }
-
     async permission(params = {}) {
         if (params.action === "reset") {
             return this.authorization.reset();
@@ -569,10 +564,13 @@ class CubeMxService {
         }
     }
 
-    // Read-only queries: CubeMX2 runs staged CLI commands; classic CubeMX queries local db/mcu XML.
+    // Read-only CLI queries apply to CubeMX2 (.ioc2) projects; classic .ioc files are plain text.
     async query(params = {}) {
         if (!this._usesCubeMx2()) {
-            return require("./cubemxDb").queryClassicProject(this, params);
+            throw failure(
+                "CUBEMX_QUERY_UNSUPPORTED",
+                "cubemx_query applies to CubeMX2 (.ioc2) projects; inspect classic .ioc directly or via cubemx_inspect"
+            );
         }
         return this.cubemx2.query(params);
     }
@@ -887,12 +885,15 @@ class CubeMxService {
                     "Existing files cannot be reproduced; review hand edits before generating",
                     { changes: drift, baselineOutput }
                 );
-                if (drift.some((entry) => entry.file.replace(/\\/g, "/") === "cmake/stm32cubemx/CMakeLists.txt"))
+                if (drift.some((entry) => entry.file.replace(/\\/g, "/") === "cmake/stm32cubemx/CMakeLists.txt")) {
+                    error.hint =
+                        "Move custom sources from cmake/stm32cubemx/CMakeLists.txt into top-level CMakeLists.txt, then prepare again.";
                     error.suggestedActions.unshift(
                         "Review cmake/stm32cubemx/CMakeLists.txt for manual edits: CubeMX regenerates this file. " +
                             "If custom sources were added there, move their entries to target_sources(${CMAKE_PROJECT_NAME} PRIVATE ...) " +
                             "in the top-level CMakeLists.txt, remove the duplicate generated-file entries, then prepare again."
                     );
+                }
                 throw error;
             }
 

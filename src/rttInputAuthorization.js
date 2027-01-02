@@ -1,5 +1,6 @@
 "use strict";
 const { ConfirmationStore, fingerprint } = require("./confirmationStore");
+const { attachAuthorizationPolicy } = require("./services/agentAuthorizationPolicy");
 
 const KEY = "agent.rttInputTrusted";
 const TRUST_TTL_MS = 24 * 60 * 60 * 1000;
@@ -19,7 +20,7 @@ function invalid(message) {
 class RttInputAuthorization {
     constructor(storage, options = {}) {
         this.storage = storage;
-        this.fullAccess = options.fullAccess || (() => false);
+        this.policy = attachAuthorizationPolicy(this, options);
         this.confirmations = new ConfirmationStore(options);
         this.now = this.confirmations.now;
     }
@@ -38,15 +39,17 @@ class RttInputAuthorization {
         };
     }
 
-    // plan: { trust, identity, preview, anonymous, verifiedConnection } from RttAgentService. trust is null when the
-    // firmware identity is unknown or the endpoint is anonymous, and then only a one-time approval is offered.
-    _fullAllowed(plan) {
-        return Boolean(this.fullAccess() && (!plan.anonymous || plan.verifiedConnection === true));
+    _evaluate(plan) {
+        return this.policy.evaluate({
+            requiresConnection: true,
+            verifiedConnection: !plan.anonymous || plan.verifiedConnection === true,
+            hasRememberedGrant: Boolean(plan.trust && this.status(plan.trust).trusted)
+        });
     }
 
     request(plan) {
-        if (this._fullAllowed(plan)) return { confirmationRequired: false, mode: "full" };
-        if (plan.trust && this.status(plan.trust).trusted) return { confirmationRequired: false, mode: "workspace" };
+        const verdict = this._evaluate(plan);
+        if (verdict.decision === "allow") return { confirmationRequired: false, mode: verdict.mode };
         return {
             confirmationRequired: true,
             ...this.confirmations.request(plan.identity),
@@ -67,8 +70,8 @@ class RttInputAuthorization {
                 "This RTT input cannot be remembered: the probe identity is anonymous or firmware identity is unknown"
             );
         if (!id) {
-            if (this._fullAllowed(plan)) return "full";
-            if (plan.trust && this.status(plan.trust).trusted) return "workspace";
+            const verdict = this._evaluate(plan);
+            if (verdict.decision === "allow") return verdict.mode;
             throw invalid("RTT input needs the user's confirmation");
         }
         if (!this.confirmations.consume(String(id), plan.identity))

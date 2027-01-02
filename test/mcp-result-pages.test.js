@@ -88,30 +88,41 @@ const { failure } = require("../src/mcp/results");
             );
         }
     });
-    await scenario("Reassemble a large single object and reject mixed, forged or expired cursors", async () => {
-        const value = { data: '"中文🌱'.repeat(20000), nextStart: 30 };
-        const first = pages.first("window", value);
-        const cursor = first.resultCursor;
-        assert.ok(cursor);
-        for (const [scope, token] of [
-            ["other", cursor],
-            ["window", cursor + ".1"],
-            ["window", "unknown.1"]
-        ])
-            assert.throws(() => pages.read(scope, token), { code: "RESULT_CURSOR_STALE" });
-        let page = first,
-            json = "";
-        while (page) {
-            assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 40000);
-            json += page.jsonPart;
-            page = page.resultCursor ? pages.read("window", page.resultCursor) : null;
+    await scenario(
+        "Reject oversized single entries with resultTooLarge and reject mixed, forged or expired cursors",
+        async () => {
+            const value = { data: '"中文🌱'.repeat(20000), nextStart: 30 };
+            const tooLarge = pages.first("window", value);
+            assert.equal(tooLarge.resultTooLarge, true);
+            assert.equal(tooLarge.resultCursor, undefined);
+            assert.equal(tooLarge.jsonPart, undefined);
+            assert.equal(tooLarge.nextStart, 30);
+            assert.ok(tooLarge.hint);
+
+            const batch = { results: Array.from({ length: 40 }, (_, i) => ({ i, text: "a".repeat(1500) })) };
+            const first = pages.first("window", batch);
+            const cursor = first.resultCursor;
+            assert.ok(cursor);
+            for (const [scope, token] of [
+                ["other", cursor],
+                ["window", cursor + ".1"],
+                ["window", "unknown.1"]
+            ])
+                assert.throws(() => pages.read(scope, token), { code: "RESULT_CURSOR_STALE" });
+            let page = first;
+            const collected = [];
+            while (page) {
+                assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 24000);
+                collected.push(...page.results);
+                page = page.resultCursor ? pages.read("window", page.resultCursor) : null;
+            }
+            assert.deepEqual(collected, batch.results);
+            assert.deepEqual(pages.read("window", cursor), pages.read("window", cursor));
+            await clock.advance(300000);
+            assert.throws(() => pages.read("window", cursor), { code: "RESULT_CURSOR_STALE" });
+            assert.equal(clock.tasks.size, 0);
         }
-        assert.deepEqual(JSON.parse(json), value);
-        assert.deepEqual(pages.read("window", cursor), pages.read("window", cursor));
-        await clock.advance(600000);
-        assert.throws(() => pages.read("window", cursor), { code: "RESULT_CURSOR_STALE" });
-        assert.equal(clock.tasks.size, 0);
-    });
+    );
     await scenario("Only remove duplicate status, region and epoch metadata", () => {
         const sampling = { limits: { max: 1 }, settings: { clock: { limits: { max: 1 }, speed: 2 } } };
         const config = { backendStatus: { id: 1 }, elf: "elf", warnings: ["warning"] };

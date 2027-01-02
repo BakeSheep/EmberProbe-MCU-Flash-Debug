@@ -29,6 +29,7 @@ class BridgeRegistry {
             extensionVersion: this.extensionVersion,
             primaryWorkspace: folders[0] || "",
             workspaceFolders: folders,
+            ...(state.hasCubeMx ? { hasCubeMx: true } : {}),
             agentAccess: state.bridge ? "enabled" : state.agentAccess || "disabled",
             updatedAt: new Date().toISOString()
         };

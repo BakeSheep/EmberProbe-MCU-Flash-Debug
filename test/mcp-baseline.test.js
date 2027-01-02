@@ -302,7 +302,7 @@ const named = (report, status) => report.steps.filter((step) => step.status === 
             // files alone. RTT input depends on the firmware under test.
             const notInBaseline = new Set([
                 "workspace_list",
-                "project_build",
+                "workspace_sync",
                 "probe_select",
                 "target_control",
                 "flash_plan",

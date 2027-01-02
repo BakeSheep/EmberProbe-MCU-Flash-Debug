@@ -180,7 +180,8 @@ function fromRegistry(entry, source, matchedRoot) {
         hostApp: entry.hostApp || "",
         primaryWorkspace: primary,
         matchedRoot: matchedRoot || primary,
-        secondaryRoot
+        secondaryRoot,
+        hasCubeMx: entry.hasCubeMx === true
     };
 }
 

@@ -344,7 +344,10 @@ async function testAgentTemporaryXrDap() {
         assert.strictEqual(storage.get("mcu.preference.samplingAdapterSpeedKhz"), 5000);
         assert.ok(chart.some((message) => message.type === "liveUnlimited" && message.enabled));
         assert.ok(chart.some((message) => message.type === "pointerSampling" && !message.expandedOnly));
-        assert.deepStrictEqual((await routes["sampling.status"]()).settings, settings);
+        assert.deepStrictEqual(
+            (await routes["workspace.status"]({ sections: ["sampling"] })).sampling.settings,
+            settings
+        );
         for (const invalid of [{}, { unlimited: "true" }, { clock: { adaptive: true, speedKhz: 5000 } }])
             await rejectsCode(routes["sampling.configure"](invalid), "INVALID_PARAMS");
         await rejectsCode(routes["sampling.configure"]({ frequencyHz: 12.34 }), "INVALID_SAMPLE_FREQUENCY");

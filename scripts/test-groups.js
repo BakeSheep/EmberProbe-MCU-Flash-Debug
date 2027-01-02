@@ -40,7 +40,6 @@ const TEST_GROUPS = Object.freeze({
         "cpp-stl-display.test.js",
         "cpp-symbol-identity.test.js",
         "cubemx-candidate.test.js",
-        "cubemx-db.test.js",
         "cubemx-ioc-size-guard.test.js",
         "cubemx-workspace-isolation.test.js",
         "cubemx2-backend.test.js",

@@ -1,8 +1,6 @@
 "use strict";
 
 const en = Object.freeze({
-    "agent.buildPrompt": "Save modified workspace files and run the configured CMake build? Project scripts will run.",
-    "agent.buildApprove": "Save and build",
     "flash.buildBeforeFlash": "Build before flash",
     "flash.buildBeforeFlashTitle": "Run a CMake build before flashing",
     "flash.building": "Building with CMake…",
@@ -18,8 +16,6 @@ const en = Object.freeze({
 });
 
 const zh = Object.freeze({
-    "agent.buildPrompt": "保存工作区内已修改的文件并运行当前 CMake 构建？这会执行工程脚本。",
-    "agent.buildApprove": "保存并编译",
     "flash.buildBeforeFlash": "烧录前编译",
     "flash.buildBeforeFlashTitle": "烧录前先使用 CMake 编译工程",
     "flash.building": "正在使用 CMake 编译…",

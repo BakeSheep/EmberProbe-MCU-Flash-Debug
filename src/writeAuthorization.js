@@ -134,8 +134,9 @@ function authorizationError(message, code, details) {
 
 class WriteAuthorization {
     constructor(storage, options = {}) {
+        const { attachAuthorizationPolicy } = require("./services/agentAuthorizationPolicy");
         this.storage = storage;
-        this.fullAccess = options.fullAccess || (() => false);
+        this.policy = attachAuthorizationPolicy(this, options);
         this.storageKey = options.storageKey || DEFAULT_STORAGE_KEY;
         this.ttlMs = options.ttlMs || DEFAULT_TTL_MS;
         this.trustTtlMs = options.trustTtlMs || DEFAULT_TRUST_TTL_MS;
@@ -224,16 +225,14 @@ class WriteAuthorization {
                 "A connection identity is required before confirming a write",
                 "WRITE_CONNECTION_REQUIRED"
             );
-        if (
-            !options.confirmationId &&
-            !options.remember &&
-            options.allowTrusted !== false &&
-            this.fullAccess() &&
-            canExecute
-        )
-            return { authorized: true, mode: "full", remember: false };
-        if (options.allowTrusted !== false && this.isTrusted(plan))
-            return { authorized: true, mode: "workspace", remember: false };
+        if (!options.confirmationId && !options.remember && options.allowTrusted !== false) {
+            const verdict = this.policy.evaluate({
+                requiresConnection: true,
+                verifiedConnection: canExecute,
+                hasRememberedGrant: this.isTrusted(plan)
+            });
+            if (verdict.decision === "allow") return { authorized: true, mode: verdict.mode, remember: false };
+        }
         const confirmationId = String(options.confirmationId || "").trim();
         if (!confirmationId) {
             if (options.remember)
